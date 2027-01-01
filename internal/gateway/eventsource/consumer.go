@@ -117,7 +117,7 @@ func (s *source) open(snap *snapshot.Snapshot, src *snapshot.EventSource, asks a
 		return nil, &unfit{"a secret or a certificate of the Upstream has no value that a broker could take", err}
 	}
 	sub := ingress.Subscription{
-		Connection: opened.lease.Connection(), Topics: src.Topics, Group: src.Group, Stream: src.Stream, Start: src.Start,
+		Connection: opened.lease.Connection(), Source: s.name, Topics: src.Topics, Group: src.Group, Stream: src.Stream, Start: src.Start,
 		MaxInFlight: src.MaxInFlight, MaxFetchBytes: src.MaxFetchBytes,
 		MaxValueBytes: snap.Gateway.Limits.MaxRequestBodyBytes, MaxHeaderBytes: snap.Gateway.Limits.MaxRequestHeaderBytes,
 		Work: opened.work, Dropped: opened.dropped, Logger: s.log.log,

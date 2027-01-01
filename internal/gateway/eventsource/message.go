@@ -204,6 +204,7 @@ func (m *message) wait(ctx context.Context, n next, revision <-chan struct{}) bo
 func (m *message) try(ctx context.Context) (n next) {
 	defer goroutine.Catch(func(f goroutine.Fault) {
 		m.c.s.log.fault(f)
+		m.tell(ingress.Progress{Attempts: m.tried, Held: true, Last: ingress.Ending{Status: http.StatusInternalServerError, Code: codeFault}})
 		n = m.hold(codeFault, true)
 	})
 	switch {
@@ -246,6 +247,11 @@ func (m *message) admit(poison bool) bool {
 		return true
 	}
 	m.tellHold(heldForRoom, &ingress.Ending{}, nil)
+	p := ingress.Progress{Attempts: m.tried, Held: true}
+	if p.Last = (ingress.Ending{Status: http.StatusServiceUnavailable, Code: body.CodeBudget}); m.letter != nil {
+		p.Last, p.Letter = m.letter.Ending, &ingress.LetterEnding{Result: ingress.LetterHeld, Err: errcode.Wrap(body.CodeBudget, body.ErrBudget)}
+	}
+	m.tell(p)
 	return false
 }
 
@@ -304,10 +310,12 @@ func (m *message) attempt(ctx context.Context) next {
 	result := end.Result()
 	switch {
 	case result == ingress.Succeeded:
+		m.tell(ingress.Progress{Attempts: a.Attempt, Last: end, Outcome: ingress.Done})
 		return m.finish(emit.IngressDone)
 	case m.stopped(ctx):
 		return next{back: true}
 	case result == ingress.Held:
+		m.tell(ingress.Progress{Attempts: m.tried, Last: end, Held: true})
 		return m.hold(end.Code, true)
 	case result == ingress.Superseded:
 		return m.superseded()
@@ -320,12 +328,23 @@ func (m *message) attempt(ctx context.Context) next {
 	}
 	if result == ingress.Failed && m.tried < src.Attempts && !m.staysPaused(src) {
 		m.goOn()
-		if end.RetryAfter > 0 {
-			return next{after: min(end.RetryAfter, longestRetryAfter)}
-		}
-		return next{after: m.c.s.e.pause(failurePace(), m.tried)}
+		m.tell(ingress.Progress{Attempts: m.tried, Last: end})
+		return next{after: m.between(&end)}
 	}
 	return m.poison(src, &ingress.Letter{Arrival: a, Ending: end})
+}
+
+// between returns the pause after an attempt that end has ended.
+func (m *message) between(end *ingress.Ending) time.Duration {
+	e := m.c.s.e
+	switch {
+	case e.c.Between > 0:
+		return e.c.Between
+	case end.RetryAfter > 0:
+		return min(end.RetryAfter, longestRetryAfter)
+	default:
+		return e.pause(failurePace(), m.tried)
+	}
 }
 
 // staysPaused reports whether the source is paused at the message for something that src
@@ -371,11 +390,13 @@ func (m *message) poison(src *snapshot.EventSource, l *ingress.Letter) next {
 	switch src.OnPoison {
 	case v1alpha1.EventPoisonActionSkip:
 		m.c.s.log.message(skipped, m, &l.Ending, nil)
+		m.tell(ingress.Progress{Attempts: m.tried, Last: l.Ending, Outcome: ingress.Skipped})
 		return m.finish(emit.IngressSkip)
 	case v1alpha1.EventPoisonActionDeadLetter:
 		m.letter = l
 		return next{}
 	default:
+		m.tell(ingress.Progress{Attempts: m.tried, Last: l.Ending, Outcome: ingress.Paused})
 		return m.pause(paused, &l.Ending, nil)
 	}
 }
@@ -404,24 +425,34 @@ func (m *message) publish(ctx context.Context) next {
 	if !m.admit(false) {
 		return m.hold(codeNoRoom, true)
 	}
-	m.letter.Hold = m.room.hold
+	m.letter.Hold, m.letter.Take = m.room.hold, m.d.Take
 	end := m.c.s.e.c.Letters.Send(ctx, m.letter)
+	last := m.letter.Ending
 	switch {
 	case end.Result == ingress.LetterSent:
+		m.tell(ingress.Progress{Attempts: m.tried, Last: last, Outcome: ingress.DeadLettered})
 		return m.finish(emit.IngressDeadLetter)
 	case m.stopped(ctx):
 		return next{back: true}
 	case end.Result == ingress.LetterSuperseded:
 		return m.superseded()
 	case end.Result == ingress.LetterRefused:
-		last := m.letter.Ending
 		m.withdraw()
 		m.endHold()
+		m.tell(ingress.Progress{Attempts: m.tried, Last: last, Outcome: ingress.Paused, Letter: &end})
 		return m.pause(letterRefused, &last, &end)
 	}
-	m.tellHold(letterHeld, &m.letter.Ending, &end)
+	m.tell(ingress.Progress{Attempts: m.tried, Last: last, Held: true, Letter: &end})
+	m.tellHold(letterHeld, &last, &end)
 	code, _ := errcode.CodeOf(end.Err)
 	return m.hold(code, false)
+}
+
+// tell says how far the message is to a consumer that asks for it.
+func (m *message) tell(p ingress.Progress) {
+	if m.d.Tell != nil {
+		m.d.Tell(p)
+	}
 }
 
 // finish ends the message with one of the emit.Event results. A source that was paused at

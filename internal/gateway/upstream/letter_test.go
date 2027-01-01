@@ -6,6 +6,7 @@ package upstream
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -270,6 +271,167 @@ func TestLetterEnds(t *testing.T) {
 			}
 			if h.now.Load() != 0 || f.bodies.Used() != 0 || met.unconfirmed.get() != 0 {
 				t.Errorf("in the end %d hold the message, with %d bytes of the budget and %d messages under way", h.now.Load(), f.bodies.Used(), met.unconfirmed.get())
+			}
+		})
+	}
+}
+
+// taker takes the letters that no broker gets.
+type taker struct {
+	protocols []v1alpha1.UpstreamProtocol
+	messages  []string
+	nulls     []bool
+}
+
+func (k *taker) take(p v1alpha1.UpstreamProtocol, m *messaging.Message) {
+	k.protocols, k.messages, k.nulls = append(k.protocols, p), append(k.messages, sayMessage(m)), append(k.nulls, m.Null)
+}
+
+// TestLetterTaken checks a letter that somebody takes in the place of the broker: it is the
+// message that the broker would get, with the expressions of its Upstream, and an Upstream
+// that has no client makes it as well. Nothing is sent or counted, however often, so a broker
+// that is away and an open circuit breaker keep no letter back.
+func TestLetterTaken(t *testing.T) {
+	x := &Messaging{
+		Topic: message(t, "topicExpression", `"dead" + request.path.replace("/", "-")`), MessageID: message(t, "messageId", `"dead-" + request.headers["region"]`),
+		Headers: map[string]expr.Program{"region": message(t, "headers", `request.headers["region"]`)},
+	}
+	computed := func(s *v1alpha1.UpstreamSpec) { s.Messaging.Topic = "" }
+	m := &messaging.Message{
+		Key: []byte("k"), Value: []byte("v\x00\xff"), ID: "orders/3/17",
+		Headers: []messaging.Header{{Name: "two words", Value: "x"}, {Name: "tab", Value: "x\ty"}, {Name: "a", Value: "1"}},
+	}
+	note := messaging.Header{Name: "ruralz-dead-letter-source", Value: "orders"}
+	for protocol, want := range map[v1alpha1.UpstreamProtocol]string{
+		kafka: "dead-orders.created key=k value=v\x00\xff id=dead-eu two words:x tab:x\ty a:1 region:eu ruralz-dead-letter-source:orders",
+		nats:  "dead-orders.created key= value=v\x00\xff id=dead-eu tab:x\ty a:1 region:eu ruralz-dead-letter-source:orders",
+		mqtt:  "dead-orders.created key= value=v\x00\xff id=dead-eu two words:x a:1 region:eu ruralz-dead-letter-source:orders",
+	} {
+		t.Run(string(protocol), func(t *testing.T) {
+			f, met := newBrokers(t), newMetrics()
+			sent := f.letters(protocol, x, nil, computed)
+			l, _ := letterOf(m, note)
+			if final, err := sent.PublishLetter(t.Context(), events, l); final || err != nil {
+				t.Fatalf("PublishLetter = %t, %v", final, err)
+			}
+			if ms := f.b.Received(); len(ms) != 1 || sayMessage(&ms[0]) != want {
+				t.Fatalf("the broker got %+v, want %q", ms, want)
+			}
+			_ = sent.Close()
+			clients := len(f.b.Clients())
+			f.b.Stop(nil)
+			s := f.compile(newTurning(map[string]string{"password": "secret"}), Config{Upstream: brokerUpstream(protocol, computed), Messaging: x, Metrics: met.m, ReadOnly: true})
+			if n := len(f.b.Clients()); n != clients {
+				t.Errorf("%d clients are open, want none for an Upstream that nobody publishes to", n-clients)
+			}
+			k := &taker{}
+			for range 2 {
+				l, h := letterOf(m, note)
+				l.Take = k.take
+				if final, err := s.PublishLetter(t.Context(), events, l); final || err != nil {
+					t.Fatalf("PublishLetter = %t, %v", final, err)
+				}
+				if h.now.Load() != 0 || h.ever.Load() != 1 || f.bodies.Used() != 0 || met.unconfirmed.get() != 0 {
+					t.Errorf("held %d times and by %d in the end, with %d bytes of the budget and %d messages under way", h.ever.Load(), h.now.Load(), f.bodies.Used(), met.unconfirmed.get())
+				}
+			}
+			if !slices.Equal(k.messages, []string{want, want}) || !slices.Equal(k.protocols, []v1alpha1.UpstreamProtocol{protocol, protocol}) {
+				t.Errorf("taken are %q of %v, want %q twice", k.messages, k.protocols, want)
+			}
+			if n := len(met.attempts.list()); n != 0 || len(f.b.Received()) != 1 {
+				t.Errorf("%d attempts count and the broker got %d messages, want none of the letters that were taken", n, len(f.b.Received())-1)
+			}
+		})
+	}
+}
+
+// TestLetterTakenWithoutAValue checks that a record without a value is taken as one.
+func TestLetterTakenWithoutAValue(t *testing.T) {
+	f, k := newBrokers(t), &taker{}
+	s := f.letters(kafka, nil, nil)
+	for _, null := range []bool{true, false} {
+		l, _ := letterOf(&messaging.Message{Null: null})
+		l.Take = k.take
+		if final, err := s.PublishLetter(t.Context(), events, l); final || err != nil {
+			t.Fatalf("PublishLetter = %t, %v", final, err)
+		}
+	}
+	if !slices.Equal(k.nulls, []bool{true, false}) {
+		t.Errorf("without a value are %v, want the first one alone", k.nulls)
+	}
+}
+
+// TestLetterTakenWithItsBody checks that the expressions of an Upstream read the JSON of a letter
+// that somebody takes as of one that is published.
+func TestLetterTakenWithItsBody(t *testing.T) {
+	f, _ := newDecoding(t)
+	k, x := &taker{}, keyed(t, `string(request.body.orderId)`)
+	l, _ := letterOf(&messaging.Message{Value: []byte(`{"orderId":"o-7"}`), ID: "id-1"})
+	l.Vars.Request.Header, l.Take = http.Header{"Content-Type": {"application/json"}}, k.take
+	if final, err := f.letters(kafka, x, nil).PublishLetter(t.Context(), events, l); final || err != nil {
+		t.Fatalf("PublishLetter = %t, %v", final, err)
+	}
+	if want := []string{`orders key=o-7 value={"orderId":"o-7"} id=id-1`}; !slices.Equal(k.messages, want) || f.bodies.Used() != 0 {
+		t.Errorf("taken are %q with %d bytes of the budget in the end, want %q", k.messages, f.bodies.Used(), want)
+	}
+}
+
+// TestLetterNotTaken checks what keeps a letter from being made where no broker gets it: it
+// ends as one that is published, and nobody takes it.
+func TestLetterNotTaken(t *testing.T) {
+	noTopic := func(s *v1alpha1.UpstreamSpec) { s.Messaging.Topic = "" }
+	for _, tc := range []struct {
+		name   string
+		x      *Messaging
+		mod    func(*v1alpha1.UpstreamSpec)
+		before func(u *Upstream)
+		reads  []string
+		code   string
+		final  bool
+		detail string
+	}{
+		{name: "a value that is too large for the Upstream", mod: func(s *v1alpha1.UpstreamSpec) { s.Messaging.MaxValueBytes = ptr(v1alpha1.ByteSize(4)) }, code: "RZ-RT-003", final: true},
+		{
+			name: "an expression that fails", x: &Messaging{Key: message(t, "key", `request.headers["absent"]`)}, code: "RZ-RT-015", final: true,
+			detail: "messaging.key: the expression fails for this request",
+		},
+		{
+			name: "a topic that its source reads", x: &Messaging{Topic: message(t, "topicExpression", `"orders"`)}, mod: noTopic, reads: []string{"orders"}, code: "RZ-RT-015", final: true,
+			detail: "messaging.topicExpression: the event source of the dead letter reads this topic itself",
+		},
+		{name: "an Upstream without a topic", mod: noTopic, code: codeFault, final: true},
+		{name: "no place for a message", before: func(u *Upstream) {
+			for range maxUnconfirmed {
+				u.rt.broker.enter()
+			}
+		}, code: "RZ-UP-012"},
+		{name: "no room in the buffer budget", x: &Messaging{Headers: map[string]expr.Program{"copy": message(t, "headers", `request.headers["region"]`)}}, before: func(u *Upstream) {
+			u.rt.m.bodies.SetTotal(0)
+		}, code: body.CodeBudget},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, k := newBrokers(t), &taker{}
+			if tc.mod == nil {
+				tc.mod = func(*v1alpha1.UpstreamSpec) {}
+			}
+			s := f.letters(kafka, tc.x, nil, tc.mod)
+			if tc.before != nil {
+				tc.before(f.upstream(s, events))
+			}
+			l, h := letterOf(&messaging.Message{Value: []byte("value"), ID: "id"})
+			l.Read, l.Take = tc.reads, k.take
+			final, err := s.PublishLetter(t.Context(), events, l)
+			if final != tc.final || codeOf(err) != tc.code {
+				t.Errorf("PublishLetter = %t, %v; want %t and %s", final, err, tc.final, tc.code)
+			}
+			if le, ok := errors.AsType[*LegError](err); !ok || le.Detail != tc.detail || le.Upstream != events {
+				t.Errorf("the error is %+v, want one of %s with the detail %q", le, events, tc.detail)
+			}
+			if len(k.messages) != 0 || len(f.b.Received()) != 0 {
+				t.Errorf("taken are %q and the broker got %d messages, want none", k.messages, len(f.b.Received()))
+			}
+			if h.now.Load() != 0 || f.bodies.Used() != 0 {
+				t.Errorf("in the end %d hold the message, with %d bytes of the budget", h.now.Load(), f.bodies.Used())
 			}
 		})
 	}

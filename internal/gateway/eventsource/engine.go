@@ -45,6 +45,10 @@ type Config struct {
 	// Reload ends: as long as the requests of a snapshot that closes. Zero is
 	// retire.DefaultGrace.
 	Grace time.Duration
+	// Between is the pause after an attempt that failed, whatever its answer asks for. Zero
+	// is the pace of docs/architecture/07-multi-protocol.md "How a message ends", which only
+	// a Node departs from whose sources take the messages of ruralz test run.
+	Between time.Duration
 }
 
 // Engine keeps the event sources of the active Revision. Its methods are safe for

@@ -251,6 +251,11 @@ func (r *rig) reload(change func(p *plan)) {
 // dial returns a device that has a connection to a listener of the current snapshot.
 func (r *rig) dial(v packet.Version, listener string) *devicetest.Device {
 	r.t.Helper()
+	return devicetest.New(r.t, r.plug(listener), v)
+}
+
+// plug returns the end of a device of a connection to a listener of the current snapshot.
+func (r *rig) plug(listener string) net.Conn {
 	rec := handlertest.NewConn(listener, "192.0.2.7:50123")
 	for _, l := range r.now.Load().Listeners {
 		if l.Name == listener {
@@ -262,7 +267,7 @@ func (r *rig) dial(v packet.Version, listener string) *devicetest.Device {
 		near, far = r.over(near, far)
 	}
 	r.serve(rec, near)
-	return devicetest.New(r.t, far, v)
+	return far
 }
 
 // open returns a device that is signed in, as the Consumer "sensor" unless with says otherwise.

@@ -110,6 +110,10 @@ type Deps struct {
 	// HasConsumer reports whether the Node can read from the message brokers of a
 	// protocol for its event sources; nil means from none.
 	HasConsumer func(v1alpha1.UpstreamProtocol) bool
+	// KeepsLetters says that the dead letters of the event sources go to no broker
+	// (ingress.Delivery.Take), so an Upstream that only those go to needs no client which
+	// publishes.
+	KeepsLetters bool
 	// Composition is the composition engine. Required.
 	Composition *composition.Engine
 	// Models are what the calls of AI Routes to LLM providers take of the Node.

@@ -1993,6 +1993,8 @@ A source of NATS or MQTT has at most 1,000 `topics` (target), since one with a w
 
 Delivery is at least once. A message is confirmed to the broker only after its request succeeded, and one whose Node is lost comes again on another, which for MQTT [depends on the broker](#reading-an-mqtt-broker). The Upstream can tell by `ruralz-message-id`.
 
+A Route with `match.topic` can be tested without a broker. `ruralz test run --bundle` launches a `ruralzd` whose event sources connect to none, and a [message case](../reference/01-cli-and-api-surface.md#message-cases) hands one of them a message and checks what becomes of it.
+
 #### A message as a request
 
 Each message is a request of its own on the Route, the exception to principle P7 that [ADR-0020](../adr/0020-per-message-routing.md) records:
@@ -2310,7 +2312,7 @@ mosquitto_pub --protocol-version 5 --host edge.example.com --port 8883 --cafile 
   --qos 1 --topic devices/meter-7/telemetry --message '{"celsius": 21.5}'
 ```
 
-The command ends without a word once the request for the message has succeeded, and else says what the reason code of the Node means. `auth.jwt` does not read the user name, but a client of MQTT 3.1.1 can send no password without one. With an `auth.mtls` Policy, the certificate of the device in `--cert` and its key in `--key` take the place of both.
+The command ends without a word once the request for the message has succeeded, and else says what the reason code of the Node means. `auth.jwt` does not read the user name, but a client of MQTT 3.1.1 can send no password without one. With an `auth.mtls` Policy, the certificate of the device in `--cert` and its key in `--key` take the place of both. A [device case](../reference/01-cli-and-api-surface.md#device-cases) of `ruralz test run` publishes in the same way and checks what the listener answers.
 
 **Sign-in.** `mqtt.authentication` names the one Policy that decides on a connection. It runs once, at CONNECT, and reads its credential from the connection, whatever place its `config` names for HTTP ([Credentials of a device](08-security-and-identity.md#credentials-of-a-device)):
 
@@ -2559,6 +2561,26 @@ The last case publishes one event. The cases run from `examples/` with the passw
 
 ```bash
 ruralz test run --bundle ./events-bundle ./tests/events.yaml
+```
+
+Ruralz Gateway can read the topic, too, Planned (M4: Event ingress): an [event source](#topic-ingress) takes each report, and its Route hands it to an HTTP service. A [message case](../reference/01-cli-and-api-surface.md#message-cases) tests that without a Kafka cluster, here for an event source with the name `order-events`:
+
+```yaml
+format: ruralz.test.v1
+name: order-events
+cases:
+  - name: tells the customer that the order is on its way
+    protocol: message
+    request:
+      source: order-events
+      topic: shop.order-events
+      key: "4711"                       # the number of the order
+      id: parcel-service:tour-17
+      headers: {partner: parcel-service}
+      json: {orderId: 4711, state: shipped}
+    expect:
+      result: done                      # the service took it, so the Node would confirm it
+      status: 200
 ```
 
 ## Native wire-proxy stance

@@ -11,8 +11,9 @@
 // as *Error values and ruralzd exits 2 (ExitUsage) naming each setting.
 // Settings errors carry no RZ code.
 //
-// Load checks syntax, RURALZ_ZONE, RURALZ_REGION and RURALZ_BIND_LOOPBACK
-// included, the configuration mode and the secret root overlap rule, reads
+// Load checks syntax, RURALZ_ZONE, RURALZ_REGION, RURALZ_BIND_LOOPBACK and
+// RURALZ_TEST_MESSAGES included, what the last of them needs beside it, the
+// configuration mode and the secret root overlap rule, reads
 // the State Store entry MAC key and loads the trust policy file through
 // internal/signing.LoadTrustPolicyFile. The owners of the other settings
 // read their files later: internal/adminauth the admin token files and TLS
@@ -78,6 +79,10 @@ const (
 	// EnvBindLoopback binds every client listener and the admin port to
 	// loopback instead of every interface: true or false.
 	EnvBindLoopback = "RURALZ_BIND_LOOPBACK"
+	// EnvTestMessages has the event sources connect to no broker and take
+	// their messages from the admin port: true or false. ruralz test run sets
+	// it for the Node that runs its cases.
+	EnvTestMessages = "RURALZ_TEST_MESSAGES"
 	// EnvGeoIPDatabaseFile is the MaxMind-format database file of
 	// authz.geoip: an absolute path.
 	EnvGeoIPDatabaseFile = "RURALZ_GEOIP_DATABASE_FILE"
@@ -170,6 +175,12 @@ once at start:
   RURALZ_BIND_LOOPBACK             true binds every listener and the admin
                                    port to 127.0.0.1 and ::1 only, false to
                                    every interface (default false)
+  RURALZ_TEST_MESSAGES             true has the event sources connect to no
+                                   broker and take the messages that ruralz
+                                   test run sends to the admin port; only with
+                                   RURALZ_BIND_LOOPBACK=true and a Bundle
+                                   directory in RURALZ_CONFIG (default false);
+                                   Planned (M4: Event ingress)
   RURALZ_ADMIN_TOKEN_FILE          admin operator token
   RURALZ_ADMIN_METRICS_TOKEN_FILE  admin /metrics token
   RURALZ_ADMIN_TLS_DIR             admin TLS directory (tls.crt, tls.key, ca.crt)
@@ -241,9 +252,15 @@ var (
 	ErrZone = errors.New("zone must be 1 to 63 characters from [a-z0-9-]")
 	// ErrRegion reports a RURALZ_REGION outside its form.
 	ErrRegion = errors.New("region must be 1 to 63 characters from [a-z0-9-]")
-	// ErrBindLoopback reports a RURALZ_BIND_LOOPBACK other than true or
-	// false.
-	ErrBindLoopback = errors.New("must be true or false")
+	// ErrBool reports a RURALZ_BIND_LOOPBACK or a RURALZ_TEST_MESSAGES other
+	// than true or false.
+	ErrBool = errors.New("must be true or false")
+	// ErrTestMessagesLoopback and ErrTestMessagesSource report
+	// RURALZ_TEST_MESSAGES=true on a Node that other hosts reach, and on one
+	// that takes its Revisions from somewhere else than a directory: the
+	// setting is for the Node of a test run alone.
+	ErrTestMessagesLoopback = errors.New("true needs " + EnvBindLoopback + "=true")
+	ErrTestMessagesSource   = errors.New("true needs a rendered Bundle directory in " + EnvConfig)
 	// ErrMACKeyFile reports a MAC key file that is not a readable regular
 	// file.
 	ErrMACKeyFile = errors.New("MAC key file is not a readable regular file")
@@ -400,6 +417,11 @@ type Settings struct {
 	// one socket per address, instead of every interface
 	// (docs/architecture/03-data-plane.md "Listeners and protocols").
 	BindLoopback bool
+	// TestMessages is RURALZ_TEST_MESSAGES=true: the event sources connect to no
+	// broker, and POST /test/messages of the admin port gives them their messages
+	// (docs/architecture/03-data-plane.md "Admin endpoints"). Only with
+	// BindLoopback and in ModeFile.
+	TestMessages bool
 	// GeoIPDatabaseFile is RURALZ_GEOIP_DATABASE_FILE, the MaxMind-format
 	// database of authz.geoip (docs/architecture/08-security-and-identity.md
 	// "IP filtering and GeoIP"); the file need not exist yet, since the
@@ -473,6 +495,19 @@ func (s *Settings) Protected() []ProtectedPath {
 	return out
 }
 
+// Arguments refuses every command-line argument (os.Args[1:]), as ruralzd
+// takes none, with an *Error that wraps ErrUsage. It reads nothing else, so
+// no Node starts with one, whatever its environment says. ruralzd writes
+// Usage for it, in which ruralz test run looks for RURALZ_TEST_MESSAGES
+// before it relies on that setting (docs/reference/01-cli-and-api-surface.md
+// "Local ruralzd launched by the CLI").
+func Arguments(args []string) error {
+	if len(args) > 0 {
+		return &Error{Err: fmt.Errorf("%w (got %q)", ErrUsage, args[0])}
+	}
+	return nil
+}
+
 // Load parses the command-line arguments (os.Args[1:]) and the settings
 // read through lookupEnv (nil selects os.LookupEnv), and reads the MAC key
 // file, the trust policy file and, in OCI file mode, the registry
@@ -480,8 +515,8 @@ func (s *Settings) Protected() []ProtectedPath {
 // counts as unset. Any argument is a usage error reported alone; otherwise
 // every invalid setting is reported, joined, as *Error values.
 func Load(ctx context.Context, args []string, lookupEnv func(string) (string, bool)) (Settings, error) {
-	if len(args) > 0 {
-		return Settings{}, &Error{Err: fmt.Errorf("%w (got %q)", ErrUsage, args[0])}
+	if err := Arguments(args); err != nil {
+		return Settings{}, err
 	}
 	if lookupEnv == nil {
 		lookupEnv = os.LookupEnv
@@ -524,7 +559,16 @@ func Load(ctx context.Context, args []string, lookupEnv func(string) (string, bo
 		s.Region = l.place(EnvRegion, v, ErrRegion)
 	}
 	if v := get(EnvBindLoopback); v != "" {
-		s.BindLoopback = l.bindLoopback(v)
+		s.BindLoopback = l.boolean(EnvBindLoopback, v)
+	}
+	if v := get(EnvTestMessages); v != "" {
+		s.TestMessages = l.boolean(EnvTestMessages, v)
+	}
+	if s.TestMessages && !s.BindLoopback {
+		l.fail(EnvTestMessages, ErrTestMessagesLoopback)
+	}
+	if s.TestMessages && s.Mode != ModeFile {
+		l.fail(EnvTestMessages, ErrTestMessagesSource)
 	}
 	s.AdminTokenFile = l.absolute(EnvAdminTokenFile, get(EnvAdminTokenFile))
 	s.AdminMetricsTokenFile = l.absolute(EnvAdminMetricsTokenFile, get(EnvAdminMetricsTokenFile))
@@ -818,16 +862,17 @@ func (l *loader) place(setting, v string, form error) string {
 	return v
 }
 
-// bindLoopback parses RURALZ_BIND_LOOPBACK: true or false as pack section
-// 2 spells them; any other value, another case included, refuses start.
-func (l *loader) bindLoopback(v string) bool {
+// boolean parses RURALZ_BIND_LOOPBACK and RURALZ_TEST_MESSAGES: true or false
+// as pack section 2 spells them; any other value, another case included,
+// refuses start.
+func (l *loader) boolean(setting, v string) bool {
 	switch v {
 	case "true":
 		return true
 	case "false":
 		return false
 	}
-	l.fail(EnvBindLoopback, fmt.Errorf("%w, got %q", ErrBindLoopback, echo(v)))
+	l.fail(setting, fmt.Errorf("%w, got %q", ErrBool, echo(v)))
 	return false
 }
 

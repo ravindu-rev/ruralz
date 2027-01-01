@@ -116,6 +116,7 @@ func TestLoadValid(t *testing.T) {
 		EnvZone, "eu-west-1a",
 		EnvRegion, "eu-west-1",
 		EnvBindLoopback, "true",
+		EnvTestMessages, "true",
 		EnvGeoIPDatabaseFile, filepath.Join(f.base, "geoip", ".", "GeoLite2-Country.mmdb"),
 		EnvRevocationFile, filepath.Join(f.base, "revoked")+"//entries.json",
 	).lookup)
@@ -136,6 +137,7 @@ func TestLoadValid(t *testing.T) {
 		Zone:                  "eu-west-1a",
 		Region:                "eu-west-1",
 		BindLoopback:          true,
+		TestMessages:          true,
 		GeoIPDatabaseFile:     filepath.Join(f.base, "geoip", "GeoLite2-Country.mmdb"),
 		RevocationFile:        filepath.Join(f.base, "revoked", "entries.json"),
 	}
@@ -158,7 +160,7 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if s.Mode != ModeFile || s.Config != "/srv/bundle" || s.DataDir != DefaultDataDir ||
 		s.LogLevel != LogInfo || s.SecretRoot != DefaultSecretRoot || s.MACKey.IsSet() ||
-		s.FetchAllow != "" || s.Unused != nil || s.AdminTokenFile != "" || s.Zone != "" || s.Region != "" || s.BindLoopback ||
+		s.FetchAllow != "" || s.Unused != nil || s.AdminTokenFile != "" || s.Zone != "" || s.Region != "" || s.BindLoopback || s.TestMessages ||
 		s.GeoIPDatabaseFile != "" || s.RevocationFile != "" {
 		t.Fatalf("Load = %+v", s)
 	}
@@ -420,12 +422,26 @@ func TestLoadExit2(t *testing.T) {
 		{name: "bind loopback true", env: good.with(EnvBindLoopback, "true"), want: nil},
 		{name: "bind loopback false", env: good.with(EnvBindLoopback, "false"), want: nil},
 		{name: "bind loopback empty is unset", env: good.with(EnvBindLoopback, ""), want: nil},
-		{name: "bind loopback 1", env: good.with(EnvBindLoopback, "1"), setting: EnvBindLoopback, want: ErrBindLoopback, msg: `true or false, got "1"`},
-		{name: "bind loopback uppercase", env: good.with(EnvBindLoopback, "TRUE"), setting: EnvBindLoopback, want: ErrBindLoopback},
-		{name: "bind loopback capitalized", env: good.with(EnvBindLoopback, "False"), setting: EnvBindLoopback, want: ErrBindLoopback},
-		{name: "bind loopback yes", env: good.with(EnvBindLoopback, "yes"), setting: EnvBindLoopback, want: ErrBindLoopback},
-		{name: "bind loopback padded", env: good.with(EnvBindLoopback, " true"), setting: EnvBindLoopback, want: ErrBindLoopback},
-		{name: "bind loopback long echo bounded", env: good.with(EnvBindLoopback, strings.Repeat("t", 200)), setting: EnvBindLoopback, want: ErrBindLoopback, msg: `..."`},
+		{name: "bind loopback 1", env: good.with(EnvBindLoopback, "1"), setting: EnvBindLoopback, want: ErrBool, msg: `true or false, got "1"`},
+		{name: "bind loopback uppercase", env: good.with(EnvBindLoopback, "TRUE"), setting: EnvBindLoopback, want: ErrBool},
+		{name: "bind loopback capitalized", env: good.with(EnvBindLoopback, "False"), setting: EnvBindLoopback, want: ErrBool},
+		{name: "bind loopback yes", env: good.with(EnvBindLoopback, "yes"), setting: EnvBindLoopback, want: ErrBool},
+		{name: "bind loopback padded", env: good.with(EnvBindLoopback, " true"), setting: EnvBindLoopback, want: ErrBool},
+		{name: "bind loopback long echo bounded", env: good.with(EnvBindLoopback, strings.Repeat("t", 200)), setting: EnvBindLoopback, want: ErrBool, msg: `..."`},
+		// RURALZ_TEST_MESSAGES: true or false, and true only for a Node that
+		// binds loopback and reads a directory.
+		{name: "test messages true", env: good.with(EnvTestMessages, "true", EnvBindLoopback, "true"), want: nil},
+		{name: "test messages false", env: good.with(EnvTestMessages, "false"), want: nil},
+		{name: "test messages false in Control mode", env: good.with(EnvTestMessages, "false", EnvConfig, "ruralz-control://control.example:8091"), want: nil},
+		{name: "test messages empty is unset", env: good.with(EnvTestMessages, ""), want: nil},
+		{name: "test messages 1", env: good.with(EnvTestMessages, "1", EnvBindLoopback, "true"), setting: EnvTestMessages, want: ErrBool, msg: `true or false, got "1"`},
+		{name: "test messages uppercase", env: good.with(EnvTestMessages, "TRUE", EnvBindLoopback, "true"), setting: EnvTestMessages, want: ErrBool},
+		{name: "test messages padded", env: good.with(EnvTestMessages, "true ", EnvBindLoopback, "true"), setting: EnvTestMessages, want: ErrBool},
+		{name: "test messages on every interface", env: good.with(EnvTestMessages, "true"), setting: EnvTestMessages, want: ErrTestMessagesLoopback, msg: EnvTestMessages + ": true needs RURALZ_BIND_LOOPBACK=true"},
+		{name: "test messages with loopback switched off", env: good.with(EnvTestMessages, "true", EnvBindLoopback, "false"), setting: EnvTestMessages, want: ErrTestMessagesLoopback},
+		{name: "test messages with an oci source", env: good.with(EnvTestMessages, "true", EnvBindLoopback, "true", EnvConfig, "oci://registry.example/acme/config:prod"), setting: EnvTestMessages, want: ErrTestMessagesSource, msg: EnvTestMessages + ": true needs a rendered Bundle directory in RURALZ_CONFIG"},
+		{name: "test messages in Control mode", env: good.with(EnvTestMessages, "true", EnvBindLoopback, "true", EnvConfig, "ruralz-control://control.example:8091"), setting: EnvTestMessages, want: ErrTestMessagesSource},
+		{name: "test messages with neither", env: good.with(EnvTestMessages, "true", EnvConfig, "ruralz-control://control.example:8091"), setting: EnvTestMessages, want: ErrTestMessagesSource, msg: ErrTestMessagesLoopback.Error()},
 		// Settings of another mode only warn.
 		{name: "settings of another mode set", env: good.with(EnvTrustPolicyFile, trustPolicy, EnvEnrollmentTokenFile, "/run/enroll", EnvRegistryAuthFile, registryAuth), want: nil},
 		// RURALZ_GEOIP_DATABASE_FILE: an absolute path, which need not
@@ -595,6 +611,7 @@ func TestLoadReportsEverySetting(t *testing.T) {
 		EnvZone:                 "Zone A",
 		EnvRegion:               "Region A",
 		EnvBindLoopback:         "on",
+		EnvTestMessages:         "off",
 	}.lookup)
 	var got []string
 	for _, e := range err.(interface{ Unwrap() []error }).Unwrap() {
@@ -604,7 +621,7 @@ func TestLoadReportsEverySetting(t *testing.T) {
 		}
 		got = append(got, se.Setting)
 	}
-	want := []string{EnvConfig, EnvLogLevel, EnvFetchAllow, EnvZone, EnvRegion, EnvBindLoopback, EnvAdminTLSDir, EnvStateStoreMACKeyFile, EnvDataDir}
+	want := []string{EnvConfig, EnvLogLevel, EnvFetchAllow, EnvZone, EnvRegion, EnvBindLoopback, EnvTestMessages, EnvAdminTLSDir, EnvStateStoreMACKeyFile, EnvDataDir}
 	if !slices.Equal(got, want) {
 		t.Fatalf("settings reported %v, want %v", got, want)
 	}
@@ -809,8 +826,35 @@ func TestExitCode(t *testing.T) {
 		t.Error("usage error text")
 	}
 	if !strings.HasPrefix(Usage, "usage: ruralzd\n") || !strings.Contains(Usage, EnvStateStoreMACKeyFile) || !strings.Contains(Usage, EnvZone) ||
-		!strings.Contains(Usage, EnvBindLoopback) || !strings.Contains(Usage, EnvGeoIPDatabaseFile) || !strings.Contains(Usage, EnvRevocationFile) {
+		!strings.Contains(Usage, EnvBindLoopback) || !strings.Contains(Usage, EnvTestMessages) || !strings.Contains(Usage, EnvGeoIPDatabaseFile) || !strings.Contains(Usage, EnvRevocationFile) {
 		t.Error("Usage text")
+	}
+}
+
+// TestUsageNamesEachSetting: each setting that Load asks for, and the one that the env provider
+// reads, starts a line of the usage text, by which ruralz test run tells a ruralzd that knows
+// RURALZ_TEST_MESSAGES from one that would ignore it.
+func TestUsageNamesEachSetting(t *testing.T) {
+	asked := map[string]bool{EnvStateStoreURL: true}
+	_, _ = Load(t.Context(), nil, func(name string) (string, bool) {
+		asked[name] = true
+		return "", false
+	})
+	for _, name := range []string{EnvConfig, EnvTestMessages, EnvOCIPollInterval, EnvEnrollmentTokenFile, vault.EnvAddr, vault.EnvTokenFile} {
+		if !asked[name] {
+			t.Fatalf("Load does not ask for %s, so this test misses settings", name)
+		}
+	}
+	named := map[string]bool{}
+	for line := range strings.Lines(Usage) {
+		if f := strings.Fields(line); len(f) > 0 && strings.HasPrefix(line, "  "+f[0]+" ") {
+			named[f[0]] = true
+		}
+	}
+	for name := range asked {
+		if !named[name] {
+			t.Errorf("no line of the usage text starts with %s", name)
+		}
 	}
 }
 
@@ -833,7 +877,7 @@ func TestLoadOSEnvironment(t *testing.T) {
 	for _, name := range []string{
 		EnvConfig, EnvDataDir, EnvLogLevel, EnvSecretRoot, EnvFetchAllow,
 		EnvAdminTokenFile, EnvAdminMetricsTokenFile, EnvAdminTLSDir, EnvStateStoreMACKeyFile, EnvZone,
-		EnvRegion, EnvBindLoopback, EnvTrustPolicyFile, EnvEnrollmentTokenFile, EnvRegistryAuthFile, EnvRevocationFile,
+		EnvRegion, EnvBindLoopback, EnvTestMessages, EnvTrustPolicyFile, EnvEnrollmentTokenFile, EnvRegistryAuthFile, EnvRevocationFile,
 	} {
 		t.Setenv(name, "")
 	}
@@ -985,30 +1029,4 @@ func FuzzPlaceMatchesSchema(f *testing.F) {
 			}
 		}
 	})
-}
-
-// TestUsageNamesEachSetting: each setting that Load asks for, and the one that the env provider
-// reads, starts a line of the usage text.
-func TestUsageNamesEachSetting(t *testing.T) {
-	asked := map[string]bool{EnvStateStoreURL: true}
-	_, _ = Load(t.Context(), nil, func(name string) (string, bool) {
-		asked[name] = true
-		return "", false
-	})
-	for _, name := range []string{EnvConfig, EnvOCIPollInterval, EnvEnrollmentTokenFile, vault.EnvAddr, vault.EnvTokenFile} {
-		if !asked[name] {
-			t.Fatalf("Load does not ask for %s, so this test misses settings", name)
-		}
-	}
-	named := map[string]bool{}
-	for line := range strings.Lines(Usage) {
-		if f := strings.Fields(line); len(f) > 0 && strings.HasPrefix(line, "  "+f[0]+" ") {
-			named[f[0]] = true
-		}
-	}
-	for name := range asked {
-		if !named[name] {
-			t.Errorf("no line of the usage text starts with %s", name)
-		}
-	}
 }

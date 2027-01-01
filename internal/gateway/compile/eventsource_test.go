@@ -80,37 +80,49 @@ func TestFieldsOfEventSources(t *testing.T) {
 // snapshot: the one that it reads from, which opens no client to publish with, and the one
 // that its dead letters go to, which has one, as an Upstream that a Route publishes to.
 // One that nothing names is not there. Each has its label sets
-// (docs/architecture/07-multi-protocol.md "Connections to brokers").
+// (docs/architecture/07-multi-protocol.md "Connections to brokers"). On a Node whose dead
+// letters go to no broker only what Routes publish to has a client.
 func TestUpstreamsOfEventSources(t *testing.T) {
 	const reads = "    - {name: in, upstream: nats, topics: [\"orders.>\"], group: shop, stream: ORDERS"
+	const letters, back = ", onPoison: {action: dead-letter, upstream: kafka}}\n", ", onPoison: {action: dead-letter, upstream: nats}}\n"
+	toKafka, toNATS := routeDoc("publish", "/orders", "kafka", ""), routeDoc("publish", "/orders", "nats", "")
 	for _, tt := range []struct {
 		name, sources string
 		routes        []string
-		// upstreams are those of the snapshot, and clients those that publish.
-		upstreams, clients []string
+		// upstreams are those of the snapshot, and clients those that publish, of which the
+		// Node has those in routed when it keeps the dead letters.
+		upstreams, clients, routed []string
 	}{
-		{"it is only read", reads + "}\n", nil, []string{"nats", "web"}, nil},
-		{"its dead letters go to another one", reads + ", onPoison: {action: dead-letter, upstream: kafka}}\n", nil, []string{"kafka", "nats", "web"}, []string{"kafka"}},
-		{"a Route publishes to it", reads + "}\n", []string{routeDoc("publish", "/orders", "nats", "")}, []string{"nats", "web"}, []string{"nats"}},
-		{"its dead letters go to the same one", reads + ", onPoison: {action: dead-letter, upstream: nats}}\n", nil, []string{"nats", "web"}, []string{"nats"}},
+		{"it is only read", reads + "}\n", nil, []string{"nats", "web"}, nil, nil},
+		{"its dead letters go to another one", reads + letters, nil, []string{"kafka", "nats", "web"}, []string{"kafka"}, nil},
+		{"a Route publishes to it", reads + "}\n", []string{toNATS}, []string{"nats", "web"}, []string{"nats"}, []string{"nats"}},
+		{"its dead letters go to the same one", reads + back, nil, []string{"nats", "web"}, []string{"nats"}, nil},
+		{"its dead letters go where a Route publishes to", reads + letters, []string{toKafka}, []string{"kafka", "nats", "web"}, []string{"kafka"}, []string{"kafka"}},
+		{"a Route publishes to it and its dead letters go to another one", reads + letters, []string{toNATS}, []string{"kafka", "nats", "web"}, []string{"kafka", "nats"}, []string{"nats"}},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			broker := messagingtest.NewBroker()
-			h := brokerHarness(t, openFor(broker.Open))
-			c := h.mustCompile(h.validate(append(sourceDocs(tt.sources, "in"), tt.routes...)...), nil)
-			if got := h.meter.lastShape(t).Upstreams; !slices.Equal(got, tt.upstreams) {
-				t.Errorf("Shape.Upstreams = %v, want %v", got, tt.upstreams)
+		for _, keeps := range []bool{false, true} {
+			name, want := tt.name, tt.clients
+			if keeps {
+				name, want = name+" on a Node that keeps them", tt.routed
 			}
-			if got := h.runtimes(); !slices.Equal(got, tt.upstreams) {
-				t.Errorf("the Node has the Upstreams %v, want %v", got, tt.upstreams)
-			}
-			if got := len(broker.Clients()); got != len(tt.clients) {
-				t.Errorf("%d clients publish, want those of %v", got, tt.clients)
-			}
-			if c.Snapshot.Letters == nil {
-				t.Error("the snapshot publishes no dead letters")
-			}
-		})
+			t.Run(name, func(t *testing.T) {
+				broker := messagingtest.NewBroker()
+				h := brokerHarness(t, openFor(broker.Open), func(d *Deps) { d.KeepsLetters = keeps })
+				c := h.mustCompile(h.validate(append(sourceDocs(tt.sources, "in"), tt.routes...)...), nil)
+				if got := h.meter.lastShape(t).Upstreams; !slices.Equal(got, tt.upstreams) {
+					t.Errorf("Shape.Upstreams = %v, want %v", got, tt.upstreams)
+				}
+				if got := h.runtimes(); !slices.Equal(got, tt.upstreams) {
+					t.Errorf("the Node has the Upstreams %v, want %v", got, tt.upstreams)
+				}
+				if got := len(broker.Clients()); got != len(want) {
+					t.Errorf("%d clients publish, want those of %v", got, want)
+				}
+				if c.Snapshot.Letters == nil {
+					t.Error("the snapshot publishes no dead letters")
+				}
+			})
+		}
 	}
 }
 

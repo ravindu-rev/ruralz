@@ -108,13 +108,13 @@ type build struct {
 	opened resources
 
 	// collect fills these. uses are the Revision's CEL expressions that can
-	// run, by the resource that holds them, and read the Upstreams that an event
-	// source reads, with whether anything publishes to them as well.
-	atts      []*attachment
-	byKey     map[attachKey]*attachment
-	upstreams []string
-	read      map[string]bool
-	uses      map[diag.ResourceID][]hub.CELUse
+	// run, by the resource that holds them, read the Upstreams that an event
+	// source reads, and readOnly those that nothing publishes to.
+	atts           []*attachment
+	byKey          map[attachKey]*attachment
+	upstreams      []string
+	read, readOnly map[string]bool
+	uses           map[diag.ResourceID][]hub.CELUse
 	// transcodings holds an entry for each Route that makes gRPC calls of its HTTP
 	// requests, by its name, and operations one for each with a fixed GraphQL operation.
 	transcodings map[string]*transcoding

@@ -64,6 +64,32 @@ func TestLateBody(t *testing.T) {
 	portlimittest.Eventually(t, "the place of the connection", func() bool { return f.srv.limiter.Open() == 0 })
 }
 
+// TestLateMessage fails the body of /test/messages that is not there 10 s after
+// its header, which the endpoint then answers, and closes the connection after the
+// answer.
+func TestLateMessage(t *testing.T) {
+	clk, failed := clocktest.New(epoch()), make(chan error, 1)
+	f := newFixture(t, func(c *Config) {
+		c.Clock = clk
+		c.TestMessages = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, err := io.Copy(io.Discard, r.Body)
+			failed <- err
+			w.WriteHeader(http.StatusBadRequest)
+		})
+	})
+	c := portlimittest.NewClient(t, servePipes(t, f.srv).Dial(t))
+	c.Send(request("POST", PathTestMessages, "5") + "hell")
+	portlimittest.Due(t, clk, epoch().Add(10*time.Second))
+	clk.Advance(10 * time.Second)
+	if resp := c.Answer(); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("the answer is %d, want the endpoint's", resp.StatusCode)
+	}
+	if err := <-failed; !errors.Is(err, portlimit.ErrLate) {
+		t.Errorf("the endpoint reads %v, want ErrLate", err)
+	}
+	portlimittest.Eventually(t, "the place of the connection", func() bool { return f.srv.limiter.Open() == 0 })
+}
+
 // TestLateBodyHTTP2 answers a request over HTTP/2 whose body goes on, which
 // belongs to its stream alone, and the next one of the connection.
 func TestLateBodyHTTP2(t *testing.T) {

@@ -7,10 +7,10 @@
 // docs/engineering/02-repository-layout-and-conventions.md "Package
 // layers": it wires the packages of layers L0 to L6 and injects what an
 // import would climb for, such as the admin server's /metrics,
-// /config/dump, /debug/snapshots, /debug/upstreams, /debug/event-sources and /tap
-// handlers, the openers of the State Store drivers and of the clients that publish to message
-// brokers and read from them, the offline Policy checks (checks.Table()), the
-// built-in Filter tables and the CEL compiler.
+// /config/dump, /debug/snapshots, /debug/upstreams, /debug/event-sources, /tap
+// and /test/messages handlers, the openers of the State Store drivers and of the
+// clients that publish to message brokers and read from them, the offline Policy
+// checks (checks.Table()), the built-in Filter tables and the CEL compiler.
 //
 // # Start
 //
@@ -64,7 +64,11 @@
 // (docs/engineering/03-testing-and-quality-strategy.md "Hermetic rule
 // scope"). With RURALZ_BIND_LOOPBACK=true every client listener and the
 // admin port bind 127.0.0.1 and, where the host has IPv6, ::1, one socket
-// per address (listener.LoopbackHosts).
+// per address (listener.LoopbackHosts). With RURALZ_TEST_MESSAGES=true, which
+// ruralz test run sets, the event sources connect to no broker: their messages
+// come at /test/messages of the admin port, and the answers there have their
+// dead letters (internal/gateway/testmessage). A record at level warn says at
+// start that the setting is on.
 //
 // # Boot
 //
@@ -354,8 +358,13 @@ func forwardSignals(d *drain.Drainer, r source.Reloader, faulted func(goroutine.
 	source.NotifySIGHUP(r, faulted)
 }
 
-// run is Run over p.
+// run is Run over p. It refuses an argument before it opens the process clock, so that a
+// controllable-clock build writes its usage text too.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, p process) int {
+	if err := setting.Arguments(args); err != nil {
+		reportSettings(stderr, err)
+		return setting.ExitCode(err)
+	}
 	clk, err := p.clock()
 	if err != nil {
 		if errors.Is(err, clock.ErrNoCommandDescriptor) {

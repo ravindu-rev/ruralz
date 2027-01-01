@@ -73,6 +73,10 @@ type Config struct {
 	ConfigDump http.Handler
 	// Upstreams serves /debug/upstreams.
 	Upstreams http.Handler
+	// TestMessages serves POST /test/messages (testmessage.Desk), the one
+	// endpoint that reads a body. Only a Node with RURALZ_TEST_MESSAGES has
+	// it.
+	TestMessages http.Handler
 	// Snapshots returns the /debug/snapshots body: retire.Holder.View with
 	// the loader's pending digest and the Last-Known-Good digest.
 	Snapshots func() adminapi.Snapshots
@@ -166,7 +170,7 @@ func New(cfg Config) (*Server, error) {
 	if errorLog == nil {
 		errorLog = slog.DiscardHandler
 	}
-	s.handler = faultlog.Handler(slog.New(errorLog), portlimit.Unread(clk, cfg.Auth.Middleware(http.HandlerFunc(s.route))))
+	s.handler = faultlog.Handler(slog.New(errorLog), limited(clk, cfg.TestMessages != nil, cfg.Auth.Middleware(http.HandlerFunc(s.route))))
 	var protocols http.Protocols
 	protocols.SetHTTP1(true)
 	protocols.SetHTTP2(true)
@@ -186,6 +190,20 @@ func New(cfg Config) (*Server, error) {
 	}
 	s.reportHop(!s.tls)
 	return s, nil
+}
+
+// limited returns next with the limits of the port on a request
+// (internal/portlimit). Its body is read past before next runs, but for one
+// to /test/messages where that is served, which arrives as next reads it.
+func limited(clk clock.Clock, tests bool, next http.Handler) http.Handler {
+	unread, read := portlimit.Unread(clk, next), portlimit.Limit(clk, next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if tests && r.URL.Path == PathTestMessages {
+			read.ServeHTTP(w, r)
+			return
+		}
+		unread.ServeHTTP(w, r)
+	})
 }
 
 // Handler returns the server's handler: the limits on a request, then

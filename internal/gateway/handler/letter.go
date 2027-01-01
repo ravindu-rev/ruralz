@@ -48,6 +48,11 @@ func (h *Handler) Send(ctx context.Context, l *ingress.Letter) ingress.LetterEnd
 	if src.Returns {
 		letter.Read = src.Topics
 	}
+	if l.Take != nil {
+		letter.Take = func(protocol v1alpha1.UpstreamProtocol, m *messaging.Message) {
+			l.Take(&ingress.Taken{Upstream: src.DeadLetters, Protocol: protocol, Message: m})
+		}
+	}
 	final, err := snap.Letters.PublishLetter(ctx, src.DeadLetters, letter)
 	if err == nil {
 		return ingress.LetterEnding{Result: ingress.LetterSent}
@@ -56,8 +61,7 @@ func (h *Handler) Send(ctx context.Context, l *ingress.Letter) ingress.LetterEnd
 	if final {
 		end.Result = ingress.LetterRefused
 	}
-	var leg *upstream.LegError
-	if errors.As(err, &leg) {
+	if leg, ok := errors.AsType[*upstream.LegError](err); ok {
 		end.Kind, end.Detail = leg.Kind, leg.Detail
 	}
 	return end

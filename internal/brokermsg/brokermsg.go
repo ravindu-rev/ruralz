@@ -54,6 +54,8 @@ var (
 	errNATSToken = errors.New("a subject of NATS has no empty token: it neither begins nor ends with a dot, and no two dots follow each other")
 	errNATSChar  = errors.New("a subject of NATS is UTF-8 without white space and control characters")
 	errNATSWild  = errors.New("a message goes to one subject of NATS, so * and > are not in it")
+	errNATSName  = errors.New("the name of a header of NATS holds visible ASCII characters without a colon")
+	errNATSValue = errors.New("the value of a header of NATS has no line break")
 	errMQTTWild  = errors.New("a message goes to one topic of MQTT, so + and # are not in it")
 	errMQTTLong  = errors.New("a text of MQTT has at most 65535 bytes")
 	errMQTTChar  = errors.New("a text of MQTT is UTF-8 without control characters and noncharacters")
@@ -133,31 +135,51 @@ func CheckText(protocol v1alpha1.UpstreamProtocol, text string) error {
 	return nil
 }
 
-// Carries reports whether a message of protocol can have the header name with value, as
-// it came in a message of some broker. Kafka takes any bytes, and NATS a name of visible
-// ASCII characters without a colon and a value without a line break. What begins with
-// Nats- is an order to a NATS server, such as to empty the stream, which whoever sent the
-// other message does not give. For MQTT both are texts.
-func Carries(protocol v1alpha1.UpstreamProtocol, name, value string) bool {
+// CheckHeader returns the rule that the header name with value breaks in a message of
+// protocol that somebody else publishes, or nil. Kafka takes any bytes, and NATS a name of
+// visible ASCII characters without a colon and a value without a line break. For MQTT both
+// are texts.
+func CheckHeader(protocol v1alpha1.UpstreamProtocol, name, value string) error {
 	switch protocol {
 	case v1alpha1.UpstreamProtocolKafka:
-		return true
+		return nil
 	case v1alpha1.UpstreamProtocolNATS:
-		const orders = "nats-"
-		if name == "" || len(name) >= len(orders) && strings.EqualFold(name[:len(orders)], orders) {
-			return false
+		if name == "" || strings.ContainsFunc(name, func(r rune) bool { return r <= ' ' || r > '~' || r == ':' }) {
+			return errNATSName
 		}
-		for i := range len(name) {
-			if c := name[i]; c <= ' ' || c > '~' || c == ':' {
-				return false
-			}
+		if strings.ContainsAny(value, "\r\n") {
+			return errNATSValue
 		}
-		return !strings.ContainsAny(value, "\r\n")
+		return nil
 	case v1alpha1.UpstreamProtocolMQTT:
-		return checkMQTT(name) == nil && checkMQTT(value) == nil
+		if err := checkMQTT(name); err != nil {
+			return err
+		}
+		return checkMQTT(value)
 	default:
+		return errProtocol
+	}
+}
+
+// Carries reports whether a message of protocol can have the header name with value, as
+// it came in a message of some broker: one that CheckHeader allows. What begins with
+// Nats- is an order to a NATS server, such as to empty the stream, which whoever sent the
+// other message does not give.
+func Carries(protocol v1alpha1.UpstreamProtocol, name, value string) bool {
+	const orders = "nats-"
+	if protocol == v1alpha1.UpstreamProtocolNATS && len(name) >= len(orders) && strings.EqualFold(name[:len(orders)], orders) {
 		return false
 	}
+	return CheckHeader(protocol, name, value) == nil
+}
+
+// IDHeader returns the name of the header in which a message of protocol has the ID that
+// its publisher gave it.
+func IDHeader(protocol v1alpha1.UpstreamProtocol) string {
+	if protocol == v1alpha1.UpstreamProtocolNATS {
+		return "Nats-Msg-Id"
+	}
+	return "ruralz-message-id"
 }
 
 func checkKafka(name string) error {

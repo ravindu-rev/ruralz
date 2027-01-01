@@ -141,9 +141,8 @@ func (b *build) upstreamConfigs() (cfgs []upstream.Config, ok bool, err error) {
 		if !isUp || u == nil {
 			return nil, false, fmt.Errorf("compile: Upstream %q has no typed view", name)
 		}
-		published, read := b.read[name]
 		cfg := upstream.Config{
-			Upstream: u, Repeatable: b.repeatable(u, name), Metrics: b.plan.Upstream(name), Read: read, ReadOnly: read && !published,
+			Upstream: u, Repeatable: b.repeatable(u, name), Metrics: b.plan.Upstream(name), Read: b.read[name], ReadOnly: b.readOnly[name],
 		}
 		compiled := true
 		program := func(place expr.PlaceID, src string, path diag.Path) expr.Program {

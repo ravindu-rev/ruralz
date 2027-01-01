@@ -51,6 +51,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/source"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/tap"
+	"github.com/ravindu-rev/ruralz/internal/gateway/testmessage"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/forward"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/mirror"
@@ -162,6 +163,7 @@ type node struct {
 	streams   *stream.Registry
 	retirer   *retire.Holder
 	sources   *eventsource.Engine // the event sources of the active snapshot
+	desk      *testmessage.Desk   // has their messages with RURALZ_TEST_MESSAGES=true, else nil
 	mirrors   *mirror.Runner
 	tracker   *readiness.Tracker
 	devices   *device.Server // the connections of the MQTT listeners
@@ -315,6 +317,7 @@ func (n *node) build(ctx context.Context, stdout io.Writer) *refusal {
 	for _, name := range s.Unused {
 		n.log.WarnContext(ctx, "process setting unused in this mode", "setting", name, "mode", s.Mode.String())
 	}
+	n.logTestMessages(ctx)
 	n.limitMemory(ctx)
 	if r := n.buildIdentity(ctx); r != nil {
 		return r
@@ -548,6 +551,9 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	})
 	tracer := rt.Tracer()
 	requestID := admin.RequestID(tracer)
+	if n.takesTestMessages() {
+		n.desk = testmessage.New(testmessage.Config{Active: n.retirer.Active, RequestID: requestID, Clock: clk})
+	}
 	replayer, err := replay.New(replay.Deps{
 		Snapshots: n.retirer, Units: n.units, Exchanges: exchanges, Executor: exec, Tracer: tracer, Clock: clk,
 	})
@@ -623,10 +629,12 @@ func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub 
 	var loader *reload.Loader
 	n.adminSrv, err = admin.New(admin.Config{ //nolint:contextcheck // admin requests run on the server's base context, which Shutdown ends.
 		Auth: n.auth, TLS: n.adminTLS, Readiness: n.tracker, Tap: hub, Metrics: rt.MetricsHandler(),
-		ConfigDump: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { loader.ConfigDump().ServeHTTP(w, r) }),
-		Upstreams:  forward.DebugHandler(n.ups),
-		Snapshots:  func() adminapi.Snapshots { return loader.Snapshots() }, EventSources: n.sources.View,
-		RequestID: requestID, Status: rt, ErrorLog: rt.ErrorLog(componentAdmin), Version: n.version, Clock: clk,
+		ConfigDump:   http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { loader.ConfigDump().ServeHTTP(w, r) }),
+		Upstreams:    forward.DebugHandler(n.ups),
+		Snapshots:    func() adminapi.Snapshots { return loader.Snapshots() },
+		EventSources: n.sources.View,
+		TestMessages: n.testHandler(),
+		RequestID:    requestID, Status: rt, ErrorLog: rt.ErrorLog(componentAdmin), Version: n.version, Clock: clk,
 	})
 	if err != nil {
 		return fail("admin server: %w", err)
@@ -665,7 +673,7 @@ func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub 
 			reload.ListenerPart(n.set), n.adminSock, reload.TelemetryPart(rt),
 			budgetPart{budget: n.budget},
 			devicePart{devices: n.devices},
-			sourcesPart{engine: n.sources},
+			sourcesPart{engine: n.sources, desk: n.desk},
 		},
 		Meter: meter, Metrics: &meter.Node().Config, Status: rt, Notifier: n.notifier, RequestID: requestID,
 		Control: n.reloadControl(),
@@ -711,10 +719,14 @@ func (n *node) buildDrain(ctx context.Context) *refusal {
 		{Name: "state store", Run: n.stores.Close, Bound: drain.StoreBound},
 		{Name: "telemetry", Run: n.rt.Shutdown},
 	}
+	var sources drain.Sources = n.sources
+	if n.desk != nil {
+		sources = deskSources{Engine: n.sources, desk: n.desk}
+	}
 	var err error
 	n.drainer, err = drain.New(drain.Config{
 		Readiness: n.tracker, Listeners: n.set, Retirer: n.retirer, Notifier: n.notifier, Lock: n.lock,
-		StopSource: n.loader.Stop, Sources: n.sources, GoAway: n.goAway,
+		StopSource: n.loader.Stop, Sources: sources, GoAway: n.goAway,
 		Connections: n.conns.Open, Stops: stops, Steps: steps, Clock: n.clk, Rand: n.p.rand,
 		Logger: n.rt.Logger(componentDrain),
 	})

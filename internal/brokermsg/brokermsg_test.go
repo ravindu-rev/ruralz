@@ -201,6 +201,49 @@ func TestCarries(t *testing.T) {
 	}
 }
 
+// TestCheckHeader checks which rule a header breaks that somebody publishes. An order to a NATS
+// server is one that a publisher may give.
+func TestCheckHeader(t *testing.T) {
+	t.Parallel()
+	const http = v1alpha1.UpstreamProtocolHTTP
+	for _, tc := range []struct {
+		name          string
+		protocol      v1alpha1.UpstreamProtocol
+		header, value string
+		want          error
+	}{
+		{"any bytes of Kafka", kafka, "a\xff", "\r\n\x00", nil},
+		{"no name of Kafka", kafka, "", "", nil},
+		{"a header of NATS", nats, "a!b~", "x\ty\xff", nil},
+		{"an order to a NATS server", nats, "Nats-Expected-Stream", "ORDERS", nil},
+		{"no name of NATS", nats, "", "v", errNATSName},
+		{"a colon in a name of NATS", nats, "a:b", "v", errNATSName},
+		{"a space in a name of NATS", nats, "a b", "v", errNATSName},
+		{"a letter beyond ASCII in a name of NATS", nats, "größe", "v", errNATSName},
+		{"CR in a value of NATS", nats, "a", "x\ry", errNATSValue},
+		{"LF in a value of NATS", nats, "a", "x\ny", errNATSValue},
+		{"a user property of MQTT", mqtt, "größe in mm", "7", nil},
+		{"no name of MQTT", mqtt, "", "v", nil},
+		{"a tab in a name of MQTT", mqtt, "a\tb", "v", errMQTTChar},
+		{"a tab in a value of MQTT", mqtt, "a", "x\ty", errMQTTChar},
+		{"a long value of MQTT", mqtt, "a", strings.Repeat("v", 65536), errMQTTLong},
+		{"a protocol without messages", http, "a", "v", errProtocol},
+	} {
+		if got := CheckHeader(tc.protocol, tc.header, tc.value); !errors.Is(got, tc.want) {
+			t.Errorf("%s: CheckHeader = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestIDHeader(t *testing.T) {
+	t.Parallel()
+	for protocol, want := range map[v1alpha1.UpstreamProtocol]string{kafka: "ruralz-message-id", nats: "Nats-Msg-Id", mqtt: "ruralz-message-id"} {
+		if got := IDHeader(protocol); got != want {
+			t.Errorf("IDHeader(%s) = %q, want %q", protocol, got, want)
+		}
+	}
+}
+
 func TestErrorsNeverQuoteTheText(t *testing.T) {
 	t.Parallel()
 	const text = "orders-of-alice"
@@ -212,6 +255,9 @@ func TestErrorsNeverQuoteTheText(t *testing.T) {
 		CheckHeaderName(text + " "),
 		CheckText(kafka, text+"\n"),
 		CheckText(mqtt, text+"\t"),
+		CheckHeader(nats, text+":", ""),
+		CheckHeader(nats, "a", text+"\n"),
+		CheckHeader(mqtt, text+"\t", ""),
 	} {
 		if err == nil || strings.Contains(err.Error(), text) {
 			t.Errorf("error = %v, want a rule without the text", err)

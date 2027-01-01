@@ -150,6 +150,9 @@ func TestRunRefusesStart(t *testing.T) {
 		{"no identity and no Enrollment token file", nil, base(setting.EnvConfig, "ruralz-control://127.0.0.1:8091"), []string{setting.EnvEnrollmentTokenFile, setting.ErrNoIdentity.Error()}},
 		{"trust policy file in Control mode", nil, base(setting.EnvConfig, "ruralz-control://127.0.0.1:8091", setting.EnvTrustPolicyFile, filepath.Join(dir, "trust.yaml")), []string{setting.EnvTrustPolicyFile}},
 		{"a second address before its track is served", nil, base(setting.EnvConfig, "ruralz-control://127.0.0.1:8091,127.0.0.2:8091"), []string{setting.EnvConfig, "a second ruralz-control:// address is Planned (M4: Multi-region) and not in this build"}},
+		{"invalid test messages", nil, base(setting.EnvBindLoopback, "true", setting.EnvTestMessages, "yes"), []string{setting.EnvTestMessages, setting.ErrBool.Error()}},
+		{"test messages on every interface", nil, base(setting.EnvTestMessages, "true"), []string{setting.EnvTestMessages, setting.ErrTestMessagesLoopback.Error()}},
+		{"test messages in Control mode", nil, base(setting.EnvBindLoopback, "true", setting.EnvTestMessages, "true", setting.EnvConfig, "ruralz-control://127.0.0.1:8091"), []string{setting.EnvTestMessages, setting.ErrTestMessagesSource.Error()}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -167,16 +170,18 @@ func TestRunRefusesStart(t *testing.T) {
 	}
 }
 
-// TestUsageTagsTheSecondAddress: the usage text says that a second address of
-// Ruralz Control is planned for as long as this build refuses one.
-func TestUsageTagsTheSecondAddress(t *testing.T) {
+// TestUsageTagsWhatIsPlanned: the usage text says of a second address of Ruralz
+// Control and of RURALZ_TEST_MESSAGES that they are planned, each for as long as
+// this build does not serve it.
+func TestUsageTagsWhatIsPlanned(t *testing.T) {
 	var usage strings.Builder
 	if code := run(t.Context(), []string{"-h"}, io.Discard, &usage, testProcess(clocktest.New(epoch()), nil)); code != ExitUsage {
 		t.Fatalf("run(-h) = %d, want %d", code, ExitUsage)
 	}
-	i := secondAddress()
-	if tagged, serves := strings.Contains(usage.String(), i.Tag()), milestone.Current().Serves(i); tagged == serves {
-		t.Errorf("the usage text holds the tag %q: %v; this build serves a second address: %v", i.Tag(), tagged, serves)
+	for name, i := range map[string]milestone.Item{"a second address": secondAddress(), setting.EnvTestMessages: testMessages()} {
+		if tagged, serves := strings.Contains(usage.String(), i.Tag()), milestone.Current().Serves(i); tagged == serves {
+			t.Errorf("the usage text holds the tag %q: %v; this build serves %s: %v", i.Tag(), tagged, name, serves)
+		}
 	}
 }
 
@@ -235,6 +240,28 @@ func TestOptionsProcess(t *testing.T) {
 	}
 	if v, ok := os.LookupEnv("OTEL_SERVICE_NAME"); ok {
 		t.Errorf("OTEL_SERVICE_NAME = %q is still in the process environment, where the OpenTelemetry constructors read it", v)
+	}
+}
+
+// TestRunAnswersAnArgument: any argument gets the usage text and exit 2 from every build and
+// in every environment, before the Node takes anything from its process: a controllable-clock
+// build without its command socket, which reads no setting, and a Node that could start alike.
+func TestRunAnswersAnArgument(t *testing.T) {
+	bundle := filepath.Join(t.TempDir(), "ruralz.yaml")
+	writeFile(t, bundle, "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: edge\nspec: {}\n")
+	p := testProcess(nil, map[string]string{setting.EnvConfig: bundle, setting.EnvDataDir: t.TempDir(), setting.EnvLogLevel: "loud"})
+	p.clock = func() (clock.Clock, error) {
+		t.Error("run opened the process clock")
+		return nil, clock.ErrNoCommandDescriptor
+	}
+	p.variables = func() subst.Source { t.Error("run read the environment"); return subst.Map{} }
+	p.lookupEnv = func(name string) (string, bool) { t.Errorf("run read %s", name); return "", false }
+	for _, args := range [][]string{{"--help"}, {"-h"}, {"run", "--config", "x"}} {
+		var stdout, stderr syncBuffer
+		code := run(t.Context(), args, &stdout, &stderr, p)
+		if want := "ruralzd: ruralzd accepts no arguments or flags (got \"" + args[0] + "\")\n" + setting.Usage; code != ExitUsage || stderr.String() != want || stdout.String() != "" {
+			t.Errorf("run(%q) = %d, want %d; stdout %q; stderr\n%s\nwant\n%s", args, code, ExitUsage, stdout.String(), stderr.String(), want)
+		}
 	}
 }
 

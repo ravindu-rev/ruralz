@@ -25,6 +25,10 @@ import (
 type Bench struct {
 	// Kind is the protocol.
 	Kind Kind
+	// Hand says that the consumer has no broker and gets its messages by hand, as those of
+	// internal/gateway/testmessage do. The fields from Taking on are nil then, and the
+	// partition 1 of a Kafka may be that of another topic.
+	Hand bool
 	// Open is the consumer's.
 	Open ingress.Open
 	// Subscription reaches the broker and reads Topic from the earliest message,
@@ -68,7 +72,8 @@ type Bench struct {
 	Hidden messaging.Reason
 }
 
-// Run runs the tests that every consumer passes, each with a bench of its own.
+// Run runs the tests that every consumer passes, each with a bench of its own. Those of
+// ofBroker are for the consumers that have a broker.
 func Run(t *testing.T, bench func(t *testing.T) *Bench) {
 	t.Helper()
 	for _, tc := range []struct {
@@ -86,10 +91,10 @@ func Run(t *testing.T, bench func(t *testing.T) *Bench) {
 		{"the records of a partition come one after the other", keepsOrder},
 		{"a message that is given back comes again", givesBack},
 		{"a message that is given back ends the connection", givesBackAll},
-		{"a paused message stops the source", pauses},
-		{"two paused messages stop the source until the last one goes on", pausesAtTwo},
-		{"a source goes on after a pause at a large message", pausesAtLarge},
-		{"a group begins at the latest message", beginsAtLatest},
+		{"a paused message stops the source", ofBroker(pauses)},
+		{"two paused messages stop the source until the last one goes on", ofBroker(pausesAtTwo)},
+		{"a source goes on after a pause at a large message", ofBroker(pausesAtLarge)},
+		{"a group begins at the latest message", ofBroker(beginsAtLatest)},
 		{"consumers of a group share the messages", shares},
 		{"a closing consumer waits for its messages", closes},
 		{"a closing consumer works off what its broker has for it", worksOff},
@@ -102,18 +107,28 @@ func Run(t *testing.T, bench func(t *testing.T) *Bench) {
 		{"a closing consumer does not come back after its connection", closesAlone},
 		{"a closing consumer gives up at the end of its context", givesUp},
 		{"a closed consumer leaves its place to the others", leaves},
-		{"a consumer opens while the broker is away", opensWithoutBroker},
-		{"a consumer comes back after the broker", comesBack},
-		{"a consumer says once what its state is", saysOnce},
-		{"a refused sign-in is no broker that is away", refusesSignIn},
-		{"a consumer waits for a topic that is not there", waitsForTopic},
-		{"a consumer knows how many messages wait", countsWaiting},
-		{"consumers of a group know how many messages wait for them together", countsTogether},
-		{"nobody knows how many messages wait at a broker that is away", countsAnew},
-		{"nobody knows how many messages wait in a topic that is not there", countsNothingHidden},
-		{"a consumer says how far it is in each partition", tellsPartitions},
+		{"a consumer opens while the broker is away", ofBroker(opensWithoutBroker)},
+		{"a consumer comes back after the broker", ofBroker(comesBack)},
+		{"a consumer says once what its state is", ofBroker(saysOnce)},
+		{"a refused sign-in is no broker that is away", ofBroker(refusesSignIn)},
+		{"a consumer waits for a topic that is not there", ofBroker(waitsForTopic)},
+		{"a consumer knows how many messages wait", ofBroker(countsWaiting)},
+		{"consumers of a group know how many messages wait for them together", ofBroker(countsTogether)},
+		{"nobody knows how many messages wait at a broker that is away", ofBroker(countsAnew)},
+		{"nobody knows how many messages wait in a topic that is not there", ofBroker(countsNothingHidden)},
+		{"a consumer says how far it is in each partition", ofBroker(tellsPartitions)},
 	} {
 		t.Run(tc.name, func(t *testing.T) { tc.run(t, bench(t)) })
+	}
+}
+
+// ofBroker returns run for the benches that have a broker.
+func ofBroker(run func(t *testing.T, b *Bench)) func(t *testing.T, b *Bench) {
+	return func(t *testing.T, b *Bench) {
+		if b.Hand {
+			t.Skip("the consumer has no broker")
+		}
+		run(t, b)
 	}
 }
 
@@ -350,7 +365,10 @@ func (b *Bench) partitioned() bool { return b.Kind == Kafka }
 
 // keeps reports whether the broker keeps messages for a group without a
 // consumer.
-func (b *Bench) keeps() bool { return b.Kind != MQTT }
+func (b *Bench) keeps() bool { return b.Kind != MQTT || b.Hand }
+
+// places reports whether the broker says when it got a message and where it has it.
+func (b *Bench) places() bool { return b.Kind != MQTT }
 
 // atATime makes Work take n messages at a time, of which a Kafka does one for
 // each partition.
@@ -417,7 +435,7 @@ func arrivesWhole(t *testing.T, b *Bench) {
 	if got, want := sorted(i.Headers), sorted(m.Headers); !slices.Equal(got, want) {
 		t.Errorf("headers %q, want %q", got, want)
 	}
-	if b.keeps() == i.Time.IsZero() || b.keeps() == (i.Position == "") {
+	if b.places() == i.Time.IsZero() || b.places() == (i.Position == "") {
 		t.Errorf("time %v and position %q, which only a broker has that keeps messages", i.Time, i.Position)
 	}
 	i.end(true)
@@ -859,6 +877,9 @@ func one(t *testing.T, readers ...*reader) []*item {
 }
 
 func shares(t *testing.T, b *Bench) {
+	if b.Hand && b.partitioned() {
+		t.Skip("one consumer may have the partitions of all topics")
+	}
 	b.atATime(1)
 	r1, r2 := open(t, b), open(t, b)
 	r1.connected(t)

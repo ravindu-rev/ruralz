@@ -5,7 +5,9 @@ package admin
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -117,10 +119,10 @@ func TestUnknownPaths(t *testing.T) {
 	}
 }
 
-// TestMethodNotAllowed checks that every endpoint answers GET only: any
-// other method on a known path is a 405 problem document with RZ-RT-021
-// and Allow: GET, so no admin request can change anything; an unknown
-// path stays 404 whatever the method.
+// TestMethodNotAllowed checks that the endpoints of every Node answer GET
+// only: any other method on a known path is a 405 problem document with
+// RZ-RT-021 and Allow: GET, so no admin request can change anything; an
+// unknown path stays 404 whatever the method.
 func TestMethodNotAllowed(t *testing.T) {
 	f := newFixture(t, nil)
 	for _, tc := range []struct {
@@ -146,6 +148,43 @@ func TestMethodNotAllowed(t *testing.T) {
 		})
 	}
 	checkProblem(t, f.do(t, http.MethodPost, "/nope", operatorToken), http.StatusNotFound, CodeNotFound)
+}
+
+// TestTestMessages checks /test/messages, which only a Node has that was given
+// its handler: it answers POST alone, under the credential of /debug/*, and
+// its handler gets the body, which that of no other endpoint does.
+func TestTestMessages(t *testing.T) {
+	echo := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.Copy(w, r.Body) })
+	ask := func(f *fixture, method, path, token string) *httptest.ResponseRecorder {
+		r := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader("message"))
+		r.RemoteAddr = loopbackPeer
+		if token != "" {
+			r.Header.Set("Authorization", "Bearer "+token)
+		}
+		w := httptest.NewRecorder()
+		f.srv.Handler().ServeHTTP(w, r)
+		return w
+	}
+	f := newFixture(t, func(c *Config) { c.TestMessages, c.Upstreams = echo, echo })
+	if w := ask(f, http.MethodPost, PathTestMessages, operatorToken); w.Code != http.StatusOK || w.Body.String() != "message" {
+		t.Errorf("POST %s = %d %q, want the body that it was sent", PathTestMessages, w.Code, w.Body)
+	}
+	if w := ask(f, http.MethodGet, PathUpstreams, operatorToken); w.Code != http.StatusOK || w.Body.Len() != 0 {
+		t.Errorf("GET %s = %d %q, want that it gets no body", PathUpstreams, w.Code, w.Body)
+	}
+	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPut} {
+		w := ask(f, method, PathTestMessages, operatorToken)
+		checkProblem(t, w, http.StatusMethodNotAllowed, CodeMethodNotAllowed)
+		if got := w.Header().Get("Allow"); got != http.MethodPost {
+			t.Errorf("%s %s: Allow %q, want POST", method, PathTestMessages, got)
+		}
+	}
+	checkProblem(t, ask(f, http.MethodPost, PathTestMessages, ""), http.StatusUnauthorized, adminauth.CodeMissing)
+	checkProblem(t, ask(f, http.MethodPost, PathTestMessages, metricsToken), http.StatusUnauthorized, adminauth.CodeInvalid)
+	checkProblem(t, ask(f, http.MethodPost, PathTestMessages+"/", operatorToken), http.StatusNotFound, CodeNotFound)
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		checkProblem(t, ask(newFixture(t, nil), method, PathTestMessages, operatorToken), http.StatusNotFound, CodeNotFound)
+	}
 }
 
 // TestAuthenticationBeforeRouting checks the admin credential rule: every

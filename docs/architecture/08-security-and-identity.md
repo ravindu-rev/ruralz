@@ -967,7 +967,15 @@ Ports 9901 and 9902 bind all interfaces for kubelet probes, 9901 binding loopbac
 
 A token file is a regular file holding 22 to 4,096 RFC 6750 `b64token` characters after trimming trailing whitespace; any other token file, or a TLS directory without `tls.crt` or `tls.key`, refuses start (exit 2). Token files, unlike the TLS directory, are re-read on change: rotation needs no restart, an invalid file keeps the last valid token, and removing one revokes its token until a valid file returns.
 
-Bearer tokens are compared in constant time over SHA-256 digests and accepted only over TLS or from a loopback peer; without the operator token, `/tap`, `/config/dump` and `/debug/*` are off. Failures are 401 problem documents with RZ-AUTH-001 (no credential) or RZ-AUTH-002 (invalid) and `WWW-Authenticate: Bearer realm="ruralz-admin"`; admin without TLS is a reported cleartext hop. `/tap` and `/config/dump` use is logged with path, peer and credential kind, never the token. The bounds on the connections of each port, and on the time that one waits for its client, hold with a credential and without one ([Admin endpoints](03-data-plane.md#admin-endpoints), [Port limits](04-control-plane-and-gitops.md#port-limits)).
+Bearer tokens are compared in constant time over SHA-256 digests and accepted only over TLS or from a loopback peer; without the operator token, `/tap`, `/config/dump`, `/debug/*` and `/test/messages` are off. Failures are 401 problem documents with RZ-AUTH-001 (no credential) or RZ-AUTH-002 (invalid) and `WWW-Authenticate: Bearer realm="ruralz-admin"`; admin without TLS is a reported cleartext hop. `/tap` and `/config/dump` use is logged with path, peer and credential kind, never the token. The bounds on the connections of each port, and on the time that one waits for its client, hold with a credential and without one ([Admin endpoints](03-data-plane.md#admin-endpoints), [Port limits](04-control-plane-and-gitops.md#port-limits)).
+
+**A Node for tests.** `RURALZ_TEST_MESSAGES=true`, Planned (M4: Event ingress), opens one more path, `/test/messages`, by which an event source gets a message without its broker ([Messages of a test run](03-data-plane.md#messages-of-a-test-run)). Whoever uses it can do what anybody can who may write to the topics of the sources: have their Routes run with a value and headers of their choice, and so call the Upstreams. Nobody but the test run can:
+
+- The setting is off by default, and no Bundle and no Revision turns it on. Without it the path is as unknown as any other.
+- A Node starts with it only on loopback and with a Bundle from a path, so never in Control mode and never for clients of another host. It says in its process log that the setting is on.
+- `ruralz test run --bundle` alone sets it. It draws a new operator token for the `ruralzd` that it launches, keeps the token in a private directory and ends that Node after the last case. `ruralz dev run` takes the setting out of the environment that it hands on.
+
+The setting also keeps a test away from real messages, which a Node would take from others and confirm. A `ruralzd` of another release that does not know it would read them, so the CLI launches none before its usage text has named the setting ([Local ruralzd launched by the CLI](../reference/01-cli-and-api-surface.md#local-ruralzd-launched-by-the-cli)).
 
 ### Audit log
 

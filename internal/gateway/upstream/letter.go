@@ -39,7 +39,12 @@ func (s *Set) PublishLetter(ctx context.Context, upstream string, l *snapshot.Le
 		o.Deadline = u.rt.m.clk.Now().Add(resilience.DefaultRouteTimeout)
 	}
 	p := &publication{u: u, o: o, letter: l}
-	if _, err = p.run(ctx); err == nil {
+	if l.Take != nil {
+		err = p.handOver()
+	} else {
+		_, err = p.run(ctx)
+	}
+	if err == nil {
 		return false, nil
 	}
 	switch code, _ := errcode.CodeOf(err); code {
@@ -48,6 +53,26 @@ func (s *Set) PublishLetter(ctx context.Context, upstream string, l *snapshot.Le
 	default:
 		return p.final, err
 	}
+}
+
+// handOver makes the message that the first attempt of run would send, and gives it to
+// whoever takes the letter in the place of the broker (snapshot.Letter.Take). The Upstream
+// needs no client for that.
+func (p *publication) handOver() error {
+	u := p.u
+	if u.broker == nil || !u.broker.publishes() {
+		return &LegError{Upstream: u.name, Err: errcode.Wrap(codeFault, errNoTopic)}
+	}
+	if !u.rt.broker.enter() {
+		return &LegError{Upstream: u.name, Err: resilience.GateUnconfirmed.Err()}
+	}
+	p.msg = newOutgoing(u.rt.broker)
+	defer p.msg.leave()
+	if err := p.write(); err != nil {
+		return err
+	}
+	p.letter.Take(u.broker.protocol, &p.msg.Message)
+	return nil
 }
 
 // keep adds to g, which has the texts of its Upstream, what those leave of the letter l,

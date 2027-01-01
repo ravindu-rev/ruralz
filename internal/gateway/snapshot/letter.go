@@ -9,6 +9,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // LetterLegs publishes the dead letters of the event sources of a snapshot; the
@@ -42,6 +43,10 @@ type Letter struct {
 	// Hold keeps the bytes of Message reserved in the buffer budget until release is
 	// called, since the client of a broker may still read them when the leg has ended.
 	Hold func() (release func())
+	// Take, where it is set, takes the letter in the place of a broker, as the message that
+	// the client of one would get. Nobody changes that, at any time. Nothing is sent then, so
+	// there is no attempt, no repeat and no breaker.
+	Take func(protocol v1alpha1.UpstreamProtocol, m *messaging.Message)
 	// Stripe is the metric stripe of the leg.
 	Stripe emit.Stripe
 }

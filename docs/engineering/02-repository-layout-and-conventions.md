@@ -226,7 +226,7 @@ L4    config/{loader,validate,diff,render,delta}    gateway/{ai,composition,devi
       cli/{adminclient,ociclient,openapi,trust}    cli/plugin/{csharp,typescript}    control/{definition,revocation}
 L3    cel    telemetry (Runtime)    config/{schemaview,overlay,subst,defaults,convert,precedence,canonical}
       statestore/{memory,redis,manager,postcommit}
-      gateway/{executor,exchange,retire,router,redirect,listener,reuseport,tap,readiness,admin}
+      gateway/{executor,exchange,retire,router,redirect,listener,reuseport,tap,testmessage,readiness,admin}
       gateway/{upstream,websocket,nodecount,artifact,grpc}    gateway/upstream/mirror    gateway/ai/{credential,routing}
       pluginhost{,/harness}    cli/restclient
       filter/auth/{jwt,jwt/jwks,jwtsign,apikey,basic,mtls,upstreamoauth2,upstreamsigv4}

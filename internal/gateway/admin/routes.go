@@ -26,13 +26,14 @@ const (
 	PathEventSources = "/debug/event-sources"
 	PathConfigDump   = "/config/dump"
 	PathTap          = "/tap"
+	PathTestMessages = "/test/messages"
 )
 
 // Codes of the router's problem documents.
 const (
 	// CodeNotFound is a path with no admin endpoint: 404.
 	CodeNotFound = "RZ-RT-020"
-	// CodeMethodNotAllowed is a method other than GET on an endpoint: 405.
+	// CodeMethodNotAllowed is another method than that of the endpoint: 405.
 	CodeMethodNotAllowed = "RZ-RT-021"
 )
 
@@ -56,9 +57,10 @@ func (s *Server) buildEndpoints(cfg Config) map[string]http.Handler {
 		m[PathEventSources] = view(cfg.EventSources)
 	}
 	for path, h := range map[string]http.Handler{
-		PathMetrics:    cfg.Metrics,
-		PathUpstreams:  cfg.Upstreams,
-		PathConfigDump: cfg.ConfigDump,
+		PathMetrics:      cfg.Metrics,
+		PathUpstreams:    cfg.Upstreams,
+		PathConfigDump:   cfg.ConfigDump,
+		PathTestMessages: cfg.TestMessages,
 	} {
 		if h != nil {
 			m[path] = h
@@ -68,8 +70,9 @@ func (s *Server) buildEndpoints(cfg Config) map[string]http.Handler {
 }
 
 // route dispatches an authenticated request by its exact path: 404
-// RZ-RT-020 for a path with no endpoint, then 405 RZ-RT-021 for a method
-// other than GET. Every response to a request the Authenticator admitted
+// RZ-RT-020 for a path with no endpoint, then 405 RZ-RT-021 for another
+// method than the endpoint's, which is GET but for the one that takes a
+// message (PathTestMessages). Every response to a request the Authenticator admitted
 // with a credential carries ruralz-version, those problem documents
 // included; the open paths, /healthz and /readyz, never authenticate.
 func (s *Server) route(w http.ResponseWriter, r *http.Request) {
@@ -81,8 +84,12 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		problem.Write(w, problem.New(CodeNotFound, s.requestID(r)), nil)
 		return
 	}
-	if r.Method != http.MethodGet {
-		problem.Write(w, problem.New(CodeMethodNotAllowed, s.requestID(r)), http.Header{"Allow": {http.MethodGet}})
+	method := http.MethodGet
+	if r.URL.Path == PathTestMessages {
+		method = http.MethodPost
+	}
+	if r.Method != method {
+		problem.Write(w, problem.New(CodeMethodNotAllowed, s.requestID(r)), http.Header{"Allow": {method}})
 		return
 	}
 	h.ServeHTTP(w, r)

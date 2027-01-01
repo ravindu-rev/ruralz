@@ -4,10 +4,11 @@
 // Package adminapi holds the JSON wire shapes of the Ruralz Gateway admin
 // API (port 9901) that ruralzd serves and the ruralz CLI reads: /readyz,
 // /tap events and drop notices, /debug/snapshots with the last rejected
-// load, /debug/upstreams, /debug/event-sources.
+// load, /debug/upstreams, /debug/event-sources, and /test/messages, whose
+// message is the one request body of the API.
 // /config/dump is the RFC 8785 document of internal/config/canonical.
 // Shapes are versioned surfaces: members are only added, and readers
-// ignore unknown members.
+// ignore unknown members, but for ruralzd, which refuses a message with one.
 package adminapi
 
 // Readiness reasons of /readyz.

@@ -66,8 +66,8 @@ func (r *rig) isDown(want bool) {
 	}
 }
 
-// TestSubscription checks what the consumer of each broker gets: the fields of the source,
-// the limits of a request, the way to the brokers and a log that names the source.
+// TestSubscription checks what the consumer of each broker gets: the name and the fields of
+// the source, the limits of a request, the way to the brokers and a log that names the source.
 func TestSubscription(t *testing.T) {
 	eachKind(t, func(t *testing.T, kind ingresstest.Kind) {
 		r, p := puppeteer(t, kind)
@@ -81,7 +81,7 @@ func TestSubscription(t *testing.T) {
 			t.Errorf("the log has %v of the consumer, want one line with the source", l)
 		}
 		want := ingress.Subscription{
-			Topics: []string{topic}, Group: "ruralz", MaxValueBytes: 10 << 20, MaxHeaderBytes: 64 << 10,
+			Source: orders, Topics: []string{topic}, Group: "ruralz", MaxValueBytes: 10 << 20, MaxHeaderBytes: 64 << 10,
 			Stream: r.source.Stream, Start: r.source.Start, MaxInFlight: r.source.MaxInFlight, MaxFetchBytes: r.source.MaxFetchBytes,
 		}
 		if kind == ingresstest.Kafka != (want.MaxFetchBytes > 0) || kind == ingresstest.JetStream != (want.Stream != "") {

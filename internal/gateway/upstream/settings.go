@@ -69,8 +69,9 @@ type Config struct {
 	// without any.
 	Messaging *Messaging
 	// Read is set for a broker Upstream that an event source reads (Set.SourceWay), and
-	// ReadOnly for one that nothing publishes to beside. That one needs no client which
-	// publishes, whether it has a topic or not, so it is never broker_unreachable.
+	// ReadOnly for one that nothing publishes to. That one needs no client which
+	// publishes, whether it has a topic or not, so it is never broker_unreachable. A dead
+	// letter still gets its message there where nobody publishes it (snapshot.Letter.Take).
 	Read, ReadOnly bool
 	// Metrics are the Upstream's handles from the Revision's admission
 	// plan (emit.Plan.Upstream); nil records nothing.

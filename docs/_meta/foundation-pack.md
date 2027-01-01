@@ -40,7 +40,7 @@ This file is **binding** for every document under `docs/` and for the code: use 
 | Isolated blast-radius unit | **Cell** | one Cluster and its State Store in one Region, optionally with a regional Ruralz Control (section 8.13) | "shard", "partition" |
 | Persisted boot configuration | **Last-Known-Good** | `${RURALZ_DATA_DIR}/lkg/` (section 8.2) | "fallback config", "cached config" |
 | Default ports | `ruralzd`: **8080** HTTP, **8443** TLS (+ UDP 8443 for HTTP/3), **9901** admin (`/healthz`, `/readyz`, `/metrics`, `/debug/*`, `/config/dump`, `/tap`). `ruralz-control`: **8090** REST API + Console, **8091** Control Stream (mTLS, Nodes dial), **8092** Raft peer transport (mTLS), **8093** CRD conversion webhook, **9902** admin (`/healthz`, `/readyz`, `/metrics`, `/debug/*`). Details in section 8.4 | None | None |
-| Env vars | `RURALZ_*` process settings, listed under Process settings below; none changes a Revision. `RURALZ_*` also names script, test and tool inputs, such as `RURALZ_TEST_*`, which never reach a Node and are not process settings | None | None |
+| Env vars | `RURALZ_*` process settings, listed under Process settings below; none changes a Revision. `RURALZ_*` also names script, test and tool inputs, such as `RURALZ_TEST_BIN_DIR`, which never reach a Node and are not process settings | None | None |
 | Metrics | `ruralz_<component>_<name>_<unit>` (e.g., `ruralz_http_request_duration_seconds`; counters end in `_total`); OTel semantic conventions for HTTP and `gen_ai.*` | None | None |
 | Trace spans | `ruralz.filter.<name>`, `ruralz.upstream.<name>`, `ruralz.route.match` | None | None |
 | Error codes | `RZ-<AREA>-<NNN>`; areas `CFG`, `RT`, `UP`, `AUTH`, `RL`, `PLG`, `AI`, `CP`, `STS`, with meanings and registry owners in section 8.6 | None | None |
@@ -49,7 +49,7 @@ This file is **binding** for every document under `docs/` and for the code: use 
 | Open questions | `OQ-<docslug>-<n>` (e.g., `OQ-data-plane-3`) | None | "TBD", "TODO" |
 | Milestones | **M0** Foundations · **M1** Core gateway · **M2** WASM + Control/GitOps · **M3** AI gateway + gRPC/GraphQL/WS/SSE + HTTP/3 · **M4** Event protocols + multi-region · **M5** Enterprise hardening (SSO/SAML for Console, FIPS build, monetization hooks) | tag features `Planned (Mx)`, design-complete ones included, until the milestone exits and its release ships; one pass then removes that milestone's tags: a shipped capability carries no tag, its design text states it, and the Feature Catalog records the release that shipped it. A milestone can exit per track, each on its own exit criteria, and with its last track; an item a track serves at its own exit is tagged with that track, `Planned (Mx: <track>)`, and loses the tag when the track exits ([Release milestone and tracks](../engineering/02-repository-layout-and-conventions.md#release-milestone-and-tracks)) | "v1", "v2", "phase 2", "GA" as a milestone |
 
-**Process settings.** A Node reads them once at start, so a change needs a restart or a Zero-Downtime Upgrade. `ruralz-control` reads `RURALZ_CONFIG`, `RURALZ_DATA_DIR`, `RURALZ_LOG_LEVEL`, the three `RURALZ_ADMIN_*` file and directory settings, `RURALZ_BIND_LOOPBACK` and `RURALZ_ADVERTISE` the same way, and takes no flags or arguments.
+**Process settings.** A Node reads them once at start, so a change needs a restart or a Zero-Downtime Upgrade. `ruralz-control` reads `RURALZ_CONFIG`, `RURALZ_DATA_DIR`, `RURALZ_LOG_LEVEL`, the three `RURALZ_ADMIN_*` file and directory settings, `RURALZ_BIND_LOOPBACK` and `RURALZ_ADVERTISE` the same way, and takes no flags or arguments. Neither does `ruralzd`: given one, it reads no setting, writes its usage text, in which each setting that it knows begins a line, and exits 2.
 
 | Setting | Meaning |
 |---|---|
@@ -61,7 +61,8 @@ This file is **binding** for every document under `docs/` and for the code: use 
 | `RURALZ_ADMIN_METRICS_TOKEN_FILE` | File holding a token accepted on `/metrics` only |
 | `RURALZ_ADMIN_TLS_DIR` | Certificate and key the admin port serves TLS with; its client CA also admits client certificates |
 | `RURALZ_ADMIN_URL` | Read by the `ruralz` CLI only, never by a Node: the default `--admin`, a Node's admin base URL, of the commands that call a Node's admin port |
-| `RURALZ_BIND_LOOPBACK` | `true` or `false`, default `false`: binds every client listener and the admin port to loopback, 127.0.0.1 and ::1, instead of every interface, and a Ruralz Control replica's 8090, 8091, 8092, 8093 and 9902 to 127.0.0.1; `ruralz dev run` sets it, and any other value refuses start |
+| `RURALZ_BIND_LOOPBACK` | `true` or `false`, default `false`: binds every client listener and the admin port to loopback, 127.0.0.1 and ::1, instead of every interface, and a Ruralz Control replica's 8090, 8091, 8092, 8093 and 9902 to 127.0.0.1; `ruralz dev run` and `ruralz test run --bundle` set it, and any other value refuses start |
+| `RURALZ_TEST_MESSAGES` | `true` or `false`, default `false`, Planned (M4: Event ingress). `true` makes a Node for tests: its event sources connect to no broker and take the messages that come at [`/test/messages`](../architecture/03-data-plane.md#messages-of-a-test-run) of the admin port. Only `ruralz test run --bundle` sets it, for a Bundle with event sources. It needs `RURALZ_BIND_LOOPBACK=true` and a path in `RURALZ_CONFIG`, without which the Node refuses start, as it does with any other value |
 | `RURALZ_SECRET_ROOT` | The only directory `file` references resolve under: absolute, default `/etc/ruralz`. A Node refuses to start when it contains `${RURALZ_DATA_DIR}`, `RURALZ_ADMIN_TLS_DIR`, either admin token file, the MAC key file, the `RURALZ_ENROLLMENT_TOKEN_FILE` file, the `RURALZ_REGISTRY_AUTH_FILE` file or a Vault credential |
 | `RURALZ_SECRET_*` | The only names `env` references resolve, besides `RURALZ_STATE_STORE_URL` |
 | `RURALZ_FETCH_ALLOW` | Comma-separated addresses and CIDRs that Node connections made for the Bundle may reach although the Node otherwise refuses unspecified, loopback, link-local and cloud metadata addresses; the entry `env-proxy` honors proxy variables, and an unparsable entry refuses start |
@@ -213,7 +214,7 @@ Every Node dials `ruralz-control:8091` (gRPC `ruralz.control.v1.ControlStream`: 
 | 8080 | `ruralzd` | HTTP listener | Consumer credentials per Policy |
 | 8443 TCP and UDP | `ruralzd` | TLS listener; UDP carries HTTP/3 when `http3: true` | TLS or QUIC; Consumer credentials |
 | 1883, and 8883 over TLS | `ruralzd` | `mqtt` and `mqtts` listeners, Planned (M4: Event ingress): the ports that MQTT has for them, which a Bundle names and a Helm value opens | The credential in the CONNECT of each device, or over TLS its certificate, by the Policy that `mqtt.authentication` names |
-| 9901 | `ruralzd` | Admin: `/healthz`, `/readyz`, `/metrics`, `/debug/*`, `/config/dump`, `/tap` | Only `/healthz` and `/readyz` MAY be unauthenticated; binds all interfaces for kubelet probes, or loopback only under `RURALZ_BIND_LOOPBACK` |
+| 9901 | `ruralzd` | Admin: `/healthz`, `/readyz`, `/metrics`, `/debug/*`, `/config/dump`, `/tap`, and with `RURALZ_TEST_MESSAGES` `/test/messages`, Planned (M4: Event ingress) | Only `/healthz` and `/readyz` MAY be unauthenticated; binds all interfaces for kubelet probes, or loopback only under `RURALZ_BIND_LOOPBACK` |
 | 8090 | `ruralz-control` | REST API and Ruralz Console | Sessions or tokens, RBAC, audit log |
 | 8091 | `ruralz-control` | Control Stream server; Nodes dial it | mTLS with the per-Node enrollment certificate for every RPC except `Enroll`, which redeems a one-time Enrollment token over server-authenticated TLS with the server CA the token pins |
 | 8092 | `ruralz-control` | Raft peer transport (`raft.NetworkTransport` over a Ruralz mTLS stream layer); unused with `postgres` | mTLS with Ruralz Control peer certificates; Node certificates rejected; `Join` from a replica without a peer certificate redeems a one-time `admin` join token over server-authenticated TLS with a pinned server CA |
@@ -363,7 +364,7 @@ Nouns are fixed: `bundle`, `rollout`, `plugin`, `ai`, `dev`, `node`, `control`, 
 | `ruralz bundle export postman` | Emit a Postman collection for the same Routes | |
 | `ruralz bundle export dot` | Emit a Graphviz DOT graph of Routes, Policies and Upstreams | |
 | `ruralz bundle audit` | Report security and best-practice findings, such as Routes without authentication or broad Capabilities | |
-| `ruralz test run` | End-to-end tests: declarative request and expected-response cases, kept outside the Bundle, run against a local `ruralzd` or a target URL | |
+| `ruralz test run` | End-to-end tests: declarative request and expected-response cases, kept outside the Bundle, run against a local `ruralzd` or a target URL | `mqtt` and `message` cases Planned (M4: Event ingress) |
 | `ruralz rollout start` | Start a Rollout of a Revision to a Cluster | |
 | `ruralz rollout status` | Show state, batches, ACKs, NACKs and lagging Nodes | |
 | `ruralz rollout pause` | Enter `paused` | |

@@ -8,7 +8,8 @@
 //   - A Consumer is the client that reads the topics of one event source. It
 //     hands each message to Work, and confirms it to the broker once Work is done
 //     with it. The consumers are in the packages kafka, nats and mqtt below
-//     internal/gateway/messaging.
+//     internal/gateway/messaging. Those of internal/gateway/testmessage have no
+//     broker: they take the messages of ruralz test run.
 //   - The engine of the event sources gives each consumer its Work. It tries a
 //     message as often as it takes and decides what happens between the tries.
 //   - The Runner is the request handler. It runs one attempt of a message as a
@@ -153,6 +154,9 @@ type Subscription struct {
 	// included.
 	messaging.Connection
 
+	// Source is the name of the event source, by which a consumer without a broker
+	// gets its messages.
+	Source string
 	// Topics are the topics of Kafka, the subjects of NATS or the topic filters
 	// of MQTT.
 	Topics []string
@@ -220,4 +224,43 @@ type Delivery struct {
 	// other message, of Kafka none of the same partition; what it has handed to
 	// Work already goes on.
 	Pause func(paused bool)
+
+	// Tell hears how far Work is with the message: after each attempt that another one
+	// follows, each time that the message is held, and of its outcome. Work calls it
+	// before it returns, and Tell returns at once. Take takes the dead letter that the
+	// message becomes, as Letter.Take says. A consumer without a broker sets both, since it
+	// has to say what became of its messages, and they are nil for every other one.
+	Tell func(p Progress)
+	Take func(t *Taken)
 }
+
+// Progress is how far Work is with a message.
+type Progress struct {
+	// Attempts is how many attempts the message has had.
+	Attempts int
+	// Last is how the last of them went. Of a message that is Held it says what for, and
+	// that was no attempt.
+	Last Ending
+	// Held says that something that the message needs has no room or is away.
+	Held bool
+	// Outcome is what became of the message; zero while Work goes on with it.
+	Outcome Outcome
+	// Letter is how the dead letter of the message went, where that is what the message is
+	// Held for or why the source is Paused at it; nil for any other one.
+	Letter *LetterEnding
+}
+
+// Outcome is what becomes of a message of an event source in the end.
+type Outcome uint8
+
+// Outcomes.
+const (
+	// Done is a message whose attempt succeeded.
+	Done Outcome = iota + 1
+	// DeadLettered, Skipped and Paused are what onPoison does with one that cannot succeed.
+	// At the last the source stands still, so Work goes on with the message, for as long as
+	// the consumer lets it.
+	DeadLettered
+	Skipped
+	Paused
+)

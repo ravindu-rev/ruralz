@@ -6,6 +6,7 @@ package compile
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
@@ -36,20 +37,21 @@ func poisonOf(src *v1alpha1.EventSource) (action v1alpha1.EventPoisonAction, let
 
 // sourceUpstreams adds to ups, the Upstreams that some Route publishes to or calls, those
 // of the event sources: where the dead letters go, and what the sources read from. It
-// records in b.read which ones they read, with whether anything publishes there too.
+// records in b.read which ones they read, and in b.readOnly which ones nothing publishes to.
 func (b *build) sourceUpstreams(ups map[string]bool) {
+	published := maps.Clone(ups)
+	b.read, b.readOnly = map[string]bool{}, map[string]bool{}
 	sources := b.gw.Spec.EventSources
 	for i := range sources {
+		from := sources[i].Upstream
+		ups[from], b.read[from] = true, true
 		if _, to := poisonOf(&sources[i]); to != "" {
 			ups[to] = true
+			published[to] = published[to] || !b.c.d.KeepsLetters
 		}
 	}
-	b.read = map[string]bool{}
-	for i := range sources {
-		b.read[sources[i].Upstream] = ups[sources[i].Upstream]
-	}
-	for name := range b.read {
-		ups[name] = true
+	for name := range ups {
+		b.readOnly[name] = !published[name]
 	}
 }
 

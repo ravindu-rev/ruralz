@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/cel/celtest"
+	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
@@ -168,11 +169,35 @@ func TestLetterSaysWhatIsRead(t *testing.T) {
 	}
 }
 
+// TestLetterTaken checks that the Upstream hands the letter to whoever takes it in the place
+// of a broker, with the name of that Upstream, and that no other letter has one who does.
+func TestLetterTaken(t *testing.T) {
+	k, box := newKit(t), &mailbox{}
+	k.publish(handlertest.Spec{EventSources: sourceOf(v1alpha1.UpstreamProtocolNATS), Letters: box})
+	var got []ingress.Taken
+	taken, sent := letterOf(v1alpha1.UpstreamProtocolNATS, ingress.Message{}), letterOf(v1alpha1.UpstreamProtocolNATS, ingress.Message{})
+	taken.Take = func(l *ingress.Taken) { got = append(got, *l) }
+	for _, l := range []*ingress.Letter{taken, sent} {
+		if end := k.h.Send(t.Context(), l); end.Result != ingress.LetterSent {
+			t.Fatalf("Send = %+v", end)
+		}
+	}
+	if len(box.letters) != 2 || box.letters[0].Take == nil || box.letters[1].Take != nil {
+		t.Fatalf("the Upstream got %+v, want the first letter with one who takes it", box.letters)
+	}
+	m := &messaging.Message{Topic: "orders.dead"}
+	box.letters[0].Take(v1alpha1.UpstreamProtocolKafka, m)
+	if want := []ingress.Taken{{Upstream: "rejected", Protocol: v1alpha1.UpstreamProtocolKafka, Message: m}}; !slices.Equal(got, want) {
+		t.Errorf("taken are %+v, want %+v", got, want)
+	}
+}
+
 // TestLetterResults checks what each end of the leg means for the message.
 func TestLetterResults(t *testing.T) {
 	cause := errors.New("no")
 	away := &upstream.LegError{Upstream: "rejected", Kind: resilience.KindConnect, Err: cause}
 	unmade := fmt.Errorf("snapshot: %w", &upstream.LegError{Upstream: "rejected", Err: cause, Detail: "messaging.key: no"})
+	leg := &upstream.LegError{Upstream: "rejected", Err: errcode.Wrap("RZ-RT-015", cause), Detail: "messaging.key: the expression fails for this request"}
 	for _, tc := range []struct {
 		name  string
 		final bool
@@ -184,6 +209,7 @@ func TestLetterResults(t *testing.T) {
 		{"never", true, cause, ingress.LetterEnding{Result: ingress.LetterRefused, Upstream: "rejected", Err: cause}},
 		{"with an error kind", false, away, ingress.LetterEnding{Result: ingress.LetterHeld, Upstream: "rejected", Err: away, Kind: resilience.KindConnect}},
 		{"with a detail", true, unmade, ingress.LetterEnding{Result: ingress.LetterRefused, Upstream: "rejected", Err: unmade, Detail: "messaging.key: no"}},
+		{"never, for a field of the Upstream", true, leg, ingress.LetterEnding{Result: ingress.LetterRefused, Upstream: "rejected", Err: leg, Detail: leg.Detail}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			k := newKit(t)

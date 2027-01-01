@@ -6,7 +6,9 @@ package ingress
 import (
 	"context"
 
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // Letters publishes the poison messages of event sources as dead letters
@@ -33,6 +35,18 @@ type Letter struct {
 	// client of the broker that gets the letter may still read them when Send has
 	// returned.
 	Hold func() (release func())
+	// Take, where it is set, takes the letter in the place of a broker: its Upstream makes
+	// the message that it would publish and sends nothing. The letter is through then.
+	Take func(t *Taken)
+}
+
+// Taken is a dead letter that goes to no broker.
+type Taken struct {
+	// Upstream is the one that the letter is for, and Protocol that of its brokers.
+	Upstream string
+	Protocol v1alpha1.UpstreamProtocol
+	// Message is what its client would get. Nobody changes it, at any time.
+	Message *messaging.Message
 }
 
 // LetterEnding is how it went to publish a Letter.
@@ -56,7 +70,7 @@ type LetterResult uint8
 
 // Results of a letter.
 const (
-	// LetterSent is a letter that its Upstream has confirmed.
+	// LetterSent is a letter that its Upstream has confirmed, or that Take has.
 	LetterSent LetterResult = iota + 1
 	// LetterHeld is one that the Upstream cannot take for now, or that nobody gave an
 	// answer for. The same letter may succeed later.
