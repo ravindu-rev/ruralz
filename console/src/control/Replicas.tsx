@@ -4,19 +4,33 @@
 import type { ReactNode } from "react";
 import type { ReplicaHealth } from "../api/schema.gen";
 import { Badge } from "../ui/Badge";
-import { Table } from "../ui/Table";
+import { Table, type Column } from "../ui/Table";
 import { RelativeTime } from "../ui/Time";
 import { Findings } from "./Findings";
-import { findingsOf } from "./health";
+import { findingsOf, isRelay, type HealthReplica } from "./health";
 
-/** One replica as the replicas' health shows it. */
-export type HealthReplica = ReplicaHealth["replicas"][number];
-
-/** The words for a replica's place in the Control Store. */
+/** The words for a replica's place in the Control Store, in which a relay has none. */
 const memberships: Readonly<Record<HealthReplica["membership"], string>> = {
   voter: "Voter",
   "non-voter": "Catching up",
   pending: "Joining",
+  relay: "Regional relay",
+};
+
+/** The columns that a replica and a relay share. */
+const state: Column<HealthReplica> = {
+  name: "State",
+  cell: ({ reporting }) =>
+    reporting ? <Badge tone="ok">Reporting</Badge> : <Badge tone="bad">Silent</Badge>,
+};
+const version: Column<HealthReplica> = {
+  name: "Version",
+  cell: ({ binaryVersion }) => binaryVersion ?? "Unknown",
+};
+const report: Column<HealthReplica> = {
+  name: "Last report",
+  cell: ({ lastReport }) =>
+    lastReport === undefined ? "None" : <RelativeTime value={lastReport} />,
 };
 
 interface HealthProps {
@@ -29,17 +43,23 @@ interface HealthProps {
   readonly actions?: (replica: HealthReplica) => ReactNode;
 }
 
-/** The replicas of Ruralz Control, and what their health means. */
+/** The replicas of Ruralz Control and, apart from them, its regional relays, and what their health means. */
 export function Health({ health, stale = false, details, actions }: HealthProps) {
+  const relays = health.replicas.filter(isRelay);
+  const room = actions === undefined ? 58 : 76;
+  const more = {
+    ...(details !== undefined && { details }),
+    ...(actions !== undefined && { actions }),
+  };
   return (
     <>
       {!stale && <Findings findings={findingsOf(health)} />}
       <Table
         caption="Replicas"
-        rows={health.replicas}
+        rows={health.replicas.filter((one) => !isRelay(one))}
         rowKey={({ serverId }) => serverId}
         empty="No replica is a member."
-        room={actions === undefined ? 58 : 76}
+        room={room}
         columns={[
           { name: "Replica", names: true, cell: ({ serverId }) => <code>{serverId}</code> },
           {
@@ -51,30 +71,38 @@ export function Health({ health, stale = false, details, actions }: HealthProps)
                 <Badge tone="neutral">{memberships[membership]}</Badge>
               ),
           },
-          {
-            name: "State",
-            cell: ({ reporting }) =>
-              reporting ? <Badge tone="ok">Reporting</Badge> : <Badge tone="bad">Silent</Badge>,
-          },
-          { name: "Version", cell: ({ binaryVersion }) => binaryVersion ?? "Unknown" },
+          state,
+          version,
           {
             name: "Configuration",
             cell: ({ configMatches, lastReport }) => {
               if (lastReport === undefined) {
                 return "Unknown";
               }
-              return configMatches ? "The leader's" : <Badge tone="warn">Differs</Badge>;
+              return configMatches === true ? "The leader's" : <Badge tone="warn">Differs</Badge>;
             },
           },
-          {
-            name: "Last report",
-            cell: ({ lastReport }) =>
-              lastReport === undefined ? "None" : <RelativeTime value={lastReport} />,
-          },
+          report,
         ]}
-        {...(details !== undefined && { details })}
-        {...(actions !== undefined && { actions })}
+        {...more}
       />
+      {relays.length > 0 && (
+        <Table
+          caption="Regional relays"
+          rows={relays}
+          rowKey={({ serverId }) => serverId}
+          empty=""
+          room={room}
+          columns={[
+            { name: "Relay", names: true, cell: ({ serverId }) => <code>{serverId}</code> },
+            { name: "Clusters", cell: ({ clusters = [] }) => clusters.join(", ") },
+            state,
+            version,
+            report,
+          ]}
+          {...more}
+        />
+      )}
     </>
   );
 }

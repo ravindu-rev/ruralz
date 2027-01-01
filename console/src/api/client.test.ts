@@ -305,7 +305,7 @@ describe("no answer", () => {
   test("in a time of the call's own fails a write, which may have happened", async () => {
     vi.useFakeTimers();
     const { api } = client(() => answer(200), { fetch: silent() });
-    const write = failure(api.call("replicas.create", {}, { timeout: 5_000 }));
+    const write = failure(api.call("replicas.create", { body: {} }, { timeout: 5_000 }));
     await vi.advanceTimersByTimeAsync(5_000);
     expect(await write).toMatchObject({
       message:
@@ -331,7 +331,7 @@ describe("an answer that breaks off", () => {
 
   test("fails a write, which may have happened", async () => {
     const { api } = client(broken);
-    const error = await failure(api.call("replicas.create", {}));
+    const error = await failure(api.call("replicas.create", { body: {} }));
     expect(error).toBeInstanceOf(UnreachableError);
     expect(error).toMatchObject({
       message:

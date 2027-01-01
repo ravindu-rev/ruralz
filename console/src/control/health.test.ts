@@ -4,7 +4,7 @@
 import { describe, expect, test } from "vitest";
 import { ProblemError, UnreachableError } from "../api/errors";
 import type { ReplicaHealth } from "../api/schema.gen";
-import { healthOf, replicaOf } from "../test/data";
+import { healthOf, relayOf, replicaOf } from "../test/data";
 import { findingsOf, isLeaderless } from "./health";
 
 describe("the findings of the replicas' health", () => {
@@ -60,6 +60,29 @@ describe("the findings of the replicas' health", () => {
       "there is one voter",
       healthOf(["a"]),
       [["info", "One voter runs Ruralz Control, so nothing can be changed while it is down."]],
+    ],
+    [
+      "relays report, which count for no majority and have a configuration of their own",
+      healthOf(["a", "b", "c", relayOf("eu"), relayOf("us")]),
+      [
+        ["ok", "All 3 voters report to the leader with its process configuration."],
+        ["ok", "2 regional relays report to the leader."],
+      ],
+    ],
+    [
+      "a relay is silent",
+      healthOf(["a", "b", "c", relayOf("eu"), relayOf("us", { reporting: false })]),
+      [
+        [
+          "warn",
+          "1 regional relay does not report to the leader. Nodes that have no other address keep serving their active Revisions, but may get no new one.",
+        ],
+      ],
+    ],
+    [
+      "the relays are upgraded after the replicas",
+      healthOf(["a", "b", "c", relayOf("eu", { binaryVersion: "0.1.0" })]),
+      [["info", "The replicas and relays run 0.1.0 and 0.2.0, as during an upgrade."]],
     ],
     [
       "several at once, the most pressing first",
