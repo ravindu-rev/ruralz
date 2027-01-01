@@ -271,9 +271,10 @@ func TestLinkWASI(t *testing.T) {
 			asks: []v1alpha1.Capability{clockRead},
 			body: func(g *wasiGuest) []byte {
 				seconds := uint64(startAt().Unix()) //nolint:gosec // G115: a time after 1970.
-				// The engine started at the time the clock still shows.
+				// The engine started at the time the clock still shows, and its
+				// monotonic clock counts from 1.
 				return ht.Code(
-					check64(g.wasi("wasi:clocks/monotonic-clock now"), 0), check64(g.wasi("wasi:clocks/monotonic-clock now"), 0),
+					check64(g.wasi("wasi:clocks/monotonic-clock now"), 1), check64(g.wasi("wasi:clocks/monotonic-clock now"), 1),
 					check64(g.wasi("wasi:clocks/monotonic-clock resolution"), 1),
 					dirty(), g.wasi("wasi:clocks/wall-clock now", out), ht.CheckMem(at, le(seconds)), ht.CheckMem(at+8, []byte{123, 0, 0, 0, 0xff}),
 					dirty(), g.wasi("wasi:clocks/wall-clock resolution", out), ht.CheckMem(at, le(0)), ht.CheckMem(at+8, []byte{1, 0, 0, 0, 0xff}))
@@ -301,9 +302,9 @@ func TestLinkWASI(t *testing.T) {
 					return ht.Code(code, ht.I64Const(want), ht.Op(ht.OpI64Ne), ht.If(ht.BlockEmpty), ht.Op(ht.OpUnreachable), ht.End())
 				}
 				const calls = at + 64
-				last := ht.Code(ht.Addr(calls), ht.I32Load(0), ht.Op(ht.OpI64ExtendU), ht.I64Const(2_000_000), ht.Op(ht.OpI64Mul))
+				last := ht.Code(ht.Addr(calls), ht.I32Load(0), ht.Op(ht.OpI64ExtendU), ht.I64Const(2_000_000), ht.Op(ht.OpI64Mul), ht.I64Const(1), ht.Op(ht.OpI64Add))
 				return ht.Code(
-					// The host's clock stands at 0. The first reading of the second call
+					// The host's clock stands at 1. The first reading of the second call
 					// is no less than the last one of the first.
 					now, last, ht.Op(ht.OpI64Ne), ht.If(ht.BlockEmpty), ht.Op(ht.OpUnreachable), ht.End(),
 					ht.Repeat(999, now, ht.Op(ht.OpDrop)),
