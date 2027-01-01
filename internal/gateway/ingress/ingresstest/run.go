@@ -1,0 +1,735 @@
+// Copyright 2027 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package ingresstest
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+)
+
+// Bench is one kind of consumer with a broker of its own that runs.
+type Bench struct {
+	// Kind is the protocol.
+	Kind Kind
+	// Open is the consumer's.
+	Open ingress.Open
+	// Subscription reaches the broker and reads Topic from the earliest message,
+	// for a group that has no position. Run sets OnState and Work, and for the
+	// protocols that have it MaxInFlight.
+	Subscription ingress.Subscription
+	// Clock is the clock of Subscription.
+	Clock *clocktest.Fake
+	// Topic is one topic that Subscription reads, of a Kafka with two partitions.
+	Topic string
+	// ContentType says that a message has one beside its headers.
+	ContentType bool
+
+	// Publish stores a message at the broker, as another program does that
+	// publishes it: for a Kafka in the partition, 0 or 1. It sets no header of its
+	// own.
+	Publish func(partition int, m *ingress.Message)
+	// Unconfirmed returns how many messages the group has not confirmed yet, as
+	// the broker sees it. Those that a broker dropped are not among them.
+	Unconfirmed func() int
+	// Taking reports whether the broker has a subscription of the group now, so
+	// that a message that is published now goes to one. Only for an MQTT, which
+	// keeps none for later.
+	Taking func() bool
+	// Stop ends the connections and refuses new ones until Start. The broker keeps
+	// what it has stored.
+	Stop, Start func()
+	// RefuseSignIn makes the broker refuse every sign-in, or none any more.
+	RefuseSignIn func(refuse bool)
+	// Hide takes the topic or the stream away before a consumer opens, or creates
+	// it again; Hidden is the reason that the consumer has then. Hide is nil for a
+	// broker that knows every topic.
+	Hide   func(hidden bool)
+	Hidden messaging.Reason
+}
+
+// Run runs the tests that every consumer passes, each with a bench of its own.
+func Run(t *testing.T, bench func(t *testing.T) *Bench) {
+	t.Helper()
+	for _, tc := range []struct {
+		name string
+		run  func(t *testing.T, b *Bench)
+	}{
+		{"a message arrives whole", arrivesWhole},
+		{"a value of no bytes is not a missing one", arrivesEmpty},
+		{"a message too large for a request arrives", arrivesLarge},
+		{"a message is confirmed once Work is done with it", confirms},
+		{"Work has as many messages as it asked for", limits},
+		{"the records of a partition come one after the other", keepsOrder},
+		{"a message that is given back comes again", givesBack},
+		{"a paused message stops the source", pauses},
+		{"a group begins at the latest message", beginsAtLatest},
+		{"consumers of a group share the messages", shares},
+		{"a closing consumer waits for its messages", closes},
+		{"a closing consumer gives up at the end of its context", givesUp},
+		{"a closed consumer leaves its place to the others", leaves},
+		{"a consumer opens while the broker is away", opensWithoutBroker},
+		{"a consumer comes back after the broker", comesBack},
+		{"a refused sign-in is no broker that is away", refusesSignIn},
+		{"a consumer waits for a topic that is not there", waitsForTopic},
+	} {
+		t.Run(tc.name, func(t *testing.T) { tc.run(t, bench(t)) })
+	}
+}
+
+// patience is how long a test waits for something that has to happen; it ends
+// only tests that fail.
+const patience = 30 * time.Second
+
+// quiet is how long a test looks out for something that must not happen. One
+// that looked for too short a time passes.
+const quiet = 30 * time.Millisecond
+
+// reader is an open consumer whose Work does what the test says.
+type reader struct {
+	ingress.Consumer
+	b *Bench
+
+	mu sync.Mutex
+	// told is closed at the next state or message.
+	told   chan struct{}
+	states []messaging.State
+	// items are the messages that no test has looked at yet, and all those that
+	// Work ever got.
+	items, all []*item
+}
+
+// item is a message that Work has until the test calls end.
+type item struct {
+	*ingress.Delivery
+	ctx context.Context
+	out chan bool
+}
+
+// end makes Work return.
+func (i *item) end(done bool) { i.out <- done }
+
+func (i *item) stopped() bool {
+	select {
+	case <-i.Stop:
+		return true
+	default:
+		return false
+	}
+}
+
+func open(t *testing.T, b *Bench) *reader {
+	t.Helper()
+	r := &reader{b: b, told: make(chan struct{})}
+	s := b.Subscription
+	s.OnState = func(st messaging.State) { r.tell(func() { r.states = append(r.states, st) }) }
+	s.Work = func(ctx context.Context, d *ingress.Delivery) bool {
+		i := &item{Delivery: d, ctx: ctx, out: make(chan bool, 1)}
+		r.tell(func() { r.items, r.all = append(r.items, i), append(r.all, i) })
+		return <-i.out
+	}
+	c, err := b.Open(s)
+	if err != nil {
+		t.Fatalf("Open = %v", err)
+	}
+	r.Consumer = c
+	t.Cleanup(func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		closed := r.closing(ctx)
+		r.pass(t, "closed", func() bool {
+			// A test may have left Work with a message, which goes back once the
+			// consumer wants it.
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			for _, i := range r.all {
+				if !i.stopped() {
+					continue
+				}
+				select {
+				case i.out <- false:
+				default:
+				}
+			}
+			return isClosed(closed)
+		})
+	})
+	return r
+}
+
+func isClosed(c <-chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
+}
+
+func (r *reader) tell(f func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	f()
+	close(r.told)
+	r.told = make(chan struct{})
+}
+
+// pass waits until ok. The clock goes on meanwhile, slowly enough for a broker to
+// answer, so that the pauses between two tries pass and a Kafka confirms.
+func (r *reader) pass(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for over := time.After(patience); ; {
+		r.mu.Lock()
+		told := r.told
+		r.mu.Unlock()
+		if ok() {
+			return
+		}
+		select {
+		case <-told:
+		case <-time.After(5 * time.Millisecond):
+			r.b.Clock.Advance(250 * time.Millisecond)
+		case <-over:
+			t.Fatalf("the consumer never was %s", what)
+		}
+	}
+}
+
+// state waits for a state for which ok holds, and returns it.
+func (r *reader) state(t *testing.T, what string, ok func(s messaging.State) bool) (s messaging.State) {
+	t.Helper()
+	r.pass(t, what, func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if len(r.states) == 0 {
+			return false
+		}
+		s = r.states[len(r.states)-1]
+		return ok(s)
+	})
+	return s
+}
+
+func (r *reader) connected(t *testing.T) {
+	t.Helper()
+	r.state(t, "connected", func(s messaging.State) bool { return s.Connected })
+	if r.b.Taking != nil {
+		r.pass(t, "taking messages", r.b.Taking)
+	}
+}
+
+// next returns the next message that Work gets.
+func (r *reader) next(t *testing.T) *item {
+	t.Helper()
+	return r.some(t, 1)[0]
+}
+
+// some returns the next n messages that Work gets.
+func (r *reader) some(t *testing.T, n int) (got []*item) {
+	t.Helper()
+	r.pass(t, fmt.Sprintf("given %d messages", n), func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if len(r.items) < n {
+			return false
+		}
+		got, r.items = slices.Clone(r.items[:n]), r.items[n:]
+		return true
+	})
+	return got
+}
+
+// none fails the test if Work gets another message.
+func (r *reader) none(t *testing.T, when string) {
+	t.Helper()
+	time.Sleep(quiet)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.items) > 0 {
+		t.Fatalf("Work got %q %s", r.items[0].Value, when)
+	}
+}
+
+// finished waits until the group has confirmed every message.
+func (r *reader) finished(t *testing.T) {
+	t.Helper()
+	r.pass(t, "through with all messages", func() bool { return r.b.Unconfirmed() == 0 })
+}
+
+func (r *reader) closing(ctx context.Context) <-chan struct{} {
+	closed := make(chan struct{})
+	go func() { defer close(closed); r.Close(ctx) }()
+	return closed
+}
+
+func wait(t *testing.T, c <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-c:
+	case <-time.After(patience):
+		t.Fatal(what)
+	}
+}
+
+// partitioned reports whether the broker has partitions.
+func (b *Bench) partitioned() bool { return b.Kind == Kafka }
+
+// keeps reports whether the broker keeps messages for a group without a
+// consumer.
+func (b *Bench) keeps() bool { return b.Kind != MQTT }
+
+// atATime makes Work take n messages at a time, of which a Kafka does one for
+// each partition.
+func (b *Bench) atATime(n int) {
+	if !b.partitioned() {
+		b.Subscription.MaxInFlight = n
+	}
+}
+
+// publish stores one message for each value, in partition 0.
+func (b *Bench) publish(values ...string) {
+	for _, v := range values {
+		b.Publish(0, &ingress.Message{Topic: b.Topic, Value: []byte(v)})
+	}
+}
+
+func values(items []*item) []string {
+	out := make([]string, len(items))
+	for i, it := range items {
+		out[i] = string(it.Value)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func sorted(hs []messaging.Header) []messaging.Header {
+	return slices.SortedFunc(slices.Values(hs), func(a, b messaging.Header) int {
+		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.Value, b.Value))
+	})
+}
+
+func arrivesWhole(t *testing.T, b *Bench) {
+	b.atATime(1)
+	r := open(t, b)
+	r.connected(t)
+	m := &ingress.Message{
+		Topic: b.Topic, Value: []byte("{\"order\":7}\x00\xff"),
+		Headers: []messaging.Header{{Name: "Partner", Value: "Zoë, a=b"}, {Name: "ruralz-message-id", Value: "order-7"}, {Name: "x-empty", Value: ""}},
+	}
+	if b.partitioned() {
+		m.Key = []byte("order\x007")
+	}
+	if b.ContentType {
+		m.ContentType = "application/json"
+	}
+	b.Publish(0, m)
+	i := r.next(t)
+	if i.Topic != m.Topic || i.ID() != "order-7" || i.ContentType != m.ContentType || !bytes.Equal(i.Value, m.Value) || !bytes.Equal(i.Key, m.Key) {
+		t.Errorf("arrived %+v, want %+v", *i.Message, *m)
+	}
+	if got, want := sorted(i.Headers), sorted(m.Headers); !slices.Equal(got, want) {
+		t.Errorf("headers %q, want %q", got, want)
+	}
+	if b.keeps() == i.Time.IsZero() || b.keeps() == (i.Position == "") {
+		t.Errorf("time %v and position %q, which only a broker has that keeps messages", i.Time, i.Position)
+	}
+	i.end(true)
+	r.finished(t)
+}
+
+func arrivesEmpty(t *testing.T, b *Bench) {
+	b.atATime(1)
+	r := open(t, b)
+	r.connected(t)
+	b.Publish(0, &ingress.Message{Topic: b.Topic, Value: []byte{}})
+	i := r.next(t)
+	if i.Value == nil || len(i.Value) != 0 || i.Key != nil || len(i.Headers) != 0 {
+		t.Errorf("arrived %+v, want a value of no bytes and nothing else", *i.Message)
+	}
+	i.end(true)
+	if b.partitioned() {
+		b.Publish(0, &ingress.Message{Topic: b.Topic, Key: []byte("order-7")})
+		i = r.next(t)
+		if i.Value != nil || string(i.Key) != "order-7" {
+			t.Errorf("arrived %+v, want a record with a key and without a value", *i.Message)
+		}
+		i.end(true)
+	}
+	r.finished(t)
+}
+
+func arrivesLarge(t *testing.T, b *Bench) {
+	if !b.keeps() {
+		t.Skip("the broker drops a message that is over the Maximum Packet Size")
+	}
+	b.atATime(1)
+	b.Subscription.MaxValueBytes = 1 << 10
+	r := open(t, b)
+	r.connected(t)
+	large := strings.Repeat("large ", 1<<10)
+	b.publish("before", large, "after")
+	for _, want := range []string{"before", large, "after"} {
+		i := r.next(t)
+		if string(i.Value) != want {
+			t.Errorf("arrived a value of %d bytes, want %d", len(i.Value), len(want))
+		}
+		i.end(true)
+	}
+	r.finished(t)
+}
+
+func confirms(t *testing.T, b *Bench) {
+	b.atATime(1)
+	r := open(t, b)
+	r.connected(t)
+	b.publish("1")
+	i := r.next(t)
+	b.Clock.Advance(2 * time.Second)
+	time.Sleep(quiet)
+	if n := b.Unconfirmed(); n != 1 {
+		t.Errorf("%d messages are left to confirm while Work has one", n)
+	}
+	if i.stopped() || i.ctx.Err() != nil {
+		t.Error("the consumer wants a message back that nobody else needs")
+	}
+	i.end(true)
+	r.finished(t)
+}
+
+func limits(t *testing.T, b *Bench) {
+	if b.partitioned() {
+		t.Skip("a Kafka has one message of each partition at a time")
+	}
+	b.atATime(3)
+	r := open(t, b)
+	r.connected(t)
+	b.publish("1", "2", "3", "4", "5", "6", "7", "8")
+	working := r.some(t, 3)
+	var seen []string
+	for len(working) > 0 {
+		r.none(t, "beyond those that it asked for")
+		i := working[0]
+		working = working[1:]
+		seen = append(seen, string(i.Value))
+		i.end(true)
+		if len(seen)+len(working) < 8 {
+			working = append(working, r.next(t))
+		}
+	}
+	slices.Sort(seen)
+	if want := []string{"1", "2", "3", "4", "5", "6", "7", "8"}; !slices.Equal(seen, want) {
+		t.Errorf("Work got %q, want %q", seen, want)
+	}
+	r.finished(t)
+}
+
+func keepsOrder(t *testing.T, b *Bench) {
+	if !b.partitioned() {
+		t.Skip("the broker has no partitions")
+	}
+	r := open(t, b)
+	r.connected(t)
+	for n := range 3 {
+		for p := range 2 {
+			b.Publish(p, &ingress.Message{Topic: b.Topic, Value: fmt.Appendf(nil, "%d of %d", n, p)})
+		}
+	}
+	for n := range 3 {
+		both := r.some(t, 2)
+		if got, want := values(both), []string{fmt.Sprintf("%d of 0", n), fmt.Sprintf("%d of 1", n)}; !slices.Equal(got, want) {
+			t.Fatalf("Work has %q, want %q", got, want)
+		}
+		r.none(t, "before it was done with the one before")
+		for _, i := range both {
+			i.end(true)
+		}
+	}
+	r.finished(t)
+}
+
+func givesBack(t *testing.T, b *Bench) {
+	if b.Kind != JetStream {
+		t.Skip("the broker takes no message back")
+	}
+	b.atATime(1)
+	r := open(t, b)
+	r.connected(t)
+	b.publish("1")
+	first := r.next(t)
+	first.end(false)
+	again := r.next(t)
+	if again.Position != first.Position || string(again.Value) != "1" {
+		t.Errorf("%q came again at %q, want the message at %q", again.Value, again.Position, first.Position)
+	}
+	again.end(true)
+	r.finished(t)
+}
+
+func pauses(t *testing.T, b *Bench) {
+	b.atATime(2)
+	r := open(t, b)
+	r.connected(t)
+	b.publish("poison")
+	poison := r.next(t)
+	b.Publish(1, &ingress.Message{Topic: b.Topic, Value: []byte("beside")})
+	beside := r.next(t)
+	poison.Pause(true)
+	if b.Taking != nil {
+		r.pass(t, "without a subscription", func() bool { return !b.Taking() })
+	}
+	beside.end(true)
+	if b.partitioned() {
+		// The other partition goes on.
+		b.Publish(1, &ingress.Message{Topic: b.Topic, Value: []byte("other")})
+		other := r.next(t)
+		if string(other.Value) != "other" {
+			t.Errorf("Work got %q, want the next message of the other partition", other.Value)
+		}
+		other.end(true)
+	}
+	if b.keeps() {
+		b.publish("waits")
+	}
+	r.none(t, "while the source is paused")
+	if poison.stopped() {
+		t.Error("the consumer wants a paused message back")
+	}
+	poison.Pause(false)
+	poison.end(true)
+	if !b.keeps() {
+		r.connected(t)
+		b.publish("waits")
+	}
+	i := r.next(t)
+	if string(i.Value) != "waits" {
+		t.Errorf("Work got %q once the source goes on", i.Value)
+	}
+	i.end(true)
+	r.finished(t)
+}
+
+func beginsAtLatest(t *testing.T, b *Bench) {
+	if !b.keeps() {
+		t.Skip("the broker keeps nothing to begin at")
+	}
+	b.atATime(2)
+	b.Subscription.Start = v1alpha1.EventStartLatest
+	b.publish("old")
+	r := open(t, b)
+	r.connected(t)
+	b.publish("new")
+	i := r.next(t)
+	if string(i.Value) != "new" {
+		t.Errorf("Work got %q, want the first message after the group began", i.Value)
+	}
+	i.end(true)
+	r.finished(t)
+}
+
+// one waits until each reader has one message that it may keep, and gives back
+// those that go to the other reader.
+func one(t *testing.T, readers ...*reader) []*item {
+	t.Helper()
+	working := make([][]*item, len(readers))
+	for over := time.After(patience); ; {
+		fine := true
+		for n, r := range readers {
+			r.mu.Lock()
+			working[n], r.items = append(working[n], r.items...), nil
+			r.mu.Unlock()
+			working[n] = slices.DeleteFunc(working[n], func(i *item) bool {
+				moves := i.stopped()
+				if moves {
+					i.end(false)
+				}
+				return moves
+			})
+			fine = fine && len(working[n]) == 1
+		}
+		if fine {
+			return slices.Concat(working...)
+		}
+		select {
+		case <-time.After(5 * time.Millisecond):
+			readers[0].b.Clock.Advance(250 * time.Millisecond)
+		case <-over:
+			t.Fatalf("the consumers have %d and %d messages, want one each", len(working[0]), len(working[1]))
+		}
+	}
+}
+
+func shares(t *testing.T, b *Bench) {
+	b.atATime(1)
+	r1, r2 := open(t, b), open(t, b)
+	r1.connected(t)
+	r2.connected(t)
+	for p := range 2 {
+		b.Publish(p, &ingress.Message{Topic: b.Topic, Value: fmt.Append(nil, p)})
+	}
+	both := one(t, r1, r2)
+	if got := values(both); !slices.Equal(got, []string{"0", "1"}) {
+		t.Errorf("the consumers have %q, want one message each", got)
+	}
+	for _, i := range both {
+		i.end(true)
+	}
+	r1.finished(t)
+	r1.none(t, "that the group has confirmed")
+	r2.none(t, "that the group has confirmed")
+}
+
+func closes(t *testing.T, b *Bench) {
+	b.atATime(1)
+	r := open(t, b)
+	r.connected(t)
+	b.publish("first", "second")
+	i := r.next(t)
+	closed := r.closing(t.Context())
+	wait(t, i.Stop, "a closing consumer never said so")
+	time.Sleep(quiet)
+	if isClosed(closed) || i.ctx.Err() != nil {
+		t.Error("Close does not wait for the message that Work has")
+	}
+	i.end(true)
+	r.pass(t, "closed", func() bool { return isClosed(closed) })
+	r.none(t, "after Close")
+	// Before Close returns, the broker knows what is done.
+	want := 0
+	if b.keeps() {
+		want = 1
+	}
+	if n := b.Unconfirmed(); n != want {
+		t.Errorf("%d messages are left to confirm after Close, want %d", n, want)
+	}
+}
+
+func givesUp(t *testing.T, b *Bench) {
+	b.atATime(1)
+	r := open(t, b)
+	r.connected(t)
+	b.publish("cut")
+	i := r.next(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	closed := r.closing(ctx)
+	wait(t, i.Stop, "a closing consumer never said so")
+	if i.ctx.Err() != nil {
+		t.Error("Work is cut off though there is time")
+	}
+	cancel()
+	wait(t, i.ctx.Done(), "Work is not cut off though Close has no time left")
+	i.end(false)
+	r.pass(t, "closed", func() bool { return isClosed(closed) })
+	if !b.keeps() {
+		return
+	}
+	next := open(t, b)
+	again := next.next(t)
+	if again.Position != i.Position || string(again.Value) != "cut" {
+		t.Errorf("the next consumer got %q at %q, want the message at %q", again.Value, again.Position, i.Position)
+	}
+	again.end(true)
+	next.finished(t)
+}
+
+func leaves(t *testing.T, b *Bench) {
+	b.atATime(2)
+	r1, r2 := open(t, b), open(t, b)
+	r1.connected(t)
+	r2.connected(t)
+	closed := r1.closing(t.Context())
+	r2.pass(t, "alone", func() bool { return isClosed(closed) })
+	for p := range 2 {
+		b.Publish(p, &ingress.Message{Topic: b.Topic, Value: fmt.Append(nil, p)})
+	}
+	both := r2.some(t, 2)
+	if got := values(both); !slices.Equal(got, []string{"0", "1"}) {
+		t.Errorf("the consumer that is left has %q, want both messages", got)
+	}
+	for _, i := range both {
+		i.end(true)
+	}
+	r2.finished(t)
+}
+
+func opensWithoutBroker(t *testing.T, b *Bench) {
+	b.atATime(1)
+	b.Stop()
+	r := open(t, b)
+	s := r.state(t, "away", func(s messaging.State) bool { return s.Err != nil })
+	if s.Err.Kind != resilience.KindConnect || s.Connected {
+		t.Errorf("state = %+v, want no connection and a connect error", s)
+	}
+	b.Start()
+	r.connected(t)
+	b.publish("late")
+	r.next(t).end(true)
+	r.finished(t)
+}
+
+func comesBack(t *testing.T, b *Bench) {
+	b.atATime(1)
+	r := open(t, b)
+	r.connected(t)
+	b.publish("under way")
+	i := r.next(t)
+	b.Stop()
+	r.state(t, "away", func(s messaging.State) bool { return s.Err != nil })
+	if !b.keeps() {
+		wait(t, i.Stop, "the consumer does not want a message back that it cannot confirm")
+	}
+	i.end(true)
+	b.Start()
+	r.connected(t)
+	b.publish("next")
+	// The first message may come again, since the broker could not hear that it is
+	// done.
+	for seen := ""; seen != "next"; {
+		i := r.next(t)
+		seen = string(i.Value)
+		i.end(true)
+	}
+	r.finished(t)
+}
+
+func refusesSignIn(t *testing.T, b *Bench) {
+	b.atATime(1)
+	b.RefuseSignIn(true)
+	r := open(t, b)
+	s := r.state(t, "refused", func(s messaging.State) bool { return s.Err != nil })
+	if s.Err.Kind != resilience.KindRefused || s.Err.Reason != messaging.ReasonSignIn {
+		t.Errorf("state = %v, want a refused sign-in", s.Err)
+	}
+	b.RefuseSignIn(false)
+	r.connected(t)
+}
+
+func waitsForTopic(t *testing.T, b *Bench) {
+	if b.Hide == nil {
+		t.Skip("the broker knows every topic")
+	}
+	b.atATime(1)
+	b.Hide(true)
+	r := open(t, b)
+	s := r.state(t, "refused", func(s messaging.State) bool { return s.Err != nil })
+	if s.Err.Kind != resilience.KindRefused || s.Err.Reason != b.Hidden {
+		t.Errorf("state = %v, want %v", s.Err, b.Hidden)
+	}
+	b.Hide(false)
+	r.connected(t)
+	b.publish("1")
+	r.next(t).end(true)
+	r.finished(t)
+}

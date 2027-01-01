@@ -256,7 +256,7 @@ One goroutine's sections never overlap, and parallel `aggregate` legs overlap on
 | `upstream_panic`, `discovery_stale` | An Upstream is in panic mode; keeps its last Endpoint set |
 | `balancer_budget` | An Upstream fell back to weighted `random` at the 256 MiB balancer budget (target) |
 | `broker_unreachable` | The Node has no connection to a broker of a `kafka`, `nats` or `mqtt` Upstream, or its sign-in is refused ([Connections to brokers](07-multi-protocol.md#connections-to-brokers)); Planned (M4: Event publishing) |
-| `event_source_down` | An event source takes no messages: its broker is away or refuses the sign-in, the topic or stream is missing, or its consumer is one that the Node cannot use ([Limits of an event source](07-multi-protocol.md#limits-of-an-event-source)); Planned (M4: Event ingress) |
+| `event_source_down` | An event source takes no messages, or those of one topic or partition not: its broker is away or refuses the sign-in, the topic or stream is missing, its consumer is one that the Node cannot use, or a batch of records is larger than `maxFetchBytes` ([Limits of an event source](07-multi-protocol.md#limits-of-an-event-source)); Planned (M4: Event ingress) |
 | `probes_skipped` | More than 10% of active health probes skipped for 1 minute (target) |
 | `cache_revalidation_saturated` | More than 10% of the Response Cache background revalidations offered over the last minute were dropped, `queue_full`, `queue_wait` or `partitions_full` (target); re-checked every second, so it clears once the share falls back; tickets |
 | `header_limit_capped` | The header limit exceeds the process ceiling |

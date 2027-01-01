@@ -217,7 +217,7 @@ L2    config/{schemaidx,registry,profile,pinned}    identity    filter/auth    f
       secret/{resolver,vault}    cel/celtypes    kube    pluginhost/configschema
       telemetry/{aggregate,tracing,genai,logsink,accesslog,auditexport}    statestore/{breaker,keys}    nodedir    revocation
       gateway/{setting,admission,body,mqtt}    gateway/listener/h3    gateway/grpc/transport
-      gateway/upstream/{balance,discovery,h3,health,resilience}    gateway/messaging
+      gateway/upstream/{balance,discovery,h3,health,resilience}    gateway/{messaging,ingress}
       clientaddr    egress    tlsconf    adminauth    redact    signing    enrolltoken    enrollcred    sdnotify
       controlstream    controlstore/raft    cli/{command,completion,export,audit,wasmlink}
       control/{audit,replicadir,sourcetree,gitsig}    control/signer/{awskms,azurekeyvault,gcpkms,vaulttransit}
@@ -231,7 +231,7 @@ L0    errcode    buildinfo    milestone    clock    phase    problem    adminapi
       awspartition    serviceaccount    sockbuf    cgroup    fdlimit    pkg/config/{v1alpha1,v1beta1}    api/{schema,openapi}    console
       gen/proto/ruralz/{control/v1,control/v1/controlv1connect,plugin/v1}
 test  clock/clocktest    filter/filtertest    filter/builtin/builtintest    filter/authz/geoip/geoiptest    cel/celtest
-      gateway/handler/handlertest    gateway/messaging/messagingtest
+      gateway/handler/handlertest    gateway/messaging/messagingtest    gateway/ingress/ingresstest
       grpc/descriptor/descriptortest
       ai/modelcall/modelcalltest
       portlimit/portlimittest

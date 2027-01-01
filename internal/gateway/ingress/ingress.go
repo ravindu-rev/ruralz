@@ -1,0 +1,159 @@
+// Copyright 2027 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+// Package ingress is what the parts of a Node agree on that turn the messages of
+// brokers and devices into requests (docs/architecture/07-multi-protocol.md
+// "Topic ingress" and "MQTT listeners"):
+//
+//   - A Consumer is the client that reads the topics of one event source. It
+//     hands each message to Work, and confirms it to the broker once Work is done
+//     with it. The consumers are in the packages kafka, nats and mqtt below
+//     internal/gateway/messaging.
+//   - The engine of the event sources gives each consumer its Work. It tries a
+//     message as often as it takes and decides what happens between the tries.
+//   - The Runner is the request handler. It runs one attempt of a message as a
+//     request on the Route that takes the topic, and says in an Ending how that
+//     went. The MQTT listeners use it too, for the messages of devices.
+//
+// Every consumer passes the tests of ingresstest.Run, which hold it to the rules
+// that this package states.
+package ingress
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
+	"github.com/ravindu-rev/ruralz/internal/httpfield"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+)
+
+// Message is a message as a broker or a device sent it. Nobody changes it, or
+// what it holds, at any time: a leg may still read the value when its attempt
+// has ended.
+type Message struct {
+	// Topic is the topic of Kafka or MQTT, or the subject of NATS.
+	Topic string
+	// Key is the key of a Kafka record; nil is a record without one.
+	Key []byte
+	// Value is the content. Nil is a Kafka record without a value, which is not
+	// the same as one of no bytes.
+	Value []byte
+	// Headers are the headers of Kafka or NATS or the user properties of MQTT,
+	// names and values as they came. Those of Kafka and MQTT have their order,
+	// and those of NATS the order of their names, since its library keeps none.
+	Headers []messaging.Header
+	// ContentType is the property of that name of MQTT 5; empty for the others.
+	ContentType string
+	// Time is the time that Kafka or JetStream has for the message; zero for
+	// MQTT.
+	Time time.Time
+	// Position is where the broker has the message: <topic>/<partition>/<offset>
+	// of Kafka and <stream>/<sequence> of JetStream. It is empty for MQTT.
+	Position string
+}
+
+// ID says which messages are the same one. It is the ID that the publisher gave
+// in the header Nats-Msg-Id or ruralz-message-id, where HTTP can carry it, and
+// else Position, so a message of MQTT may have none.
+func (m *Message) ID() string {
+	for _, name := range [...]string{"Nats-Msg-Id", "ruralz-message-id"} {
+		for _, h := range m.Headers {
+			if h.Value != "" && httpfield.IsToken(h.Name) && strings.EqualFold(h.Name, name) && httpfield.ValidValue(h.Value) {
+				return h.Value
+			}
+		}
+	}
+	return m.Position
+}
+
+// LeaveTime is how long a consumer has to say goodbye to its broker: to confirm
+// what is done and to leave the group (target).
+const LeaveTime = 2 * time.Second
+
+// Consumer reads the topics of one event source, in the group that the Nodes
+// with that source share.
+type Consumer interface {
+	// Close ends the consumer. It takes no further message, closes Stop of those
+	// that Work has, and waits until Work has returned them all. Once ctx ends it
+	// waits no longer, and ends the context of Work. Then it confirms what is
+	// done, leaves the group, so that the others get the messages at once, and
+	// closes its connections, all within LeaveTime.
+	Close(ctx context.Context)
+}
+
+// Open returns a consumer that connects in the background. It goes on trying for
+// as long as it is open: at the pace messaging.Reconnect while the broker is
+// away, and messaging.SignInAgain after any refusal. It fails only for settings
+// that no broker could take.
+type Open func(s Subscription) (Consumer, error)
+
+// Subscription is what a consumer reads and what it does with the messages: the
+// fields of an event source with their defaults. A field that the protocol has
+// no use for is zero.
+type Subscription struct {
+	// Connection is how the consumer reaches the brokers of the source's
+	// Upstream. OnState says Connected while the source takes messages, so once
+	// it has joined the group or has subscribed, and it knows its position. Else
+	// it says why not, a topic, stream or consumer that the Node cannot use
+	// included.
+	messaging.Connection
+
+	// Topics are the topics of Kafka, the subjects of NATS or the topic filters
+	// of MQTT.
+	Topics []string
+	// Group is the consumer group, the durable consumer, or the name of the
+	// shared subscription.
+	Group string
+	// Stream is the JetStream stream that holds the subjects.
+	Stream string
+	// Start is where a group without a position begins, for Kafka and JetStream.
+	Start v1alpha1.EventStart
+	// MaxInFlight is how many messages Work has at a time, for JetStream and
+	// MQTT. Of Kafka it has one of each partition.
+	MaxInFlight int
+	// MaxFetchBytes bounds the records that a consumer of Kafka holds, the bytes
+	// that a compressed batch becomes included.
+	MaxFetchBytes int64
+	// MaxValueBytes and MaxHeaderBytes are the largest value and the largest
+	// header section that a request takes. They say how much a consumer asks a
+	// broker for at a time. A larger message comes to Work all the same, alone,
+	// since only Work can say what becomes of it; an MQTT broker drops one that is
+	// over the Maximum Packet Size of the connection by itself.
+	MaxValueBytes, MaxHeaderBytes int64
+
+	// Work does what each message asks for.
+	Work Work
+}
+
+// Work works on a message for as long as it takes, and reports whether it is
+// done with it. The consumer then confirms the message to the broker. Else it
+// gives the message back, so that it comes again, to this Node or to another.
+//
+// The consumer calls Work on a goroutine of its own for each message, for as
+// many at a time as Subscription says, and for those of one partition of Kafka
+// in their order. JetStream takes a message back at any time. For the others
+// Work returns false only once Delivery.Stop is closed.
+//
+// ctx ends when the consumer cannot wait for Work any longer, which then returns
+// at once.
+type Work func(ctx context.Context, d *Delivery) (done bool)
+
+// Delivery is a message that a consumer hands to Work.
+type Delivery struct {
+	*Message
+
+	// Stop is closed when the consumer wants the message back: it closes, the
+	// partition goes to another Node, or the broker may have given the message to
+	// another Node already. Work then begins no further attempt. One that is
+	// under way goes on to its end, and a message that it is done with is still
+	// confirmed where that is possible.
+	Stop <-chan struct{}
+
+	// Pause says that the source stops at this message, or goes on. Work calls it
+	// with true and later with false, or returns. Meanwhile the consumer takes no
+	// other message, of Kafka none of the same partition; what it has handed to
+	// Work already goes on.
+	Pause func(paused bool)
+}

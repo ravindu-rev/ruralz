@@ -72,8 +72,8 @@ func Failed(ctx context.Context, cause error, stage resilience.Stage) error {
 	return &Error{Kind: resilience.ClassifyStage(ctx, cause, stage), Err: cause}
 }
 
-// Reason is why a broker refuses a message or a sign-in. Its text is what the
-// client of the Node may read.
+// Reason is why a broker refuses a message, a sign-in or a client that consumes.
+// Its text is what the client of the Node may read.
 type Reason uint8
 
 // Reasons. Those before ReasonReplicas are for good: the same message cannot
@@ -104,6 +104,22 @@ const (
 	ReasonBusy
 	// ReasonSignIn is a sign-in that the broker refuses.
 	ReasonSignIn
+
+	// The reasons of a client that consumes (internal/gateway/ingress), beside
+	// ReasonUnknownTopic and ReasonSignIn. Whoever runs the broker can end each of
+	// them, so the client tries again.
+
+	// ReasonUnknownStream is a stream that the broker does not have.
+	ReasonUnknownStream
+	// ReasonNotReadable is a topic or a group that the Node may not read.
+	ReasonNotReadable
+	// ReasonConsumer is a durable consumer that the Node cannot use, and
+	// ReasonNoSharing a broker without shared subscriptions at QoS 1.
+	ReasonConsumer
+	ReasonNoSharing
+	// ReasonBatch is a batch of records that does not fit the memory of the
+	// source.
+	ReasonBatch
 	numReasons
 )
 
@@ -135,6 +151,16 @@ func (r Reason) String() string {
 		return "the broker cannot take the message now"
 	case ReasonSignIn:
 		return "the broker refused the sign-in of the Node"
+	case ReasonUnknownStream:
+		return "the broker has no such stream"
+	case ReasonNotReadable:
+		return "the Node may not read this topic or join this group"
+	case ReasonConsumer:
+		return "the broker has a consumer of this name that the Node cannot use"
+	case ReasonNoSharing:
+		return "the broker has no shared subscriptions with quality of service 1"
+	case ReasonBatch:
+		return "a batch of records is larger than maxFetchBytes"
 	case ReasonNone, numReasons:
 	}
 	return ""
