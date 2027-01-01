@@ -16,9 +16,11 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/adminauth"
 	"github.com/ravindu-rev/ruralz/internal/buildinfo"
+	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
 	"github.com/ravindu-rev/ruralz/internal/gateway/readiness"
 	"github.com/ravindu-rev/ruralz/internal/gateway/tap"
+	"github.com/ravindu-rev/ruralz/internal/portlimit"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -92,6 +94,9 @@ type Config struct {
 	// authenticated request carries as ruralz-version (HeaderVersion);
 	// empty means buildinfo.Get().Version.
 	Version string
+	// Clock times the bodies of requests and the clients that take nothing
+	// of their answers (internal/portlimit); nil means clock.Real().
+	Clock clock.Clock
 }
 
 // HeaderVersion is the response field that carries the Node's build
@@ -107,6 +112,7 @@ type Server struct {
 	srv       *http.Server
 	handler   http.Handler
 	limiter   *admission.ConnLimiter
+	clk       clock.Clock
 	tls       bool
 	status    emit.NodeStatus
 	requestID func(*http.Request) string
@@ -140,9 +146,14 @@ func New(cfg Config) (*Server, error) {
 	if version == "" {
 		version = buildinfo.Get().Version
 	}
+	clk := cfg.Clock
+	if clk == nil {
+		clk = clock.Real()
+	}
 	base, stop := context.WithCancel(context.Background())
 	s := &Server{
 		limiter:   admission.NewConnLimiter(admission.AdminConnections),
+		clk:       clk,
 		tls:       cfg.TLS != nil,
 		status:    cfg.Status,
 		requestID: cfg.RequestID,
@@ -152,7 +163,7 @@ func New(cfg Config) (*Server, error) {
 		stop:      stop,
 	}
 	s.endpoints = s.buildEndpoints(cfg)
-	s.handler = cfg.Auth.Middleware(http.HandlerFunc(s.route))
+	s.handler = portlimit.Unread(clk, cfg.Auth.Middleware(http.HandlerFunc(s.route)))
 	errorLog := cfg.ErrorLog
 	if errorLog == nil {
 		errorLog = slog.DiscardHandler
@@ -172,6 +183,8 @@ func New(cfg Config) (*Server, error) {
 			MaxReceiveBufferPerConnection: maxReceiveBufferPerConnection,
 			MaxReceiveBufferPerStream:     maxReceiveBufferPerStream,
 			MaxReadFrameSize:              maxReadFrameSize,
+			SendPingTimeout:               portlimit.PingAfter,
+			PingTimeout:                   portlimit.PingTimeout,
 		},
 		// "OPTIONS *" reaches the handler, so it is authenticated and
 		// answered like every other unknown path.
@@ -183,18 +196,20 @@ func New(cfg Config) (*Server, error) {
 	return s, nil
 }
 
-// Handler returns the server's handler: authentication, then routing.
+// Handler returns the server's handler: the limits on a request, then
+// authentication, then routing.
 func (s *Server) Handler() http.Handler { return s.handler }
 
 // Serve accepts admin connections on ln, the raw TCP listener. It returns
 // an error matching http.ErrServerClosed once Shutdown runs, or the accept
 // error when ln fails or is closed. ln's connections count against the
-// admin ceiling shared by every listener the server serves, and TLS wraps
-// them when configured. Serve may run on several listeners at once, as
-// when a Hot Reload moves the port: the wiring serves the new listener,
-// then closes the old one.
+// admin ceiling shared by every listener the server serves, one whose
+// client takes nothing of an answer closes, and TLS wraps them when
+// configured. Serve may run on several listeners at once, as when a Hot
+// Reload moves the port: the wiring serves the new listener, then closes
+// the old one.
 func (s *Server) Serve(ln net.Listener) error {
-	lim := s.limiter.Wrap(ln)
+	lim := portlimit.Listen(s.limiter.Wrap(ln), portlimit.Options{Clock: s.clk})
 	var err error
 	if s.tls {
 		// The certificate is in TLSConfig; ServeTLS adds ALPN h2.

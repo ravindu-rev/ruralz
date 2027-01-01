@@ -43,8 +43,8 @@ func trustResource() resource {
 		operations: []Operation{
 			{Name: "trust.get", Method: http.MethodGet, Path: "/api/v1/trust", Role: access.RoleViewer, Bootstrap: true, Placing: Leader},
 			{Name: "trust.rotate", Method: http.MethodPost, Path: "/api/v1/trust/rotate", Role: access.RoleAdmin, Placing: Leader},
-			{Name: "trust.anchor-sets.create", Method: http.MethodPost, Path: "/api/v1/trust/anchor-sets", Role: access.RoleSecurityAdmin, StepUp: true, Placing: Leader},
-			{Name: "trust.root-links.create", Method: http.MethodPost, Path: "/api/v1/trust/root-links", Role: access.RoleSecurityAdmin, StepUp: true, Placing: Leader},
+			{Name: "trust.anchor-sets.create", Method: http.MethodPost, Path: "/api/v1/trust/anchor-sets", Role: access.RoleSecurityAdmin, StepUp: true, Placing: Leader, MaxBody: MaxBody},
+			{Name: "trust.root-links.create", Method: http.MethodPost, Path: "/api/v1/trust/root-links", Role: access.RoleSecurityAdmin, StepUp: true, Placing: Leader, MaxBody: MaxBody},
 		},
 		handlers: func(s *Server) map[string]handler {
 			return map[string]handler{

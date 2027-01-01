@@ -25,7 +25,8 @@ type Operation struct {
 	Scoped  bool
 	StepUp  bool
 	Placing Placing
-	// MaxBody bounds the request body; zero is MaxBody.
+	// MaxBody bounds the request body; zero is that of an operation that
+	// reads none.
 	MaxBody int64
 	// Public operations need no credential.
 	Public bool

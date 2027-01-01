@@ -89,7 +89,7 @@ func NewHandler(h Handler) (string, http.Handler) {
 	_, stream := controlv1connect.NewControlStreamHandler(svc, connect.WithReadMaxBytes(MaxMessageBytes), send)
 	refuse := connect.NewErrorWriter()
 	return procedurePrefix, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/grpc") || strings.HasPrefix(ct, "application/grpc-web") {
+		if !isGRPC(r) {
 			http.Error(w, "the Control Stream speaks gRPC", http.StatusUnsupportedMediaType)
 			return
 		}
@@ -107,6 +107,23 @@ func NewHandler(h Handler) (string, http.Handler) {
 		defer c.end()
 		stream.ServeHTTP(w, r.WithContext(context.WithValue(ctx, callKey{}, c)))
 	})
+}
+
+// isGRPC reports whether a request is a gRPC call.
+func isGRPC(r *http.Request) bool {
+	ct := r.Header.Get("Content-Type")
+	return strings.HasPrefix(ct, "application/grpc") && !strings.HasPrefix(ct, "application/grpc-web")
+}
+
+// IsStream reports whether the handler of NewHandler serves r as a Control
+// Stream, which goes on for as long as the Node and the Handler want: a call
+// of Stream on a connection with a Node's certificate.
+func IsStream(r *http.Request) bool {
+	if r.URL.Path != controlv1connect.ControlStreamStreamProcedure || !isGRPC(r) {
+		return false
+	}
+	_, err := PeerOf(r)
+	return err == nil
 }
 
 // headerKey keys the header of an RPC in its context.

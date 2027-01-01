@@ -24,7 +24,7 @@ func driftResource() resource {
 	return resource{
 		operations: []Operation{
 			{Name: "drift.list", Method: http.MethodGet, Path: path, Role: access.RoleViewer, Scoped: true, Placing: Leader},
-			{Name: "drift.act", Method: http.MethodPost, Path: path, Role: access.RoleOperator, Scoped: true, Placing: Leader},
+			{Name: "drift.act", Method: http.MethodPost, Path: path, Role: access.RoleOperator, Scoped: true, Placing: Leader, MaxBody: MaxBody},
 		},
 		handlers: func(s *Server) map[string]handler {
 			return map[string]handler{"drift.list": s.listDrift, "drift.act": s.actOnDrift}

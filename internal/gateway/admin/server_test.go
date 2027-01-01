@@ -63,7 +63,7 @@ func TestNewRefusesUnsafeConfig(t *testing.T) {
 
 // TestServerBounds checks the http.Server settings of "Bounded
 // resources" and the admin port default: header timeout 10 s, idle 120 s,
-// a 256 KiB header block, the HTTP/2 bounds, no ReadTimeout or
+// a 256 KiB header block, the HTTP/2 bounds and pings, no ReadTimeout or
 // WriteTimeout (streams and profiles run long), HTTP/1.1 and HTTP/2 over
 // TLS only (no h2c).
 func TestServerBounds(t *testing.T) {
@@ -77,6 +77,8 @@ func TestServerBounds(t *testing.T) {
 	if h2 := srv.HTTP2; h2 == nil || h2.MaxConcurrentStreams != 250 || h2.MaxReceiveBufferPerConnection != 256<<10 ||
 		h2.MaxReceiveBufferPerStream != 64<<10 || h2.MaxReadFrameSize != 16<<10 {
 		t.Errorf("HTTP2 %+v, want 250 streams, 256 KiB and 64 KiB receive buffers, 16 KiB frames", h2)
+	} else if h2.SendPingTimeout != 15*time.Second || h2.PingTimeout != 10*time.Second {
+		t.Errorf("HTTP2 %+v, want a ping after 15 s without a frame, which has 10 s for its answer", h2)
 	}
 	if p := srv.Protocols; p == nil || !p.HTTP1() || !p.HTTP2() || p.UnencryptedHTTP2() {
 		t.Errorf("Protocols %v, want HTTP1 and HTTP2 over TLS only", p)

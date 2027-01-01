@@ -5,10 +5,12 @@ package control
 
 import (
 	"fmt"
+	"strconv"
 	"sync/atomic"
 
 	"github.com/ravindu-rev/ruralz/internal/control/conversion"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
+	"github.com/ravindu-rev/ruralz/internal/portlimit"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -21,13 +23,16 @@ type metrics struct {
 	applied emit.Counter
 	refused emit.Counter
 	commit  emit.Histogram
+	// connectionsRefused count the connections closed at the ceiling of each
+	// port that has one.
+	connectionsRefused map[int]emit.Counter
 	// conversions are those of the conversion webhook.
 	conversions *conversion.Metrics
 }
 
 // newMetrics resolves the handles.
 func newMetrics(reg *aggregate.Registry) (metrics, error) {
-	m := metrics{reg: reg}
+	m := metrics{reg: reg, connectionsRefused: map[int]emit.Counter{}}
 	var err error
 	if m.applied, err = reg.Counter(catalog.ControlConfigReloadsTotal, "applied"); err != nil {
 		return metrics{}, fmt.Errorf("control: %w", err)
@@ -41,6 +46,11 @@ func newMetrics(reg *aggregate.Registry) (metrics, error) {
 	if m.conversions, err = conversion.NewMetrics(reg); err != nil {
 		return metrics{}, fmt.Errorf("control: %w", err)
 	}
+	for _, port := range []int{PortAPI, PortStream, PortPeer, PortAdmin} {
+		if m.connectionsRefused[port], err = reg.Counter(catalog.ControlConnectionsRefusedTotal, strconv.Itoa(port)); err != nil {
+			return metrics{}, fmt.Errorf("control: %w", err)
+		}
+	}
 	return m, nil
 }
 
@@ -48,6 +58,16 @@ func newMetrics(reg *aggregate.Registry) (metrics, error) {
 func (m metrics) setDigest(digest string) error {
 	if err := m.reg.SetInfo(catalog.ControlConfigInfo, digest); err != nil {
 		return fmt.Errorf("control: %w", err)
+	}
+	return nil
+}
+
+// watchConnections reads the open connections of the ports at collection.
+func (m metrics) watchConnections(ports map[int]*portlimit.Listener) error {
+	for port, ln := range ports {
+		if err := m.reg.GaugeFunc(catalog.ControlConnections, []string{strconv.Itoa(port)}, ln.Open); err != nil {
+			return fmt.Errorf("control: %w", err)
+		}
 	}
 	return nil
 }

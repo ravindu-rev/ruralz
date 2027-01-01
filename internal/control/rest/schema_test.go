@@ -57,9 +57,16 @@ type schemaType struct {
 	read    func(body []byte) error
 }
 
+// uploading returns an upload to an operation, with the server that reads it.
+func uploading(body []byte, most int64) (*Server, *request) {
+	r := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/", bytes.NewReader(body))
+	return &Server{held: newBudget("requests with source files", maxHeld, maxHeld)}, &request{r: r, op: Operation{MaxBody: most}}
+}
+
 // readPush decodes a push as revisions.push does.
 func readPush(body []byte) error {
-	_, done, err := (&Server{}).receivePush(&request{r: httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/", bytes.NewReader(body)), op: Operation{MaxBody: maxPushBody}})
+	s, req := uploading(body, maxPushBody)
+	_, done, err := s.receivePush(req)
 	if err == nil {
 		done()
 	}
@@ -70,7 +77,8 @@ func readPush(body []byte) error {
 // one more member.
 func readChange(known string) func(body []byte) error {
 	return func(body []byte) error {
-		_, done, err := (&Server{}).receiveChange(&request{r: httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/", bytes.NewReader(body)), op: Operation{MaxBody: maxEditBody}}, known)
+		s, req := uploading(body, maxEditBody)
+		_, done, err := s.receiveChange(req, known)
 		if err == nil {
 			done()
 		}

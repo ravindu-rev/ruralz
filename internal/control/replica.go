@@ -44,6 +44,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
+	"github.com/ravindu-rev/ruralz/internal/portlimit"
 	"github.com/ravindu-rev/ruralz/internal/sdnotify"
 	"github.com/ravindu-rev/ruralz/internal/telemetry"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/auditexport"
@@ -386,32 +387,39 @@ func (r *replica) identity() (bool, error) {
 	return true, nil
 }
 
-// bind binds the ports and returns the 8092 listener, which the Control
-// Store serves.
+// bind binds the ports, each within its limits, and returns the 8092
+// listener, which the Control Store serves.
 func (r *replica) bind(ctx context.Context) (net.Listener, error) {
 	ports := []int{PortAPI, PortStream, PortPeer, PortAdmin}
 	if r.webhook != nil {
 		ports = append(ports, PortWebhook)
 	}
-	var peer net.Listener
-	for _, port := range ports {
-		ln, err := r.o.listen(ctx, port, r.s.loopback)
-		if err != nil {
-			if peer != nil {
-				_ = peer.Close()
-			}
-			return nil, refuse("bind port %d: %w", port, err)
+	bound := map[int]*portlimit.Listener{}
+	fail := func(err error) (net.Listener, error) {
+		if peer := bound[PortPeer]; peer != nil {
+			_ = peer.Close()
 		}
+		return nil, err
+	}
+	for _, port := range ports {
+		raw, err := r.o.listen(ctx, port, r.s.loopback)
+		if err != nil {
+			return fail(refuse("bind port %d: %w", port, err))
+		}
+		ln := r.guard(port, raw)
+		bound[port] = ln
 		switch port {
 		case PortPeer:
-			peer = ln
 		case PortWebhook:
 			r.webhook.ln = ln
 		default:
 			r.lns = append(r.lns, ln)
 		}
 	}
-	return peer, nil
+	if err := r.met.watchConnections(bound); err != nil {
+		return fail(err)
+	}
+	return bound[PortPeer], nil
 }
 
 // openStore opens the Control Store.
@@ -425,6 +433,9 @@ func (r *replica) openStore(peer net.Listener, first bool) error {
 		TimedFinalizeAudit: r.finalizeAudit,
 		ConfigDigest:       func() string { return r.cfg.Load().Digest },
 		JoinHandler: func(ctx context.Context, c *raft.PeerConn) {
+			if portlimit.Certified(c.Conn, c.Certificate != nil) != nil {
+				return
+			}
 			if r.up.Load() && !r.retirement.over.Load() {
 				r.joiner.Serve(ctx, c, c.RemoteAddr().String())
 			}

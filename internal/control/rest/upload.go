@@ -10,22 +10,24 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"sync"
-	"sync/atomic"
 	"time"
 
-	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/gitops"
 	"github.com/ravindu-rev/ruralz/internal/control/sourcetree"
-	"github.com/ravindu-rev/ruralz/internal/controlstream"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/portlimit"
 )
 
 // Bounds of request bodies (target)
 // (docs/architecture/04-control-plane-and-gitops.md "API summary").
 const (
-	// uploadTime is how long a request's body may take to arrive.
+	// MaxBody bounds the body of an operation that takes no source files and
+	// no event of a forge.
+	MaxBody = 1 << 20
+	// uploadTime is how long the body of an upload may take to arrive, that of
+	// an operation that lets it be longer than MaxBody. Any other has
+	// portlimit.BodyTime.
 	uploadTime = 2 * time.Minute
 	// maxPushBody bounds a pushed Bundle: the 64 MiB of source files the
 	// configuration loader reads of one, with room for their JSON escapes.
@@ -37,88 +39,79 @@ const (
 	maxHeld = 2 * maxPushBody
 )
 
-// upload is a request's body that arrives within uploadTime. A failure to
-// read it is the client's, RZ-CP-025, but for a body past its size limit,
-// which stays a *http.MaxBytesError.
-type upload struct {
+// upload reports whether the operation takes source files or the event of a
+// forge.
+func (op Operation) upload() bool { return op.MaxBody > MaxBody }
+
+// bodyTime returns how long the operation's request body may take to arrive.
+func (op Operation) bodyTime() time.Duration {
+	if op.upload() {
+		return uploadTime
+	}
+	return portlimit.BodyTime
+}
+
+// receiveBody has the body of r arrive within the size and the time of its
+// operation. What a request brings to an operation that reads no body is read
+// past, so that neither the operation nor the leader sees it.
+func (op Operation) receiveBody(w http.ResponseWriter, r *http.Request) error {
+	body := portlimit.BodyOf(r)
+	if op.MaxBody == 0 {
+		err := body.Discard()
+		r.Body, r.ContentLength, r.TransferEncoding = http.NoBody, 0, nil
+		return op.bodyFailure(err)
+	}
+	if r.ContentLength > op.MaxBody {
+		return &http.MaxBytesError{Limit: op.MaxBody}
+	}
+	if body != nil {
+		body.Within(op.bodyTime())
+		r.Body = &received{ReadCloser: http.MaxBytesReader(w, body, op.MaxBody), op: op}
+	}
+	return nil
+}
+
+// bodyFailure returns the error that ended a request's body as its answer
+// tells of it. It is the client's, RZ-CP-025, and stays a *http.MaxBytesError
+// for a body past its size limit. io.EOF, the end of a whole body, is none.
+func (op Operation) bodyFailure(err error) error {
+	var tooLarge *http.MaxBytesError
+	switch {
+	case err == nil, errors.Is(err, io.EOF), errors.As(err, &tooLarge):
+		return err
+	case errors.Is(err, portlimit.ErrLong):
+		return &http.MaxBytesError{Limit: portlimit.MaxUnread}
+	case errors.Is(err, portlimit.ErrLate):
+		return errcode.Errorf(access.CodeInvalid, "the request body did not arrive within %s", op.bodyTime())
+	}
+	return errcode.Errorf(access.CodeInvalid, "the request body broke off: %w", err)
+}
+
+// received is a request's body as its operation reads it, with the errors of
+// bodyFailure.
+type received struct {
 	io.ReadCloser
-	timer clock.Timer
-	// late is true once the time limit passed.
-	late atomic.Bool
+	op Operation
 	// failed is the error the body ended with, io.EOF for a whole one.
 	failed error
 }
 
-// receiveWithin returns the body of r with its time limit, which ends with
-// the body or with stop.
-func (s *Server) receiveWithin(w http.ResponseWriter, r *http.Request) (body *upload, stop func()) {
-	rc := http.NewResponseController(w)
-	u := &upload{ReadCloser: r.Body}
-	u.timer = s.o.Clock.AfterFunc(uploadTime, func() {
-		u.late.Store(true)
-		// A deadline in the past ends a read that waits for the client. A
-		// response writer without deadlines leaves it to the connection's.
-		_ = rc.SetReadDeadline(time.Unix(1, 0))
-	})
-	return u, func() { u.timer.Stop() }
-}
-
-// errLate is the error of a body that passed its time limit.
-func errLate() error {
-	return errcode.Errorf(access.CodeInvalid, "the request body did not arrive within %s", uploadTime)
-}
-
 // Read reads the body.
-func (u *upload) Read(p []byte) (int, error) {
-	if u.failed != nil {
-		return 0, u.failed
+func (b *received) Read(p []byte) (int, error) {
+	if b.failed != nil {
+		return 0, b.failed
 	}
-	n, err := u.ReadCloser.Read(p)
-	if err == nil {
-		return n, nil
-	}
-	var tooLarge *http.MaxBytesError
-	switch {
-	case !u.timer.Stop():
-		u.failed = errLate()
-	case errors.Is(err, io.EOF), errors.As(err, &tooLarge):
-		u.failed = err
-	default:
-		u.failed = errcode.Errorf(access.CodeInvalid, "the request body broke off: %w", err)
-	}
-	return n, u.failed
+	n, err := b.ReadCloser.Read(p)
+	b.failed = b.op.bodyFailure(err)
+	return n, b.failed
 }
 
 // clientFailed reports whether err is the failure of a request's body as
-// upload.Read returns it, or another fault of the request.
+// received.Read returns it, or another fault of the request.
 func clientFailed(err error) bool {
 	var tooLarge *http.MaxBytesError
 	code, _ := errcode.CodeOf(err)
 	return code == access.CodeInvalid || errors.As(err, &tooLarge)
-}
-
-// budget counts the bytes of the request bodies that hold source files.
-type budget struct {
-	mu   sync.Mutex
-	held int64
-}
-
-// take reserves n bytes, false when they do not fit into maxHeld.
-func (b *budget) take(n int64) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.held+n > maxHeld {
-		return false
-	}
-	b.held += n
-	return true
-}
-
-// give returns n bytes.
-func (b *budget) give(n int64) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.held -= n
 }
 
 // receive reads a request that carries source files: one JSON object, whose
@@ -132,10 +125,11 @@ func (s *Server) receive(req *request, member func(dec *json.Decoder, name strin
 	if size < 0 {
 		size = req.op.MaxBody
 	}
-	if !s.held.take(size) {
-		return nil, errcode.Errorf(controlstream.CodeShed, "%s waits for other requests that carry source files; try again", req.op.Name)
+	address := addressOf(req.source)
+	if err := s.held.take(address, size); err != nil {
+		return nil, err
 	}
-	done = func() { s.held.give(size) }
+	done = func() { s.held.give(address, size) }
 	if err := object(req.r.Body, member); err != nil {
 		done()
 		return nil, err

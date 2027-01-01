@@ -4,6 +4,8 @@
 package rest
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -14,6 +16,38 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/portlimit"
+)
+
+// Bounds of the requests that a follower forwards (targets)
+// (docs/architecture/04-control-plane-and-gitops.md "Port limits"). Each has a
+// connection to 8092 of the leader, which alone knows who sent it.
+const (
+	// MaxForwards is how many requests a follower has with the leader at a
+	// time.
+	MaxForwards = maxCalls + maxUploads
+	// maxCalls is how many of them are no uploads. Such a request has a place
+	// only while the leader works on it: its body is read before, and its
+	// answer goes on to the client after.
+	maxCalls = 400
+	// maxUploads is how many of them are uploads, whose bodies are too long to
+	// be read before. An upload has its place while its client sends, but none
+	// of those above.
+	maxUploads = 100
+	// maxWaiting is how many bytes a follower holds of the bodies that it reads
+	// before.
+	maxWaiting = 64 << 20
+	// addressShare is the part of each bound that one client address has at
+	// most: a quarter, as a load balancer or a NAT brings many clients under
+	// one address.
+	addressShare = 4
+	// maxWholeAnswer is the longest answer that a follower reads whole before
+	// it goes on to the client, no more than net/http holds of one anyway. The
+	// leader names the length of a refusal, and not that of a long answer,
+	// which it streams.
+	maxWholeAnswer = 4 << 10
+	// firstRead is the room that a body starts with that is read before.
+	firstRead = 512
 )
 
 // hopHeaders are dropped when a follower forwards a request.
@@ -25,6 +59,12 @@ func hopHeaders() []string {
 // the 8092 ruralz-forward class, with the client address it saw and its
 // span as the parent of the leader's, and copies the leader's answer back.
 func (s *Server) forward(w http.ResponseWriter, r *http.Request, st *state) {
+	leave, err := s.place(r, s.ops[st.name], addressOf(st.source))
+	if err != nil {
+		s.problem(w, st.id, 0, err)
+		return
+	}
+	defer leave()
 	tr := &http.Transport{
 		DialContext:            func(ctx context.Context, _, _ string) (net.Conn, error) { return s.o.Store.DialLeader(ctx) },
 		DisableKeepAlives:      true,
@@ -44,22 +84,21 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, st *state) {
 	out.Header.Set("User-Agent", r.UserAgent())
 	st.inject(out.Header)
 	resp, err := tr.RoundTrip(out)
-	if err != nil && st.late() {
-		err = errLate()
-	}
-	if clientFailed(err) {
-		s.problem(w, st.id, 0, err)
-		return
-	}
-	if errors.Is(err, raft.ErrSilent) {
-		// Without the address that was dialed and what net/http adds.
-		err = raft.ErrSilent
-	}
 	if err != nil {
-		s.problem(w, st.id, http.StatusServiceUnavailable, errcode.Errorf(controlstore.CodeNoLeader, "forward to the leader: %v", err))
+		leave()
+		s.forwardFailed(w, st, err)
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
+	answer := io.Reader(resp.Body)
+	if n := resp.ContentLength; n >= 0 && n <= maxWholeAnswer {
+		// The leader is done with it, however long the client takes.
+		var whole bytes.Buffer
+		_, broken := whole.ReadFrom(resp.Body)
+		_ = resp.Body.Close()
+		leave()
+		answer = io.MultiReader(&whole, ending{broken})
+	}
 	if a, ok := w.(*statusWriter); ok {
 		a.code = resp.Header.Get(headerForwardedCode)
 	}
@@ -78,9 +117,87 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, st *state) {
 	}
 	// An answer the leader aborted, such as a failed backup stream, is
 	// aborted here too, so the client never takes it for complete.
-	if _, err := io.Copy(w, resp.Body); err != nil {
+	if _, err := io.Copy(w, answer); err != nil {
 		abort(w, err)
 	}
+}
+
+// ending is the end of what a reader before it read, with the error that
+// ended that, nil for none.
+type ending struct{ err error }
+
+// Read implements io.Reader.
+func (e ending) Read([]byte) (int, error) { return 0, cmp.Or(e.err, io.EOF) }
+
+// forwardFailed answers a request that got no answer of the leader.
+func (s *Server) forwardFailed(w http.ResponseWriter, st *state, err error) {
+	if st.body.Late() {
+		// Its late body ended the request before the transport read of it.
+		err = s.ops[st.name].bodyFailure(portlimit.ErrLate)
+	}
+	if clientFailed(err) {
+		s.problem(w, st.id, 0, err)
+		return
+	}
+	if errors.Is(err, raft.ErrSilent) {
+		// Without the address that was dialed and what net/http adds.
+		err = raft.ErrSilent
+	}
+	s.problem(w, st.id, http.StatusServiceUnavailable, errcode.Errorf(controlstore.CodeNoLeader, "forward to the leader: %v", err))
+}
+
+// place has a request take its place among those that this follower has with
+// the leader, or returns why there is none, RZ-CP-010. The caller calls leave
+// once the leader has nothing more to do with the request.
+func (s *Server) place(r *http.Request, op Operation, address string) (leave func(), err error) {
+	places, done := s.uploads, func() {}
+	if !op.upload() {
+		places = s.calls
+		if done, err = s.await(r, op, address); err != nil {
+			return nil, err
+		}
+	}
+	if err := places.take(address, 1); err != nil {
+		done()
+		return nil, err
+	}
+	return sync.OnceFunc(func() {
+		places.give(address, 1)
+		done()
+	}), nil
+}
+
+// await reads the body of r to its end and has r carry what it read. Until the
+// caller calls done these bytes count against maxWaiting, past which a request
+// is shed, RZ-CP-010. Those that a client has only announced do not.
+func (s *Server) await(r *http.Request, op Operation, address string) (done func(), err error) {
+	var body []byte
+	done = func() { s.waiting.give(address, int64(cap(body))) }
+	for r.Body != http.NoBody {
+		if len(body) == cap(body) {
+			// The byte past the longest body is for its end.
+			size := min(max(firstRead, 2*cap(body)), int(op.MaxBody)+1)
+			if err := s.waiting.take(address, int64(size-cap(body))); err != nil {
+				done()
+				return nil, err
+			}
+			body = append(make([]byte, 0, size), body...)
+		}
+		n, err := r.Body.Read(body[len(body):cap(body)])
+		body = body[:len(body)+n]
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			done()
+			return nil, err
+		}
+	}
+	r.Body, r.ContentLength, r.TransferEncoding = http.NoBody, int64(len(body)), nil
+	if len(body) != 0 {
+		r.Body = io.NopCloser(bytes.NewReader(body))
+	}
+	return done, nil
 }
 
 // ForwardHandler serves, on the leader, the requests followers forward

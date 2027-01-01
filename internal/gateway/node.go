@@ -565,7 +565,7 @@ func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub 
 		ConfigDump: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { loader.ConfigDump().ServeHTTP(w, r) }),
 		Upstreams:  forward.DebugHandler(n.ups),
 		Snapshots:  func() adminapi.Snapshots { return loader.Snapshots() },
-		RequestID:  requestID, Status: rt, ErrorLog: rt.ErrorLog(componentAdmin), Version: n.version,
+		RequestID:  requestID, Status: rt, ErrorLog: rt.ErrorLog(componentAdmin), Version: n.version, Clock: clk,
 	})
 	if err != nil {
 		return fail("admin server: %w", err)

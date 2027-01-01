@@ -438,6 +438,9 @@ const (
 	ControlRelayCacheBytes           = "ruralz_control_relay_cache_bytes"
 	ControlRevocationEntries         = "ruralz_control_revocation_entries"
 	ControlRevokedKeysServed         = "ruralz_control_revoked_keys_served"
+	// The connections to the ports of a replica.
+	ControlConnections             = "ruralz_control_connections"
+	ControlConnectionsRefusedTotal = "ruralz_control_connections_refused_total"
 	// The conversion webhook.
 	ControlCRDConversionsTotal          = "ruralz_control_crd_conversions_total"
 	ControlCRDConversionDurationSeconds = "ruralz_control_crd_conversion_duration_seconds"
@@ -459,6 +462,17 @@ const (
 	ControlStreamReconnectsTotal           = "ruralz_control_stream_reconnects_total"
 	ControlHeartbeatAggregatesDroppedTotal = "ruralz_control_heartbeat_aggregates_dropped_total"
 )
+
+// ControlPorts returns the port values of ruralz_control_connections in
+// label order, the ports of a replica of Ruralz Control
+// (docs/_meta/foundation-pack.md section 2).
+func ControlPorts() []string { return []string{"8090", "8091", "8092", "8093", "9902"} }
+
+// ControlCeilingPorts returns the port values of
+// ruralz_control_connections_refused_total in label order, the ports that
+// close a connection over their ceiling: 8093 leaves it waiting
+// (docs/architecture/04-control-plane-and-gitops.md "Port limits").
+func ControlCeilingPorts() []string { return []string{"8090", "8091", "8092", "9902"} }
 
 // RelayKinds returns the kind values of the ruralz_control_relay_*
 // counters in label order: the objects the Plugin pull relay serves and
@@ -598,6 +612,8 @@ func ControlFamilies() []Family {
 		{ControlAuditEventsTotal, Counter, BoundsNone, "{events}", []Label{{Name: "action", Values: ControlAuditActions()}, {Name: "result", Values: []string{"success", "failure"}}}, ClassListener, false},
 		{ControlAuditExportLagEntries, Gauge, BoundsNone, "{entries}", nil, ClassListener, false},
 		{ControlRetiredInfo, Gauge, BoundsNone, "1", nil, ClassListener, false},
+		{ControlConnections, Gauge, BoundsNone, "{connections}", []Label{{Name: "port", Values: ControlPorts()}}, ClassListener, false},
+		{ControlConnectionsRefusedTotal, Counter, BoundsNone, "{connections}", []Label{{Name: "port", Values: ControlCeilingPorts()}}, ClassListener, false},
 		{ControlRelayRequestsTotal, Counter, BoundsNone, "{requests}", []Label{{Name: "kind", Values: RelayKinds()}, {Name: "result", Values: RelayRequestResults()}}, ClassListener, false},
 		{ControlRelayFetchesTotal, Counter, BoundsNone, "{fetches}", []Label{{Name: "kind", Values: RelayKinds()}, {Name: "result", Values: RelayFetchResults()}}, ClassListener, false},
 		{ControlRelayCacheBytes, Gauge, BoundsNone, "By", nil, ClassListener, false},

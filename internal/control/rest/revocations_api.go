@@ -22,7 +22,7 @@ func revocationsResource() resource {
 		operations: []Operation{
 			{Name: "revocations.list", Method: http.MethodGet, Path: "/api/v1/revocations", Role: access.RoleSecurityAdmin, Scoped: true, Placing: Leader},
 			{Name: "revocations.get", Method: http.MethodGet, Path: "/api/v1/revocations/{entryId}", Role: access.RoleSecurityAdmin, Scoped: true, Placing: Leader},
-			{Name: "revocations.create", Method: http.MethodPost, Path: "/api/v1/revocations", Role: access.RoleSecurityAdmin, Scoped: true, StepUp: true, Placing: Leader},
+			{Name: "revocations.create", Method: http.MethodPost, Path: "/api/v1/revocations", Role: access.RoleSecurityAdmin, Scoped: true, StepUp: true, Placing: Leader, MaxBody: MaxBody},
 			{Name: "revocations.delete", Method: http.MethodDelete, Path: "/api/v1/revocations/{entryId}", Role: access.RoleSecurityAdmin, Scoped: true, StepUp: true, Placing: Leader},
 		},
 		handlers: func(s *Server) map[string]handler {

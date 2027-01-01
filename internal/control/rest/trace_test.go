@@ -203,7 +203,7 @@ func TestRequestIDIsTheClientsTrace(t *testing.T) {
 // follow returns a rig that forwards to the leader r as a follower does.
 func (r *gitRig) follow(t *testing.T) (follower *gitRig, n *noting, counted func(operation string) string) {
 	t.Helper()
-	leader := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { r.serve(w, req, true) }))
+	leader := httptest.NewServer(r.forwarded)
 	t.Cleanup(leader.Close)
 	follower, n, counted = tracedRig(t)
 	follower.o.Store = followerStore{address: leader.Listener.Addr().String()}

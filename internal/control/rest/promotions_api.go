@@ -26,8 +26,8 @@ func promotionsResource() resource {
 		operations: []Operation{
 			{Name: "promotions.list", Method: http.MethodGet, Path: path, Role: access.RoleViewer, Scoped: true},
 			{Name: "promotions.get", Method: http.MethodGet, Path: path + "/{id}", Role: access.RoleViewer, Scoped: true, Placing: Leader},
-			{Name: "promotions.approve", Method: http.MethodPost, Path: path + "/{id}/approve", Role: access.RoleApprover, Scoped: true, StepUp: true, Placing: Leader},
-			{Name: "promotions.reject", Method: http.MethodPost, Path: path + "/{id}/reject", Role: access.RoleApprover, Scoped: true, Placing: Leader},
+			{Name: "promotions.approve", Method: http.MethodPost, Path: path + "/{id}/approve", Role: access.RoleApprover, Scoped: true, StepUp: true, Placing: Leader, MaxBody: MaxBody},
+			{Name: "promotions.reject", Method: http.MethodPost, Path: path + "/{id}/reject", Role: access.RoleApprover, Scoped: true, Placing: Leader, MaxBody: MaxBody},
 			{Name: "promotions.retry", Method: http.MethodPost, Path: path + "/{id}/retry", Role: access.RoleOperator, Scoped: true, Placing: Leader},
 		},
 		handlers: func(s *Server) map[string]handler {

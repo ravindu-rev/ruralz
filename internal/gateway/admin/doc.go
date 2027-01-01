@@ -55,7 +55,11 @@
 // bounds of "Bounded resources" (ReadHeaderTimeout 10 s, IdleTimeout
 // 120 s, a 256 KiB header block, the HTTP/2 stream and buffer bounds, no
 // ReadTimeout or WriteTimeout, so /tap and profiles can stream) and at
-// most 256 connections across its listeners (admission.AdminConnections).
+// most 256 connections across its listeners (admission.AdminConnections),
+// which wait for a place there. internal/portlimit keeps a slow client from
+// holding one: a request body, which no endpoint reads, has 10 s before the
+// connection closes, 30 s that a client takes nothing of an answer end it,
+// and pings end an HTTP/2 connection whose client is silent.
 // It serves HTTP/1.1, and HTTP/2 over TLS when RURALZ_ADMIN_TLS_DIR is
 // set; without TLS the admin hop is a reported cleartext hop
 // (ruralz_security_cleartext_hops{hop="admin"}). The wiring binds the

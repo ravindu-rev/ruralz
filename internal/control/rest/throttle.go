@@ -4,7 +4,6 @@
 package rest
 
 import (
-	"net"
 	"sync"
 	"time"
 
@@ -45,11 +44,7 @@ func newThrottle(clk clock.Clock) *throttle {
 // keysOf returns the throttle keys of a sign-in: the user and the source
 // address without its port.
 func keysOf(user, source string) []string {
-	host, _, err := net.SplitHostPort(source)
-	if err != nil {
-		host = source
-	}
-	return []string{"user:" + user, "source:" + host}
+	return []string{"user:" + user, "source:" + addressOf(source)}
 }
 
 // locked reports whether any key is locked now.

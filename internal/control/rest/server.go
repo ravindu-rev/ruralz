@@ -15,7 +15,6 @@ package rest
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -44,6 +43,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/portlimit"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -69,8 +69,6 @@ const (
 	// CookieSession and CookieCSRF are the session's cookies.
 	CookieSession = "ruralz-session"
 	CookieCSRF    = "ruralz-csrf"
-	// MaxBody bounds a request body (target).
-	MaxBody = 1 << 20
 	// realm is the WWW-Authenticate challenge of a 401.
 	challenge = `Bearer realm="ruralz-control"`
 )
@@ -135,8 +133,16 @@ type Server struct {
 	requests map[string][]emit.Counter
 	authFail emit.Counter
 	throttle *throttle
-	// held counts the bodies with source files that requests hold.
-	held budget
+	// direct serves what clients send to 8090, and forwarded, on the leader,
+	// what other replicas send on.
+	direct, forwarded http.Handler
+	// held counts the bytes of the bodies with source files that requests
+	// hold on the leader, and waiting those of the bodies that a follower
+	// reads before it forwards their requests.
+	held, waiting *budget
+	// calls and uploads count the requests that a follower has with the
+	// leader, uploads those whose body goes on to it as it arrives.
+	calls, uploads *budget
 
 	fwdLn  *connListener
 	fwdSrv *http.Server
@@ -192,8 +198,12 @@ func New(o Options) (*Server, error) {
 	}
 	s := &Server{
 		o: o, mux: http.NewServeMux(), ops: map[string]Operation{}, requests: map[string][]emit.Counter{},
-		throttle: newThrottle(o.Clock),
+		throttle: newThrottle(o.Clock), held: newBudget("requests with source files", maxHeld, maxHeld),
+		waiting: newBudget("request bodies", maxWaiting, maxWaiting/addressShare),
+		calls:   newBudget("requests to the leader", maxCalls, maxCalls/addressShare),
+		uploads: newBudget("uploads to the leader", maxUploads, maxUploads/addressShare),
 	}
+	s.direct, s.forwarded = s.pipeline(false), s.pipeline(true)
 	s.handlers = handlers(s)
 	for _, op := range Operations() {
 		if s.handlers[op.Name] == nil {
@@ -217,7 +227,7 @@ func New(o Options) (*Server, error) {
 	}
 	s.fwdLn = newConnListener()
 	s.fwdSrv = &http.Server{
-		Handler:           http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.serve(w, r, true) }),
+		Handler:           s.forwarded,
 		ReadHeaderTimeout: readHeaderTimeout,
 		MaxHeaderBytes:    maxHeaderBytes,
 		ErrorLog:          slog.NewLogLogger(o.Logger.Handler(), slog.LevelDebug),
@@ -268,22 +278,25 @@ type state struct {
 	// name is the operation's, and source the client's address.
 	name, source string
 	forwarded    bool
-	// body is the request's body, nil without one.
-	body *upload
+	// body is the request's body, nil without one. One that is late ends the
+	// context of the request as a client that goes away does.
+	body *portlimit.Body
 }
 
-// late reports whether the request's body passed its time limit, which
-// ends the context of the request as a client that goes away does.
-func (st *state) late() bool { return st.body != nil && st.body.late.Load() }
-
 // ServeHTTP serves one request.
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.serve(w, r, false) }
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.direct.ServeHTTP(w, r) }
+
+// pipeline returns serve with the limits on the time of a body and of an
+// answer that nobody takes.
+func (s *Server) pipeline(forwarded bool) http.Handler {
+	return portlimit.Limit(s.o.Clock, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.serve(w, r, forwarded) }))
+}
 
 // serve runs the pipeline, in the span of the request: match, place,
 // authenticate, check CSRF, authorize, step up, handle; forwarded requests
 // come from a replica.
 func (s *Server) serve(w http.ResponseWriter, r *http.Request, forwarded bool) {
-	st := &state{name: "_unmatched", source: r.RemoteAddr, forwarded: forwarded}
+	st := &state{name: "_unmatched", source: r.RemoteAddr, forwarded: forwarded, body: portlimit.BodyOf(r)}
 	if v := r.Header.Get(headerForwardedFor); forwarded && v != "" {
 		st.source = v
 	}
@@ -294,7 +307,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, forwarded bool) {
 	}
 	ctx, trace := s.o.Tracer.StartRequest(r.Context(), s.traced(r, st))
 	st.id, st.inject = trace.ID, trace.Inject
-	sw := &statusWriter{ResponseWriter: w, forwarded: forwarded, left: func() bool { return ctx.Err() != nil && !st.late() }}
+	sw := &statusWriter{ResponseWriter: w, forwarded: forwarded, left: func() bool { return ctx.Err() != nil && !st.body.Late() }}
 	sw.Header().Set(HeaderRequestID, st.id)
 	whole := false
 	defer func() { s.ended(ctx, st.name, sw, trace.End, whole) }()
@@ -313,16 +326,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, forwarded bool) {
 // run serves a matched operation.
 func (s *Server) run(w http.ResponseWriter, r *http.Request, st *state) {
 	op := s.ops[st.name]
-	limit := cmp.Or(op.MaxBody, MaxBody)
-	if r.ContentLength > limit {
-		s.problem(w, st.id, 0, &http.MaxBytesError{Limit: limit})
+	if err := op.receiveBody(w, r); err != nil {
+		s.problem(w, st.id, 0, err)
 		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, limit)
-	if r.ContentLength != 0 {
-		body, stop := s.receiveWithin(w, r)
-		defer stop()
-		r.Body, st.body = body, body
 	}
 	if op.Placing == Leader && s.o.Store.LeaderInfo() != 1 {
 		if st.forwarded {

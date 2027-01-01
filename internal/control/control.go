@@ -198,6 +198,8 @@ type Options struct {
 	// its cgroups, and setMemoryLimit debug.SetMemoryLimit (tests).
 	files          fs.FS
 	setMemoryLimit func(int64) int64
+	// ceilings replaces ceilingOf (tests).
+	ceilings func(port int) ceiling
 }
 
 // getenv returns the configured settings reader.
@@ -230,6 +232,14 @@ func (o Options) clock() clock.Clock {
 		return clock.Real()
 	}
 	return o.Clock
+}
+
+// ceiling returns the ceiling of a port.
+func (o Options) ceiling(port int) ceiling {
+	if o.ceilings == nil {
+		return ceilingOf(port)
+	}
+	return o.ceilings(port)
 }
 
 // listen binds a port.

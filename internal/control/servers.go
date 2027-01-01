@@ -16,8 +16,10 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
+	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/console"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
+	"github.com/ravindu-rev/ruralz/internal/portlimit"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
 )
@@ -33,7 +35,8 @@ const (
 )
 
 // HTTP server bounds of the three servers: the admin server's of
-// ruralzd, without read or write timeouts so profiles can stream.
+// ruralzd, without read or write timeouts so profiles can stream. What
+// internal/portlimit adds bounds a body and an answer that nobody takes.
 const (
 	readHeaderTimeout = 10 * time.Second
 	idleTimeout       = 120 * time.Second
@@ -54,11 +57,12 @@ func (r *replica) serveHTTP(retired bool) error {
 	}
 	// 8090: the REST API and Ruralz Console over TLS 1.3 (TB-6) with the
 	// server CA's certificate or the operator's.
-	api, err := withConsole(r.rest)
+	api, err := withConsole(r.clk, r.rest)
 	if err != nil {
 		return err
 	}
 	r.api = newServer(api, componentAPI)
+	r.api.HTTP2 = portlimit.HTTP2()
 	r.api.TLSConfig = &tls.Config{
 		MinVersion:     tls.VersionTLS13,
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return r.creds.api.get() },
@@ -67,21 +71,25 @@ func (r *replica) serveHTTP(retired bool) error {
 	// certificate and the Node CA verifying a client certificate when one
 	// is given, which a connection must not outlast; any other call is
 	// UNIMPLEMENTED.
-	r.stream = newServer(controlstream.RequireUnexpired(r.clk.Now, r.o.stream(r.streamMux())), componentStream)
+	r.stream = newServer(limitCalls(r.clk, controlstream.RequireUnexpired(r.clk.Now, r.o.stream(r.streamMux()))), componentStream)
 	protos := new(http.Protocols)
 	protos.SetHTTP2(true)
 	r.stream.Protocols, r.stream.HTTP2 = protos, controlstream.HTTP2()
 	r.stream.TLSConfig = &tls.Config{
 		MinVersion: tls.VersionTLS13,
-		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 			return &tls.Config{
 				MinVersion: tls.VersionTLS13, NextProtos: []string{tlsconf.ProtoH2},
 				GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return r.creds.server.get() },
 				ClientAuth:     tls.VerifyClientCertIfGiven, ClientCAs: r.nodeCAs(), Time: r.clk.Now,
+				VerifyConnection: func(cs tls.ConnectionState) error {
+					return portlimit.Certified(hello.Conn, len(cs.VerifiedChains) > 0)
+				},
 			}, nil
 		},
 	}
-	r.admin = newServer(r.auth.Middleware(r.adminMux()), componentAdmin)
+	r.admin = newServer(portlimit.Unread(r.clk, r.auth.Middleware(r.adminMux())), componentAdmin)
+	r.admin.HTTP2 = portlimit.HTTP2()
 	if dir := r.s.admin.TLSDir; dir != "" {
 		var err error
 		if r.adminTLS, err = tlsconf.Admin(dir); err != nil {
@@ -128,12 +136,14 @@ func (r *replica) serveOn(srv *http.Server, ln net.Listener, tlsOn bool) {
 }
 
 // withConsole serves Ruralz Console's files under /console, which anyone
-// may read, and api, which authorizes every request, on every other path.
-func withConsole(api http.Handler) (http.Handler, error) {
-	files, err := console.New()
+// may read, and api, which authorizes every request and limits its time, on
+// every other path.
+func withConsole(clk clock.Clock, api http.Handler) (http.Handler, error) {
+	pages, err := console.New()
 	if err != nil {
 		return nil, err
 	}
+	files := portlimit.Unread(clk, pages)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if console.Serves(r.URL.Path) {
 			files.ServeHTTP(w, r)
@@ -155,7 +165,7 @@ func unimplemented(w http.ResponseWriter, _ *http.Request) {
 // adminMux is 9902 (docs/architecture/04-control-plane-and-gitops.md
 // "Readiness on port 9902"): /healthz while the process responds,
 // /readyz, /metrics, and the Go profiles under /debug/pprof/, with the
-// authorization of 9901.
+// authorization of 9901 and, as there, for GET alone, so none reads a body.
 func (r *replica) adminMux() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -163,8 +173,8 @@ func (r *replica) adminMux() http.Handler {
 		_, _ = w.Write([]byte("ok\n"))
 	})
 	mux.HandleFunc("GET /readyz", r.readyz)
-	mux.Handle("/metrics", r.rt.MetricsHandler())
-	mux.HandleFunc("/debug/pprof/", profile)
+	mux.Handle("GET /metrics", r.rt.MetricsHandler())
+	mux.HandleFunc("GET /debug/pprof/", profile)
 	return mux
 }
 

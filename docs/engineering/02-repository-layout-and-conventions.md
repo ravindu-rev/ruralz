@@ -222,7 +222,7 @@ L2    config/{schemaidx,registry,profile,pinned}    identity    filter/auth    f
       controlstream    controlstore/raft    cli/{command,completion,export,audit,wasmlink}
       control/{audit,replicadir,sourcetree,gitsig}    control/signer/{awskms,azurekeyvault,gcpkms,vaulttransit}
 L1    expr    secret    config/{tree,hub}    telemetry/emit    statestore    filter    gateway/{snapshot,rollout}
-      gateway/stream{,/sse}    gateway/grpc/{field,protocol}    signed    controlstore    graphql/{planner,restparam}
+      gateway/stream{,/sse}    gateway/grpc/{field,protocol}    signed    controlstore    graphql/{planner,restparam}    portlimit
 L0    errcode    buildinfo    milestone    clock    phase    problem    adminapi    config/{diag,revision}
       telemetry/catalog    ai{,/estimate,/price,/provider,/usage,/mcpschema,/dialect,/dialect/eventstream}
       ai/dialect/isolation    grpc/{wire,descriptor,httprule,message,transcode,reach,argschema}    gateway/websocket/handshake
@@ -234,6 +234,7 @@ test  clock/clocktest    filter/filtertest    filter/builtin/builtintest    filt
       gateway/handler/handlertest    gateway/messaging/messagingtest
       grpc/descriptor/descriptortest
       ai/modelcall/modelcalltest
+      portlimit/portlimittest
       statestore/statestoretest{,/redisserver,/respproxy}    controlstore/controlstoretest    signing/signingtest
       pluginhost/pluginhosttest    telemetry/aggregate/aggregatetest    cli/launch/launchtest    cli/restclient/resttest
       testkit/{binaries,proc,pki,faultproxy,canary,promtext,promrules,corpus,allocs,versions}
