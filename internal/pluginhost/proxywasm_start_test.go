@@ -475,6 +475,28 @@ func TestFilterStartFails(t *testing.T) {
 	}
 }
 
+// TestFilterStartFailsFirst: the pool knows that a start has failed before another one
+// gets its turn, so a start that waits for a turn of its own pool does not begin.
+func TestFilterStartFailsFirst(t *testing.T) {
+	h := newHarness(t) // Two starts at a time.
+	f := h.filter(routePlugin(steered(), 4), buildOpts{})
+	steer(t, f, hangs)
+	h.compute(f, 3)
+	h.starts(2, 1)
+	func() {
+		h.e.turns.mu.Lock() // No start leaves its turn.
+		defer h.e.turns.mu.Unlock()
+		steer(t, f, refuses)
+		eventually(t, "the pool knows that a start has failed", func() bool {
+			f.pool.mu.Lock()
+			defer f.pool.mu.Unlock()
+			return f.pool.configFailed
+		})
+	}()
+	eventually(t, "the starts have ended", func() bool { return starting(f) == 0 })
+	h.wantFailures(map[string]int{CodeBackground: 2})
+}
+
 // TestFilterStartEndsWithItsPool: an instance that is starting when nobody needs it any
 // more ends at once, which is no failure: its pool closes, the Node stops, or another
 // pool has the Policy.

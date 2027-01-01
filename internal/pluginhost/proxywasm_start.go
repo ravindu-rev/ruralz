@@ -264,8 +264,10 @@ func (p *pool) pwTurn(ctx context.Context, s *pwStarting) {
 	if !off {
 		inst, err = p.startInstance(ctx)
 	}
-	p.e.turns.leave(p.pw.shared)
 	p.pwStarted(ctx, s, inst, p.e.clk.Since(began), err)
+	// The pool knows by now when a start failed, so that no other one of its own begins
+	// with the turn that this one leaves.
+	p.e.turns.leave(p.pw.shared)
 }
 
 // pwStarted ends the start s of an instance: inst goes into service, or its memory is free
