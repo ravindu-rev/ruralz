@@ -13,6 +13,7 @@ import (
 	"maps"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -181,8 +182,8 @@ func TestGoldenObjects(t *testing.T) {
 	}
 }
 
-// goldenGroup is what one entry of the golden corpus, or the examples
-// together, put into a cluster.
+// goldenGroup is what one entry of the golden corpus, or the examples of one
+// control/ directory together, put into a cluster.
 type goldenGroup struct {
 	name string
 	// docs are the resources by their namespace, one for each Bundle, and in no
@@ -217,12 +218,16 @@ func goldenResources(t *testing.T, s *suite) []goldenGroup {
 			out = append(out, group(goldenName(e), bundles, envFile))
 		}
 	}
-	examples := map[string]string{}
-	for _, x := range exampleBundles(t, s) {
-		examples[x] = s.path(examplesDir + "/" + x)
+	for _, control := range exampleControls(t, s) {
+		examples := map[string]string{}
+		for _, x := range exampleBundles(t, s) {
+			if exampleControl(x) == control {
+				examples[exampleEntry(x)] = s.path(examplesDir + "/" + x)
+			}
+		}
+		dir := s.path(examplesDir + "/" + control)
+		out = append(out, group(path.Join(examplesDir, path.Dir(control)), examples, filepath.Join(dir, environmentsName), filepath.Join(dir, "clusters.yaml")))
 	}
-	control := s.path(examplesDir + "/" + controlDir)
-	out = append(out, group(examplesDir, examples, filepath.Join(control, environmentsName), filepath.Join(control, "clusters.yaml")))
 
 	kinds := map[string]bool{}
 	for _, g := range out {

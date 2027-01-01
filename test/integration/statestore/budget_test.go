@@ -60,8 +60,13 @@ type direct struct {
 func openRedis(t *testing.T, k redisserver.Kind) *direct {
 	t.Helper()
 	dep := redisserver.Start(t, k, redisserver.Options{})
-	d := &direct{t: t, dep: dep}
-	d.node = clocktest.New(d.serverTime().Truncate(time.Second))
+	return openNode(t, dep, clocktest.New(serverTime(t, dep.Nodes()[0]).Truncate(time.Second)))
+}
+
+// openNode opens the redis driver of one Node, whose clock is node, on dep.
+func openNode(t *testing.T, dep *redisserver.Deployment, node *clocktest.Fake) *direct {
+	t.Helper()
+	d := &direct{t: t, dep: dep, node: node}
 	storeURL := dep.URL()
 	if dep.Topology() == statestore.TopologyStandalone {
 		d.proxy, storeURL = proxied(t, dep)

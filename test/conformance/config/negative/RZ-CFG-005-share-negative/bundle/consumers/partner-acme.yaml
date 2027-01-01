@@ -1,0 +1,14 @@
+apiVersion: ruralz/v1beta1
+kind: Consumer
+metadata:
+  name: partner-acme
+spec:
+  credentials:
+    apiKeys:
+      - name: primary
+        hash: "sha256:d1bec0f9342e5607570b2636ed0256023b13be7d7d4bb45e1bed3cfee80dc1b6"
+  quotas:
+    - name: daily-requests
+      unit: requests
+      limit: ${PARTNER_ACME_DAILY_REQUESTS}
+      window: 24h

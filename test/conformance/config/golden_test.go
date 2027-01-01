@@ -594,30 +594,22 @@ func (w *writer) remove(t *testing.T, rel string) {
 	t.Logf("deleted %s", rel)
 }
 
-// exampleBundles returns the Bundle roots under examples/, sorted: each is
-// an example whose newest entry holds its files.
+// exampleBundles returns the Bundle roots under examples/ by their paths
+// there, sorted: each is an example whose newest entry holds its files.
 func exampleBundles(t testing.TB, s *suite) []string {
 	t.Helper()
-	ents, err := os.ReadDir(s.path(examplesDir))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out []string
-	for _, d := range ents {
-		if d.IsDir() && !strings.HasPrefix(d.Name(), ".") {
-			if _, err := os.Stat(filepath.Join(s.path(examplesDir), d.Name(), bundleRoot)); err == nil {
-				out = append(out, d.Name())
-			}
-		}
-	}
-	return out
+	return bundleRoots(t, s.path(examplesDir))
 }
+
+// exampleEntry returns the base name of the golden entries of the example x:
+// the name of its directory, which no other example has.
+func exampleEntry(x string) string { return path.Base(x) }
 
 // exampleFiles returns what an example entry holds for example x: bundle/
 // the Bundle's files of examples/x, its configuration and .ruralzignore
 // files (isExampleFile) and those that a render of it pins, so no other file
-// beside them is an input; environments.yaml that of examples/control; and
-// for the example Bundle its JSON twin.
+// beside them is an input; environments.yaml that of the control/ beside it
+// (exampleControl); and for the example Bundle its JSON twin.
 func exampleFiles(t *testing.T, s *suite, x string) map[string][]byte {
 	t.Helper()
 	out := map[string][]byte{}
@@ -632,7 +624,7 @@ func exampleFiles(t *testing.T, s *suite, x string) map[string][]byte {
 			out[corpus.BundleDir+"/"+name] = data
 		}
 	}
-	env, err := os.ReadFile(s.path(examplesDir + "/" + controlDir + "/" + environmentsName))
+	env, err := os.ReadFile(s.exampleEnvironments(x))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -692,17 +684,24 @@ func sameBy(same func(got, want []byte) bool, got, want map[string][]byte) strin
 // "Golden tests").
 func checkExampleEntries(t *testing.T, s *suite, entries []*corpus.Entry) {
 	t.Helper()
+	named := map[string]string{}
 	for _, x := range exampleBundles(t, s) {
-		e := newest(entries, x)
+		name := exampleEntry(x)
+		if other, dup := named[name]; dup {
+			t.Errorf("examples/%s and examples/%s have the entry %s", other, x, name)
+			continue
+		}
+		named[name] = x
+		e := newest(entries, name)
 		if e == nil {
 			t.Errorf("examples/%s has no golden entry; run go test ./test/conformance/config -run Golden -update", x)
 			continue
 		}
 		if d := sameFiles(entryInputs(t, s, e), exampleFiles(t, s, x)); d != "" {
 			t.Errorf("examples/%s differs from %s, its newest entry (%s): entries never change, so run -update to add %s",
-				x, e.Name, d, nextName(entries, x))
+				x, e.Name, d, nextName(entries, name))
 		}
-		d := newest(entries, x+diffSuffix)
+		d := newest(entries, name+diffSuffix)
 		if d == nil {
 			continue
 		}
@@ -722,7 +721,7 @@ func checkExampleEntries(t *testing.T, s *suite, entries []*corpus.Entry) {
 		}
 		if diff := sameFiles(got, want); diff != "" {
 			t.Errorf("examples/%s differs from %s/to, the newest diff entry's TO (%s): add %s, its FROM the earlier state the "+
-				"configuration model's diff example describes, and update that example", x, d.Name, diff, nextName(entries, x+diffSuffix))
+				"configuration model's diff example describes, and update that example", x, d.Name, diff, nextName(entries, name+diffSuffix))
 		}
 	}
 }
@@ -734,10 +733,10 @@ func (w *writer) addExampleEntries(t *testing.T, entries []*corpus.Entry) {
 	t.Helper()
 	for _, x := range exampleBundles(t, w.s) {
 		want := exampleFiles(t, w.s, x)
-		if e := newest(entries, x); e != nil && sameFiles(entryInputs(t, w.s, e), want) == "" {
+		if e := newest(entries, exampleEntry(x)); e != nil && sameFiles(entryInputs(t, w.s, e), want) == "" {
 			continue
 		}
-		name := corpus.GoldenDir + "/" + nextName(entries, x)
+		name := corpus.GoldenDir + "/" + nextName(entries, exampleEntry(x))
 		for _, f := range sortedKeys(want) {
 			w.write(t, name+"/"+f, want[f])
 		}

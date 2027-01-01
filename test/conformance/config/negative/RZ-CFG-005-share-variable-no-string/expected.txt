@@ -1,0 +1,1 @@
+environments.yaml:15:34 error RZ-CFG-005 Environment/prod-us spec.variables.PARTNER_ACME_DAILY_REQUESTS: must be a string, not an integer (quote the value to make it a string)

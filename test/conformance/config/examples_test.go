@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -48,10 +49,13 @@ import (
 // conventions.md "Generator rules"): examples/ holds what the documents
 // show, byte for byte, and every Bundle there renders through the
 // configuration pipeline facade, with checks.Table() and the CEL
-// compiler, without --env and for each Environment of examples/control/
-// with no diagnostic, warnings included.
+// compiler, without --env and for each Environment of the control/
+// directory beside it (exampleControl) with no diagnostic, warnings
+// included. One whose variables have no default renders for an Environment
+// alone (environmentOnly).
 
-// The Bundles of examples/, each a directory beside control/.
+// The Bundles of examples/, each a directory beside a control/, by its path
+// below examples/.
 const (
 	// shopBundle is the example Bundle: "The shop-bundle from Bundle
 	// layout and merge" (configuration model "Complete annotated example
@@ -77,6 +81,9 @@ const (
 	// eventsBundle has a Route that publishes to a message broker (multi-protocol
 	// "Events example Bundle").
 	eventsBundle = "events-bundle"
+	// dividedQuotaBundle divides a Quota between two Regions, each with an
+	// Environment of its own (scalability "Divided Quota example Bundle").
+	dividedQuotaBundle = "multi-region/divided-quota-bundle"
 )
 
 const (
@@ -85,7 +92,34 @@ const (
 	// multiProtocolDoc shows the transcoding Bundle with the cases that call it, and
 	// that of a federated graph.
 	multiProtocolDoc = "docs/architecture/07-multi-protocol.md"
+	// scalabilityDoc shows the Bundle of a divided Quota.
+	scalabilityDoc = "docs/architecture/11-scalability-and-distributed-state.md"
 )
+
+// exampleControl returns the control/ directory of the Bundle x of examples/,
+// the one beside it, by its path below examples/.
+func exampleControl(x string) string { return path.Join(path.Dir(x), controlDir) }
+
+// exampleEnvironments returns the environments file of the Bundle x of examples/.
+func (s *suite) exampleEnvironments(x string) string {
+	return s.path(examplesDir + "/" + exampleControl(x) + "/" + environmentsName)
+}
+
+// exampleControls returns the control/ directories of examples/, sorted.
+func exampleControls(t testing.TB, s *suite) []string {
+	t.Helper()
+	var out []string
+	for _, x := range exampleBundles(t, s) {
+		out = append(out, exampleControl(x))
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// environmentOnly reports whether the Bundle x of examples/ has a variable
+// without a default, so that it renders for an Environment alone: without
+// --env there is no value that is right.
+func environmentOnly(x string) bool { return x == dividedQuotaBundle }
 
 // exampleSource is one document section that shows files of examples/: a
 // name its captions give relative to a Bundle root is a file of dir.
@@ -104,16 +138,17 @@ func exampleSources() []exampleSource {
 		{multiProtocolDoc, "### HTTP/JSON transcoding and reflection", transcodingBundle},
 		{multiProtocolDoc, "### GraphQL example Bundle", graphQLBundle},
 		{multiProtocolDoc, "### Events example Bundle", eventsBundle},
+		{scalabilityDoc, "### Divided Quota example Bundle", dividedQuotaBundle},
 	}
 }
 
 // exampleRel returns the examples/ path of a file a caption names: a
-// control/ file sits beside the Bundles, a name under examples/ is given
+// control/ file sits beside the Bundle dir, a name under examples/ is given
 // from the repository root, and any other name is relative to dir.
 func exampleRel(dir, name string) string {
 	switch {
 	case strings.HasPrefix(name, controlDir+"/"):
-		return name
+		return path.Join(path.Dir(dir), name)
 	case strings.HasPrefix(name, examplesDir+"/"):
 		return strings.TrimPrefix(name, examplesDir+"/")
 	default:
@@ -305,42 +340,69 @@ func bundleRoots(t testing.TB, dir string) []string {
 	return roots
 }
 
+// exampleDefinitions is the environments file of a control/ directory of an
+// examples tree: its path, its Environments in file order and the overlays
+// that they select.
+type exampleDefinitions struct {
+	file     string
+	envs     []string
+	selected map[string]bool
+}
+
+// readExampleDefinitions reads the environments file of the control/ directory
+// at rel of the examples tree dir, and returns a problem per finding. One that
+// does not exist has no Environment.
+func readExampleDefinitions(t testing.TB, s *suite, dir, rel string) (d exampleDefinitions, problems []string) {
+	t.Helper()
+	d = exampleDefinitions{file: filepath.Join(dir, filepath.FromSlash(rel), environmentsName), selected: map[string]bool{}}
+	if _, err := os.Stat(d.file); err != nil {
+		return d, nil
+	}
+	read, err := s.cli.ReadEnvironments(context.Background(), environmentsSource(d.file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, found := range read.Diagnostics() {
+		problems = append(problems, rel+": "+strings.TrimSpace(texts(diag.List{found})))
+	}
+	d.envs = read.FileOrder()
+	for _, name := range d.envs {
+		if e, _ := read.Select(name); e != nil {
+			d.selected[e.Overlay] = true
+		}
+	}
+	return d, problems
+}
+
 // checkExampleTree checks an examples tree dir as the example Bundle tests
 // do and returns one problem per finding, warnings included, and the count
 // of documents and renders it checked:
 //   - every document of a Bundle's base files (those discovery reads,
-//     overlay patches aside) and of control/ is written in the newest
-//     apiVersion and validates against its authoring view, and so does every
-//     ruralz/ document of another file that parses (checkDocuments);
+//     overlay patches aside) and of a control/ beside a Bundle is written in
+//     the newest apiVersion and validates against its authoring view, and so
+//     does every ruralz/ document of another file that parses
+//     (checkDocuments);
 //   - control/environments.yaml has no finding;
-//   - every Bundle renders without --env and for each Environment with no
-//     diagnostic but the warnings of what the release does not serve, each
-//     problem "<Bundle root>: <diagnostic>", and every runner reports what
-//     ruralz does (agreeAll);
+//   - every Bundle renders without --env and for each Environment of the
+//     control/ beside it with no diagnostic but the warnings of what the
+//     release does not serve, each problem "<Bundle root>: <diagnostic>", and
+//     every runner reports what ruralz does (agreeAll). Without --env, one
+//     whose root is in environmentOnly lacks its variables (RZ-CFG-010), and
+//     nothing else;
 //   - every overlays/<name>/ directory is selected by an Environment, so
 //     some render checks it.
-func checkExampleTree(t testing.TB, s *suite, dir string) (problems []string, documents, renders int) {
+func checkExampleTree(t testing.TB, s *suite, dir string, environmentOnly func(root string) bool) (problems []string, documents, renders int) {
 	t.Helper()
 	roots := bundleRoots(t, dir)
 	inBundle := func(rel string) bool {
 		return slices.ContainsFunc(roots, func(r string) bool { return r == "." || strings.HasPrefix(rel, r+"/") })
 	}
-	envFile := filepath.Join(dir, controlDir, environmentsName)
-	var envs []string
-	selected := map[string]bool{}
-	if _, err := os.Stat(envFile); err == nil {
-		read, err := s.cli.ReadEnvironments(context.Background(), environmentsSource(envFile))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, d := range read.Diagnostics() {
-			problems = append(problems, controlDir+": "+strings.TrimSpace(texts(diag.List{d})))
-		}
-		envs = read.FileOrder()
-		for _, name := range envs {
-			if e, _ := read.Select(name); e != nil {
-				selected[e.Overlay] = true
-			}
+	controls := map[string]exampleDefinitions{}
+	for _, root := range roots {
+		control := exampleControl(root)
+		if _, ok := controls[control]; !ok {
+			read, ps := readExampleDefinitions(t, s, dir, control)
+			controls[control], problems = read, append(problems, ps...)
 		}
 	}
 	// Every configuration file outside the Bundles: control/ and the rest.
@@ -357,7 +419,8 @@ func checkExampleTree(t testing.TB, s *suite, dir string) (problems []string, do
 		if _, ok := profile.FormatOf(d.Name()); !ok || strings.HasPrefix(d.Name(), ".") || inBundle(p) {
 			return nil
 		}
-		ps, n := checkDocuments(t, dir, p, strings.HasPrefix(p, controlDir+"/"))
+		control := slices.ContainsFunc(sortedKeys(controls), func(c string) bool { return strings.HasPrefix(p, c+"/") })
+		ps, n := checkDocuments(t, dir, p, control)
 		problems = append(problems, ps...)
 		documents += n
 		return nil
@@ -366,7 +429,7 @@ func checkExampleTree(t testing.TB, s *suite, dir string) (problems []string, do
 		t.Fatal(err)
 	}
 	for _, root := range roots {
-		bundle := filepath.Join(dir, filepath.FromSlash(root))
+		bundle, control := filepath.Join(dir, filepath.FromSlash(root)), controls[exampleControl(root)]
 		b, err := s.cli.Parse(context.Background(), loaderSource(bundle))
 		if err != nil {
 			t.Fatal(err)
@@ -382,18 +445,22 @@ func checkExampleTree(t testing.TB, s *suite, dir string) (problems []string, do
 			documents += n
 		}
 		for _, name := range b.Overlays() {
-			if !selected[name] {
+			if !control.selected[name] {
 				problems = append(problems, fmt.Sprintf("%s: overlays/%s/ is selected by no Environment of %s/, so no render checks it", root, name, controlDir))
 			}
 		}
-		for _, r := range append([]string{noEnv}, envs...) {
+		for _, r := range append([]string{noEnv}, control.envs...) {
 			renders++
-			o, _, err := s.agreeAll(t, renderRun(bundle, envFile, r)).unserved()
+			o, _, err := s.agreeAll(t, renderRun(bundle, control.file, r)).unserved()
 			if err != nil {
 				t.Fatal(err)
 			}
+			alone := r == noEnv && environmentOnly(root)
+			if alone && !strings.Contains(string(o.text), missingVariable) {
+				problems = append(problems, root+": renders without --env, and is said not to")
+			}
 			for _, line := range strings.Split(strings.TrimSuffix(string(o.text), "\n"), "\n") {
-				if line != "" {
+				if line != "" && (!alone || !strings.Contains(line, missingVariable)) {
 					suffix := ""
 					if r != noEnv {
 						suffix = " [environment=" + r + "]"
@@ -406,11 +473,15 @@ func checkExampleTree(t testing.TB, s *suite, dir string) (problems []string, do
 	return problems, documents, renders
 }
 
+// missingVariable is what the text form of a diagnostic says of a variable
+// that has neither a value nor a default.
+const missingVariable = " error RZ-CFG-010 "
+
 // TestExampleTree checks the examples/ tree (checkExampleTree): no
 // problem, and some documents and renders checked.
 func TestExampleTree(t *testing.T) {
 	s := mustSuite(t)
-	problems, documents, renders := checkExampleTree(t, s, s.path(examplesDir))
+	problems, documents, renders := checkExampleTree(t, s, s.path(examplesDir), environmentOnly)
 	if documents == 0 || renders == 0 {
 		t.Errorf("examples/ holds %d documents and %d renders, want some of each", documents, renders)
 	}
@@ -419,38 +490,56 @@ func TestExampleTree(t *testing.T) {
 	}
 }
 
-// TestExampleDefinitions has Ruralz Control apply examples/control/ as a
-// commit that holds it does: without a finding, and with the Environments and
-// Clusters of the document in force.
+// TestExampleDefinitions has Ruralz Control apply each control/ directory of
+// examples/ as a commit that holds it does: without a finding, and with the
+// Environments and Clusters of the document in force.
 func TestExampleDefinitions(t *testing.T) {
 	s := mustSuite(t)
-	clk := clocktest.New(cliEpoch())
-	store, b := s.control.open(controlCase{}, clk)
-	files := map[string][]byte{}
-	for name, data := range readTree(t, s.path(examplesDir+"/"+controlDir)) {
-		files[controlDir+"/"+name] = data
+	want := map[string][]string{
+		exampleControl(shopBundle): {
+			"Environment/prod", "Environment/staging",
+			"Cluster/prod-eu-west in prod, eu-west-1", "Cluster/staging-eu-west in staging, eu-west-1",
+		},
+		// An Environment and a Cluster per Region, by the names of Figure 4.
+		exampleControl(dividedQuotaBundle): {
+			"Environment/prod-eu", "Environment/prod-us",
+			"Cluster/prod-eu-west in prod-eu, eu-west-1", "Cluster/prod-us-east in prod-us, us-east-1",
+		},
 	}
-	stand, err := defineFrom(t.Context(), b, store, clk, files)
-	if err != nil || stand.Code != "" || len(stand.Diagnostics) > 0 || stand.InForce != stand.Source.Ref || stand.Promotion != "" {
-		t.Fatalf("examples/control/ stands as %+v, %v", stand, err)
+	if got := exampleControls(t, s); !slices.Equal(got, sortedKeys(want)) {
+		t.Fatalf("examples/ has the directories %q, want %q", got, sortedKeys(want))
 	}
-	var got []string
-	var failed error
-	if err := store.View(func(v controlstore.View) {
-		environments, err := fleet.List[fleet.Environment](v, fleet.BucketEnvironments, "")
-		clusters, errClusters := fleet.List[fleet.Cluster](v, fleet.BucketClusters, "")
-		failed = errors.Join(err, errClusters)
-		for _, e := range environments {
-			got = append(got, "Environment/"+e.Name)
-		}
-		for _, c := range clusters {
-			got = append(got, "Cluster/"+c.Name+" in "+c.Spec.Environment)
-		}
-	}); err != nil || failed != nil {
-		t.Fatal(err, failed)
-	}
-	if want := []string{"Environment/prod", "Environment/staging", "Cluster/prod-eu-west in prod", "Cluster/staging-eu-west in staging"}; !slices.Equal(got, want) {
-		t.Errorf("examples/control/ defines %q, want %q", got, want)
+	for _, control := range sortedKeys(want) {
+		t.Run(control, func(t *testing.T) {
+			clk := clocktest.New(cliEpoch())
+			store, b := s.control.open(controlCase{}, clk)
+			files := map[string][]byte{}
+			for name, data := range readTree(t, s.path(examplesDir+"/"+control)) {
+				files[controlDir+"/"+name] = data
+			}
+			stand, err := defineFrom(t.Context(), b, store, clk, files)
+			if err != nil || stand.Code != "" || len(stand.Diagnostics) > 0 || stand.InForce != stand.Source.Ref || stand.Promotion != "" {
+				t.Fatalf("examples/%s stands as %+v, %v", control, stand, err)
+			}
+			var got []string
+			var failed error
+			if err := store.View(func(v controlstore.View) {
+				environments, err := fleet.List[fleet.Environment](v, fleet.BucketEnvironments, "")
+				clusters, errClusters := fleet.List[fleet.Cluster](v, fleet.BucketClusters, "")
+				failed = errors.Join(err, errClusters)
+				for _, e := range environments {
+					got = append(got, "Environment/"+e.Name)
+				}
+				for _, c := range clusters {
+					got = append(got, "Cluster/"+c.Name+" in "+c.Spec.Environment+", "+c.Spec.Region)
+				}
+			}); err != nil || failed != nil {
+				t.Fatal(err, failed)
+			}
+			if !slices.Equal(got, want[control]) {
+				t.Errorf("examples/%s defines %q, want %q", control, got, want[control])
+			}
+		})
 	}
 }
 
@@ -473,8 +562,10 @@ func writeFiles[T string | []byte](t testing.TB, root string, files map[string]T
 // patches it must not validate as whole documents; and for each broken
 // rule one problem: a schema finding in a document, a parse finding in
 // control/, a schema finding in control/, a finding in a render, named
-// by its Environment, a warning, and an overlay no Environment selects. A
-// file outside every Bundle and control/ that does not parse is left out.
+// by its Environment, a warning, an overlay no Environment selects, and a
+// variable without a default, but for a Bundle that is to have one. A Bundle
+// below a directory has the Environments of the control/ beside it. A file
+// outside every Bundle and control/ that does not parse is left out.
 func TestCheckExampleTree(t *testing.T) {
 	s := mustSuite(t)
 	base := map[string]string{
@@ -543,15 +634,48 @@ func TestCheckExampleTree(t *testing.T) {
 			map[string]string{"b/overlays/qa/patch.yaml": base["b/overlays/env1/patch.yaml"]},
 			[]string{"b: overlays/qa/ is selected by no Environment of control/, so no render checks it"},
 		},
+		{
+			"variable without a default",
+			map[string]string{"b/ruralz.yaml": strings.Replace(base["b/ruralz.yaml"], ":-8080", "", 1)},
+			[]string{`b: ruralz.yaml:9:13 error RZ-CFG-010 Gateway/edge spec.listeners[name=http].port: variable "PORT" is not defined and has no default`},
+		},
+		{
+			"below a directory, without a default",
+			map[string]string{
+				"x/alone/ruralz.yaml": strings.Replace(base["b/ruralz.yaml"], ":-8080", "", 1),
+				// env1 is an Environment of the other Bundle alone.
+				"x/alone/overlays/env1/patch.yaml": "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  admin:\n    port: 9901\n",
+				"x/control/environments.yaml":      strings.Replace(base["control/environments.yaml"], "env1", "env2", 1),
+				"x/control/more/clusters.yaml":     "a: &x 1\n",
+			},
+			[]string{
+				"x/control/more/clusters.yaml:1:4 error RZ-CFG-003: anchors are not allowed (&x)",
+				"x/alone: overlays/env1/ is selected by no Environment of control/, so no render checks it",
+			},
+		},
+		{
+			"below a directory, with a default",
+			map[string]string{"x/alone/ruralz.yaml": base["b/ruralz.yaml"]},
+			[]string{"x/alone: renders without --env, and is said not to"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			files := maps.Clone(base)
 			maps.Copy(files, tc.changes)
 			dir := t.TempDir()
 			writeFiles(t, dir, files)
-			problems, documents, renders := checkExampleTree(t, s, dir)
-			if renders != 2 || documents == 0 {
-				t.Errorf("checked %d documents and %d renders, want some and 2", documents, renders)
+			problems, documents, renders := checkExampleTree(t, s, dir, func(root string) bool { return root == "x/alone" })
+			// Each Bundle renders without --env and for the one Environment
+			// beside it, where there is one.
+			want := 2
+			if _, ok := files["x/alone/ruralz.yaml"]; ok {
+				want++
+			}
+			if _, ok := files["x/control/environments.yaml"]; ok {
+				want++
+			}
+			if renders != want || documents == 0 {
+				t.Errorf("checked %d documents and %d renders, want some and %d", documents, renders, want)
 			}
 			if !slices.Equal(problems, tc.want) {
 				t.Errorf("problems =\n%s\nwant\n%s", strings.Join(problems, "\n"), strings.Join(tc.want, "\n"))
@@ -560,15 +684,19 @@ func TestCheckExampleTree(t *testing.T) {
 	}
 }
 
-// exampleRenders renders the Bundle x of examples/ without --env and for
-// each Environment of examples/control/ through the CLI's pipeline, by
-// render name, failing t on any diagnostic but a warning of what the release
-// does not serve.
+// exampleRenders renders the Bundle x of examples/ without --env, unless it
+// renders for an Environment alone (environmentOnly), and for each Environment
+// of the control/ directory beside it through the CLI's pipeline, by render
+// name, failing t on any diagnostic but a warning of what the release does not
+// serve.
 func exampleRenders(t testing.TB, s *suite, x string) map[string]*pipeline.Result {
 	t.Helper()
-	envFile := s.path(examplesDir + "/" + controlDir + "/" + environmentsName)
+	envFile := s.exampleEnvironments(x)
 	out := map[string]*pipeline.Result{}
 	for _, r := range s.renders(t, envFile) {
+		if r == noEnv && environmentOnly(x) {
+			continue
+		}
 		req := requestOf(renderRun(s.path(examplesDir+"/"+x), envFile, r))
 		res, err := s.cli.Run(context.Background(), req)
 		if err != nil {
@@ -961,8 +1089,8 @@ func TestExampleBundlesServed(t *testing.T) {
 
 // TestProtocolBundlesServed checks that a Node of the release and one which serves
 // the milestone in progress serve the Bundles of agent traffic, of model traffic, of
-// transcoding and of a federated graph in every render, with secretRefs that need no
-// Kubernetes.
+// transcoding, of a federated graph, of events and of a divided Quota in every render,
+// with secretRefs that need no Kubernetes.
 func TestProtocolBundlesServed(t *testing.T) {
 	s := mustSuite(t)
 	preview, err := pipeline.New(pipeline.Options{
@@ -983,6 +1111,7 @@ func TestProtocolBundlesServed(t *testing.T) {
 		{transcodingBundle, []*pipeline.Pipeline{s.node, preview}},
 		{graphQLBundle, []*pipeline.Pipeline{s.node, preview}},
 		{eventsBundle, []*pipeline.Pipeline{s.node, preview}},
+		{dividedQuotaBundle, []*pipeline.Pipeline{s.node, preview}},
 	} {
 		renders := exampleRenders(t, s, tc.bundle)
 		for _, r := range sortedKeys(renders) {

@@ -1,0 +1,1 @@
+consumers/partner-acme.yaml:13:14 error RZ-CFG-005 Consumer/partner-acme spec.quotas[name=daily-requests].limit: must be at least 0; variable "PARTNER_ACME_DAILY_REQUESTS" was substituted into the value [environment=prod-us]

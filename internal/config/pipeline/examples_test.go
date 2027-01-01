@@ -19,21 +19,34 @@ import (
 const examplesDir = "../../../examples"
 
 // TestExampleBundlesRunEveryStage runs every example Bundle through every
-// stage, without --env and for each Environment of examples/control: no
+// stage, without --env and for each Environment of the control/ beside it: no
 // diagnostic, warnings included, a Revision, the same digest for one and
 // many workers, and canonical re-entry of the Revision, with the files that
-// it pins, to the same digest.
+// it pins, to the same digest. The Bundle of a divided Quota has a variable
+// without a default, so it has no render without --env.
 func TestExampleBundlesRunEveryStage(t *testing.T) {
-	envs := loader.Source{Path: filepath.Join(examplesDir, "control", "environments.yaml")}
-	for _, name := range []string{
-		"shop-bundle", "shop-rest-bundle", "mcp-gateway-bundle", "mcp-server-bundle", "a2a-bundle", "model-comparison-bundle", "transcoding-bundle", "graphql-bundle",
-		"events-bundle",
+	shop := []string{"", "staging", "prod"}
+	for _, x := range []struct {
+		name         string
+		environments []string
+	}{
+		{"shop-bundle", shop},
+		{"shop-rest-bundle", shop},
+		{"mcp-gateway-bundle", shop},
+		{"mcp-server-bundle", shop},
+		{"a2a-bundle", shop},
+		{"model-comparison-bundle", shop},
+		{"transcoding-bundle", shop},
+		{"graphql-bundle", shop},
+		{"events-bundle", shop},
+		{"multi-region/divided-quota-bundle", []string{"prod-eu", "prod-us"}},
 	} {
-		dir := filepath.Join(examplesDir, name)
+		name, dir := x.name, filepath.Join(examplesDir, filepath.FromSlash(x.name))
+		envs := loader.Source{Path: filepath.Join(filepath.Dir(dir), "control", "environments.yaml")}
 		if _, err := os.Stat(dir); err != nil {
 			t.Fatalf("example %s: %v", name, err)
 		}
-		for _, env := range []string{"", "staging", "prod"} {
+		for _, env := range x.environments {
 			t.Run(name+"/"+env, func(t *testing.T) {
 				req := Request{Source: loader.Source{Path: dir}, Environment: env}
 				if env != "" {

@@ -437,10 +437,13 @@ func TestNamespaceReach(t *testing.T) {
 
 	renders := func(t *testing.T, name, bundle, envFile string) {
 		t.Helper()
-		pins := slices.Contains(pinningBundles(), name)
+		pins, overlays := slices.Contains(pinningBundles(), name), map[string]string{}
+		if envFile != "" {
+			overlays = s.overlays(t, envFile)
+		}
 		for _, r := range s.renders(t, envFile) {
 			var want unreachable
-			if _, err := os.Stat(filepath.Join(bundle, "overlays", r)); err == nil {
+			if _, err := os.Stat(filepath.Join(bundle, "overlays", overlays[r])); err == nil && overlays[r] != "" {
 				want = noOverlay
 			} else if pins {
 				want = noPinned
@@ -464,7 +467,7 @@ func TestNamespaceReach(t *testing.T) {
 	}
 	for _, x := range exampleBundles(t, s) {
 		t.Run(examplesDir+" "+x, func(t *testing.T) {
-			renders(t, x, s.path(examplesDir+"/"+x), s.path(examplesDir+"/"+controlDir+"/"+environmentsName))
+			renders(t, exampleEntry(x), s.path(examplesDir+"/"+x), s.exampleEnvironments(x))
 		})
 	}
 }

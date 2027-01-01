@@ -1,0 +1,1 @@
+consumers/partner-acme.yaml:13:14 error RZ-CFG-010 Consumer/partner-acme spec.quotas[name=daily-requests].limit: variable "PARTNER_ACME_DAILY_REQUESTS" is not defined and has no default [environment=prod-us]

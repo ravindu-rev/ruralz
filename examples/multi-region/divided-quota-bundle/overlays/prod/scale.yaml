@@ -1,0 +1,9 @@
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata:
+  name: orders
+spec:
+  retries:
+    attempts: 3                         # scalar replaced; the other retry field kept
+  circuitBreaker:
+    consecutiveFailures: 10

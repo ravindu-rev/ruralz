@@ -111,7 +111,7 @@ The schema of each apiVersion is published in two views generated from one sourc
 
 Keyword values have these shapes: `x-ruralz-ref` is the target kind as a string; `x-ruralz-secret` is `true`; `x-ruralz-cel` is `{"variables": [...], "result": "bool" | "string" | "int" | "dyn"}`, on a string field that also carries `minLength: 1`; `x-ruralz-list` is `{"type": ..., "key": ...}`, with `key` only for `map` and `orderedMap`; `x-ruralz-impact` is an array of classes, as in diff output; `x-ruralz-since` is an integer, omitted for level 0; `x-ruralz-since-values` is an object with the value as its member name and the level as an integer, beside the `enum` and without the values of level 0, such as `{"proxy-wasm": 4}`; `x-ruralz-validations` is an array of `{"rule": ..., "message": ...}`. The Go types of an apiVersion's package, `pkg/config/v1alpha1` and `pkg/config/v1beta1`, are the one source of its two views, and the generated schema is the normative artifact ([Repository layout and conventions](../engineering/02-repository-layout-and-conventions.md#schema-generation-from-go-types)).
 
-Unknown fields outside labels and annotations are rejected with a nearest-match hint (RZ-CFG-006). Durations use Go syntax, byte sizes accept integers or Kubernetes quantities, and prices are decimal strings. The canonical form normalizes them (`90s` becomes `1m30s`, `10Mi` becomes `10485760`), so equivalent spellings never diff and floats never drift.
+Unknown fields outside labels and annotations are rejected with a nearest-match hint (RZ-CFG-006). Durations use Go syntax, byte sizes accept integers or Kubernetes quantities, and prices are decimal strings. The canonical form normalizes them (`90s` becomes `1m30s`, `10Mi` becomes `10485760`), so equivalent spellings never diff and floats never drift. An integer is at most 2^53 - 1, which is 9,007,199,254,740,991, and at least the negative of that, else RZ-CFG-005, so every JSON reader keeps it exact.
 
 ### Kubernetes mapping
 
@@ -709,6 +709,8 @@ spec:
 
 `basic` and `certificates` are registered from Security and identity, `quotas[].calendar` from Traffic management and resilience and the `currency` unit from AI/LLM gateway ([Registered from feature documents](#registered-from-feature-documents)). API keys are stored as SHA-256 digests of high-entropy keys. A retrievable key uses `secretRef`; the Node hashes it at load and keeps only the hash in memory (foundation pack section 3, Consumer row). Because Consumers live in the Bundle, every key change is a new Revision; a runtime Consumer source is OQ-configuration-model-17.
 
+A `limit` is 0 or more, and one of 0 is exhausted from the start. It may come from `${VAR}`, which is how an Environment per Region gives each its share of one allowance ([Regional versus global quotas](11-scalability-and-distributed-state.md#regional-versus-global-quotas)).
+
 ### AIProvider
 
 One LLM provider account ([ADR-0014](../adr/0014-ai-api-surface.md)).
@@ -1144,6 +1146,8 @@ On Kubernetes, prefer `provider: file` with Secret volume mounts: no API permiss
 ### Environment substitution
 
 String values MAY contain `${VAR}` or `${VAR:-default}`; `$${` escapes a literal, and `:-` treats empty as unset, as in POSIX shells. An undefined variable without default is RZ-CFG-010. Substitution runs once, after overlay merge and before schema validation, on parsed scalars only, so it cannot inject structure, and it is not recursive. A value that is exactly one expression is re-typed by the rendered schema view (`port: ${HTTPS_PORT:-8443}` becomes an integer), while the authoring view accepts the unrendered string.
+
+The value of a variable is a string, so a number without quotes in `spec.variables` is RZ-CFG-005. An integer field takes a value that YAML 1.2 reads as an integer, such as `600000`, `+600000` or `0x927c0`, and its other rules then hold: a quota `limit` MAY be 0, while `-1` is RZ-CFG-005. An empty value, a word, a fraction, a number beyond 64 bits and one with quotes of its own stay strings, which the field refuses with RZ-CFG-005. Such a finding is at the expression and names the Environment that was rendered.
 
 Substitution is forbidden in keys, `apiVersion`, `kind`, `metadata.name`, reference, `SecretValue` and CEL fields (RZ-CFG-011), so references resolve statically. A variable named like `(?i)(secret|password|token|apikey)` warns (RZ-CFG-013); use `secretRef` with `provider: env` instead.
 

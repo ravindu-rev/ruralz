@@ -332,9 +332,14 @@ func TestExportArguments(t *testing.T) {
 // format exits 0, and openapi warns for the gRPC Route and the Route to
 // the ai Upstream of shop-bundle, the second host with a path of
 // mcp-gateway-bundle, the prefix Route of a2a-bundle, the MCP Server of
-// mcp-server-bundle, the Route of gRPC calls of transcoding-bundle and the Route of
-// graphql-bundle that serves GraphQL itself.
+// mcp-server-bundle, the Route of gRPC calls of transcoding-bundle, the Route of
+// graphql-bundle that serves GraphQL itself and the Route to the ai Upstream of
+// divided-quota-bundle.
 func TestExportExamples(t *testing.T) {
+	// The share of a divided Quota has no default, so it needs an Environment.
+	flags := map[string][]string{"multi-region/divided-quota-bundle": {
+		"--environments", filepath.Join(examplesDir, "multi-region", "control", "environments.yaml"), "--env", "prod-eu",
+	}}
 	for _, tc := range []struct {
 		dir, stderr string
 	}{
@@ -350,10 +355,11 @@ func TestExportExamples(t *testing.T) {
 		{"transcoding-bundle", "warning: Route/inventory-grpc: match.grpc has no OpenAPI operation\n"},
 		{"graphql-bundle", "warning: Route/shop-graph: Upstream \"products\" speaks graphql, not http\n"},
 		{"events-bundle", ""},
+		{"multi-region/divided-quota-bundle", "warning: Route/support-chat: Upstream \"llm\" speaks ai, not http\n"},
 	} {
-		dir := filepath.Join(examplesDir, tc.dir)
+		dir := filepath.Join(examplesDir, filepath.FromSlash(tc.dir))
 		for _, format := range []string{"openapi", "postman", "dot"} {
-			r := run(t, "bundle", "export", format, dir)
+			r := run(t, append([]string{"bundle", "export", format, dir}, flags[tc.dir]...)...)
 			want := tc.stderr
 			if format == "dot" {
 				want = ""
