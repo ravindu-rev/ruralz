@@ -4052,7 +4052,7 @@
           "x-ruralz-since": 4
         },
         "key": {
-          "description": "Key computes the record key; kafka only.",
+          "description": "Key computes the record key, and an empty result gives a record without one; kafka only.",
           "minLength": 1,
           "type": "string",
           "x-ruralz-cel": {
@@ -4077,7 +4077,7 @@
           "x-ruralz-since": 4
         },
         "messageId": {
-          "description": "MessageID computes the ID by which a consumer knows a message that came twice; default the ID of the request. Every attempt of one request has the same: the header Nats-Msg-Id of NATS, by which a stream drops the second one itself, the header ruralz-message-id of Kafka and the user property ruralz-message-id of MQTT 5.",
+          "description": "MessageID computes the ID by which a consumer knows a message that came twice; without it, or where its result is empty, the trace ID and the span ID of the request joined with a hyphen. Every attempt of one request has the same: the header Nats-Msg-Id of NATS, by which a stream drops the second one itself, the header ruralz-message-id of Kafka and the user property ruralz-message-id of MQTT 5.",
           "minLength": 1,
           "type": "string",
           "x-ruralz-cel": {
@@ -4121,7 +4121,7 @@
           "type": "string"
         },
         "topicExpression": {
-          "description": "TopicExpression computes the topic or subject of each message instead. A result that is empty or holds a wildcard, or a character that the protocol does not allow, answers 502.",
+          "description": "TopicExpression computes the topic or subject of each message instead. A result that is empty, begins with $, or holds a wildcard or another character that the protocol does not allow answers 502.",
           "minLength": 1,
           "type": "string",
           "x-ruralz-cel": {

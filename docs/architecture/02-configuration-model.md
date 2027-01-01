@@ -228,7 +228,7 @@ kind: Gateway
 spec:
   listeners:                       # required, at least one; map keyed by name
     - name: https                  # required
-      protocol: https              # required: http | https
+      protocol: https              # required: http | https | mqtt | mqtts
       port: 8443                   # required
       http3: true                  # https only; adds UDP on the same port
       http3AdvertisedPort: 443     # with http3: true only; the UDP port clients reach, sent in Alt-Svc; default port
@@ -240,6 +240,25 @@ spec:
           - name: api-shop
             certificate: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.crt}}
             privateKey: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.key}}
+    - name: devices                # mqtt and mqtts: Planned (M4: Event ingress)
+      protocol: mqtt               # mqtts needs tls, as https does
+      port: 1883
+      mqtt:                        # required with mqtt and mqtts, and only there
+        authentication: jwt-default   # required; the auth.* Policy that signs a connection in
+        maxConnections: 10000      # default 10000; on each Node
+        maxKeepAlive: 30m          # default 30m; 1s to 65535s
+        receiveMaximum: 16         # default 16; messages at a time on one connection
+  eventSources:                    # Planned (M4: Event ingress); map keyed by name
+    - name: orders                 # required; no listener has the same name
+      upstream: orders-events      # required; a kafka, nats or mqtt Upstream: addresses, tls and credentials
+      topics: [orders.created]     # required; set
+      group: ruralz-orders         # required; consumer group, durable consumer or shared subscription
+      stream: ORDERS               # nats only, and required there
+      start: latest                # latest | earliest; default latest; kafka and nats only
+      maxInFlight: 1               # default 1, up to 1000; nats and mqtt only
+      maxFetchBytes: 16Mi          # default 16Mi; kafka only
+      attempts: 5                  # default 5
+      onPoison: {action: dead-letter, upstream: orders-rejected}   # pause | dead-letter | skip; default pause; upstream with dead-letter only
   trustedProxies: ["10.0.0.0/8"]   # set of CIDRs whose forwarding headers set source.ip; default empty
   admin:
     port: 9901                     # default 9901
@@ -279,7 +298,11 @@ spec:
   policies: [{name: cors-default}] # orderedMap keyed by name; Gateway-scoped Policies
 ```
 
-Each listener has its own `port`: two listeners on one `port`, or a listener on the admin port (`admin.port`, else its default 9901), are RZ-CFG-005 at stage H. A Node that still meets either at activation refuses the Revision with RZ-CFG-039 ([Data plane](03-data-plane.md#listeners-and-protocols)). An `https` listener needs `tls` with at least one certificate, and `tls` on an `http` listener, which ignores it, is RZ-CFG-005 too.
+Each listener has its own `port`: two listeners on one `port`, or a listener on the admin port (`admin.port`, else its default 9901), are RZ-CFG-005 at stage H. A Node that still meets either at activation refuses the Revision with RZ-CFG-039 ([Data plane](03-data-plane.md#listeners-and-protocols)). An `https` or `mqtts` listener needs `tls` with at least one certificate, and `tls` on an `http` or `mqtt` listener, which ignores it, is RZ-CFG-005 too.
+
+`mqtt` and `mqtts` listeners, `Planned (M4: Event ingress)`, take the messages that devices publish ([MQTT listeners](07-multi-protocol.md#mqtt-listeners)). `mqtt.authentication` names the Policy that signs their connections in, which needs no other attachment; one of a type other than `auth.jwt`, `auth.api-key`, `auth.basic` and `auth.mtls` is RZ-CFG-020.
+
+`eventSources`, `Planned (M4: Event ingress)`, are the topics of `kafka`, `nats` and `mqtt` Upstreams that the Nodes read. The Routes that take the messages name the source ([Topic ingress](07-multi-protocol.md#topic-ingress)). A source and a listener cannot share a name, since the metric label `listener` holds both ([Semantic validation](#semantic-validation)).
 
 `trustedProxies` and `listeners[].proxyProtocol` feed Security's [Client address](08-security-and-identity.md#ip-filtering-and-geoip) rule, which owns their semantics; a malformed CIDR is RZ-CFG-005, and so is `proxyProtocol: true` beside `http3: true`, since a QUIC connection carries no PROXY protocol header. Every topology that puts Nodes behind a load balancer SHOULD set one or both, or `source.ip` is the balancer's address.
 
@@ -308,7 +331,8 @@ Match criteria, Route-scoped Policies, and one or more Upstreams, directly, thro
 ```yaml
 kind: Route
 spec:
-  listeners: [https]               # set of Gateway listener names; default all
+  listeners: [https]               # set of Gateway listener names; default all that the match fits
+  eventSources: [orders]           # instead of listeners, beside match.topic only: set of Gateway eventSources names
   match:                           # required; at least one criterion; criteria AND together
     hosts: ["api.shop.example"]    # set
     path: {template: "/v1/orders/{orderId}"}   # exactly one of exact | prefix | template | regex
@@ -316,7 +340,7 @@ spec:
     headers: [{name: x-canary, exact: "true"}] # map keyed by name; exact | regex | present
     grpc: {service: shop.cart.v1.CartService, method: GetCart}   # method optional
     graphql: {operationType: query, operationName: GetOrder}
-    topic: orders.created          # event ingress (OQ-configuration-model-11)
+    topic: "orders.{event}"        # messages instead of HTTP requests; beside headers and when only
     when: 'request.headers["x-tenant"] == "acme"'   # CEL
   policies: [{name: jwt-default}]  # orderedMap keyed by name; Route-scoped Policies
   excludePolicies: [{name: cors-default}]   # map keyed by name; removes inherited Gateway Policies
@@ -370,7 +394,7 @@ A Route has exactly one of `upstreams`, `composition` and `redirect`, `redirect`
 
 `graphql.supergraph` federates the subgraphs that `graphql.subgraphs` maps to `graphql` Upstreams ([Supergraph](07-multi-protocol.md#supergraph)): a supergraph that is missing, does not parse or needs what Ruralz does not support, a subgraph without an entry, an entry for a subgraph the supergraph does not name, and an entry whose Upstream speaks another protocol are RZ-CFG-062. `graphql.operation` sends one fixed query or mutation to the supergraph, or to the Route's `upstreams`, which are then `graphql` Upstreams ([Fixed operations](07-multi-protocol.md#fixed-operations)). These are RZ-CFG-005: a `document` that does not parse, holds no or more than one operation, or a subscription, uses a variable that it does not declare, or breaks the Route's [operation limits](07-multi-protocol.md#depth-complexity-and-persisted-queries); a `variables` name the operation does not declare, or a non-null variable without a default that has no entry; a `target` that is no dot path of [Transform Policies](03-data-plane.md#transform-policies), that names nothing the `document` selects or, with a supergraph, that does not fit the types of its fields; and an `operation` beside `composition`, `redirect` or an Upstream of another protocol. With a supergraph the document is also planned against it. This and the types of the `target` are checked at the online stage when the supergraph is an `image`.
 
-Two Routes with identical match criteria on a common listener are RZ-CFG-023, a Route without `listeners` being on every listener; other Route precedence belongs to [Data plane](03-data-plane.md#precedence). Two Routes may differ in `match.graphql` alone: the one that names the operation comes first, and of two that both do, or both do not, the one that sets more members of it. A `match.hosts` entry may start with one `*.` label, as in `*.shop.example`; any other `*` is RZ-CFG-005, and Data plane owns wildcard matching. `topic` matching is `Planned (M4: Event ingress)`. `match.graphql` reads a bounded prefix of the body before the Route is fixed ([Route selection by operation](07-multi-protocol.md#route-selection-by-operation)); every other criterion reads headers only.
+Two Routes with identical match criteria on a common listener are RZ-CFG-023, a Route without `listeners` being on every listener; other Route precedence belongs to [Data plane](03-data-plane.md#precedence). Two Routes may differ in `match.graphql` alone: the one that names the operation comes first, and of two that both do, or both do not, the one that sets more members of it. A `match.hosts` entry may start with one `*.` label, as in `*.shop.example`; any other `*` is RZ-CFG-005, and Data plane owns wildcard matching. `match.topic` and `eventSources` are `Planned (M4: Event ingress)`: a Route with `match.topic` takes messages instead of HTTP requests, those of the event sources that it names, or without `eventSources` those that devices publish on `mqtt` and `mqtts` listeners ([Routes of an event source](07-multi-protocol.md#routes-of-an-event-source)). `match.graphql` reads a bounded prefix of the body before the Route is fixed ([Route selection by operation](07-multi-protocol.md#route-selection-by-operation)); every other criterion reads headers only.
 
 #### Body buffering and limits
 
@@ -465,12 +489,29 @@ spec:
     compression: false             # permessage-deflate on both hops; default false
     subprotocols: [chat.v2, chat.v1]   # set the Node selects a client's subprotocol from; multiplex only; default empty
   graphql: {subscriptions: websocket}   # protocol graphql only: websocket | sse, how the service serves subscriptions; default websocket
-  messaging: {topic: orders.created, key: "consumer.name"}   # kafka | nats | mqtt only; key is CEL
+  messaging:                       # kafka, nats or mqtt only
+    topic: orders.created          # or topicExpression, CEL that computes it
+    key: "consumer.name"           # CEL; kafka only
+    headers: {partner: "consumer.name"}   # map of header name to CEL, at most 64
+    messageId: 'request.headers["idempotency-key"]'   # CEL; default the trace ID and the span ID
+    acks: all                      # all | leader | none; default all; leader with kafka only
+    maxValueBytes: 1Mi             # default 1Mi
+    compression: none              # none | gzip | snappy | lz4 | zstd; default none; kafka only
+    partitioner: key-hash          # key-hash | round-robin; default key-hash; kafka only
+    stream: ORDERS                 # nats only
+    retain: false                  # default false; mqtt only
+    credentials:                   # exactly one of basic | oauth2 | sigv4 | token | nkey | jwt
+      basic:
+        username: ruralz
+        password: {secretRef: {provider: file, name: /etc/ruralz/kafka/password}}
+        mechanism: scram-sha-512   # plain | scram-sha-256 | scram-sha-512; kafka only, and required there
   ai: {surface: openai, models: [{name: support-chat}]}     # protocol ai only; surface openai | native; models is a map keyed by name
   policies: [{name: headers-internal}]   # orderedMap keyed by name; upstream-leg Policies
 ```
 
 `ai.models` replaces `endpoints` for `ai`, and `ring-hash` requires `hashKey`, a rule the schema states (RZ-CFG-005 at stage F). Kubernetes discovery watches the EndpointSlices of `service`, avoiding DNS TTL lag; `namespace` defaults to the Node's own, and `port` is the name of a port of the Service or the number its Pods listen on ([Kubernetes discovery](09-traffic-management-and-resilience.md#kubernetes-discovery)). `kafka`, `nats`, `mqtt` and `messaging` are `Planned (M4: Event publishing)`.
+
+`messaging` says what a message is made of and when it counts as published ([Message options](07-multi-protocol.md#message-options)), and how a Node signs in to the brokers ([Signing in to brokers](07-multi-protocol.md#signing-in-to-brokers)). A broker's client connects and balances by itself, so `endpoints` is required, and these are RZ-CFG-005 under the three protocols: `discovery`, and `loadBalancing`, `healthCheck`, an Endpoint `weight`, `circuitBreaker.maxConnections` and `circuitBreaker.maxPendingRequests` with another value than the default ([Validation rules](07-multi-protocol.md#validation-rules)).
 
 `grpc.descriptors`, a protobuf FileDescriptorSet, tells the Node which methods are unary and what the messages of calls hold, and carries the `google.api.http` annotations of transcoding ([HTTP/JSON transcoding](07-multi-protocol.md#httpjson-transcoding-and-reflection)). A set that a Node cannot read within the limits of [Descriptor sets](07-multi-protocol.md#descriptor-sets) is RZ-CFG-061, and so is a Route that transcodes to an Upstream without usable descriptors. The `websocket` object holds the settings of a session ([WebSocket](07-multi-protocol.md#websocket)). `grpc` under a `protocol` other than `grpc` or `http`, `websocket` under one other than `websocket`, `claims` or `subprotocols` without `mode: multiplex`, a subprotocol that is no RFC 9110 token or is `ruralz.mux.v1`, and a zero `writeTimeout` are RZ-CFG-005.
 
@@ -587,6 +628,8 @@ These fields are registered as their feature documents authored them, so each co
 | `validation.graphql` | `config.maxDepth` (integer; default 12 (target)), `config.maxAliases` (integer; default 30 (target)), `config.maxFields` (integer; default 1,000 (target)), `config.maxComplexity` (integer; default 5,000 (target)), `config.defaultListSize` (integer; default 10 (target)), `config.introspection` and `config.automaticPersistedQueries` (booleans; default `true`), `config.trustedDocuments` (`file` with `digest`, or `image`), `config.maxSessionOperations` (integer; default 20 (target)), `config.sessionOperationsPerSecond` (integer; default 10 (target)) and `config.keepAlive` (duration; default 15 s (target); 0 sends nothing) | An integer below 1, `maxAliases` below 0, `keepAlive` below 1 s but not 0, and a `trustedDocuments` map that is no JSON object from the lower-case hexadecimal SHA-256 of a document to that document, or that holds a document which no Route with the Policy can run or the limits of one refuse, are RZ-CFG-005 | [Operation limits](07-multi-protocol.md#depth-complexity-and-persisted-queries) |
 | `Route` | `graphql.supergraph`, `graphql.subgraphs[]` and `graphql.operation` ([Route](#route)) | RZ-CFG-062 for the supergraph and its subgraphs, RZ-CFG-005 for the operation | [Engine](07-multi-protocol.md#engine), [Fixed operations](07-multi-protocol.md#fixed-operations) |
 | `Upstream` | `httpVersion`, `healthCheck.active.service`, `grpc.descriptors`, `graphql.subscriptions` and `websocket` ([Upstream](#upstream)) | RZ-CFG-061 for descriptors that cannot be read and a transcoding Route without usable ones, RZ-CFG-005 for the rest | [Upstream HTTP versions](07-multi-protocol.md#upstream-http-versions), [HTTP/JSON transcoding](07-multi-protocol.md#httpjson-transcoding-and-reflection), [Subscriptions](07-multi-protocol.md#subscriptions), [WebSocket](07-multi-protocol.md#websocket), [Health checking](09-traffic-management-and-resilience.md#health-checking-and-outlier-detection) |
+| `Upstream` | `messaging` ([Upstream](#upstream)), Planned (M4: Event publishing) | RZ-CFG-037 for `credentials` in cleartext and an `oauth2.tokenUrl` that is not `https`, RZ-CFG-005 for the rest | [Message options](07-multi-protocol.md#message-options), [Signing in to brokers](07-multi-protocol.md#signing-in-to-brokers) |
+| `Gateway`, `Route` | `eventSources` of both, `match.topic`, and `mqtt` of a listener ([Gateway](#gateway)), Planned (M4: Event ingress) | RZ-CFG-009 for an unknown name, RZ-CFG-020 for the type of `mqtt.authentication`, RZ-CFG-023 for equal `match` criteria, RZ-CFG-005 for the rest | [Topic ingress](07-multi-protocol.md#topic-ingress), [MQTT listeners](07-multi-protocol.md#mqtt-listeners) |
 | `AIProvider` | `credentials.sigv4`, `credentials.oauth2`, `tokenEstimate`, `allowedBetas`, the cache-write and `longPrompt` prices of `pricing.models[]`, and `pricing.serverTools[]` ([AIProvider](#aiprovider)) | RZ-CFG-005; a `baseUrl` that is not `https`, or that holds user information, a query or a fragment, is RZ-CFG-058, and a `credentials.oauth2.tokenUrl` that is not `https` RZ-CFG-037 | [Credentials and trust boundaries](06-ai-llm-gateway.md#credentials-and-trust-boundaries), [Authoritative usage and estimates](06-ai-llm-gateway.md#authoritative-usage-and-estimates), [Native passthrough](06-ai-llm-gateway.md#native-passthrough), [Cost tracking and attribution](06-ai-llm-gateway.md#cost-tracking-and-attribution) |
 | `AIModel` | `allowedRegions`, `limits.maxAttempts`, `captureContent` and `contentPolicyFallback` ([AIModel](#aimodel)) | A provider outside `allowedRegions` is RZ-CFG-059; a name outside 1 to 63 characters of `[a-z0-9-]` and a `maxAttempts` below 1 are RZ-CFG-005 | [Data residency routing](06-ai-llm-gateway.md#data-residency-routing), [Model routing](06-ai-llm-gateway.md#model-routing), [Provider Fallback](06-ai-llm-gateway.md#provider-fallback), [Content capture](10-observability.md#content-capture) |
 | `ai.semantic-cache` | `config.embedding` (required), with `provider` (required; an `AIProvider`), `model` (required), `dimensions` (required; the vector length, an integer) and `timeout`, default `2s` (target); `config.chargeHits` (boolean; default `false`) | A missing provider is RZ-CFG-009; one whose dialect has no embedding operation (`anthropic`, `bedrock`), `dimensions` below 1 or above 4,096 and a zero `timeout` are RZ-CFG-005 | [Semantic Cache](06-ai-llm-gateway.md#semantic-cache) |
@@ -1008,7 +1051,7 @@ CEL is allowed only in these fields, each marked `x-ruralz-cel`; elsewhere CEL-l
 | `Upstream.spec.retries.retryOn` | bool | After each attempt | `request` (no body), `response`, `error`, `attempt`, `upstream` | No retry | |
 | `Upstream.spec.circuitBreaker.failureWhen` | bool | After each attempt | `request` (no body), `response`, `error`, `upstream` | Counted as failure | |
 | `Gateway.spec.telemetry.accessLog.when` | bool | onLog | Base, `response` with `code`, `upstream`, `duration` | Entry written | |
-| `Upstream.spec.messaging.topicExpression`, `messaging.key`, `messaging.headers` values, `messaging.messageId` | string | onUpstreamRequest | Base | 502 | Planned (M4: Event publishing) |
+| `Upstream.spec.messaging.topicExpression`, `messaging.key`, `messaging.headers` values, `messaging.messageId` | string | After onUpstreamRequest of the first attempt, once per leg | Base | 502 RZ-RT-015 | Planned (M4: Event publishing) |
 | `AIModel.spec.candidates[].when` | bool | Model routing, after onRequestBody | Base, `ai`, `region` | Candidate skipped | |
 | `x-ruralz-validations[].rule` | bool | Validation time only | `self` | Validation error | |
 
@@ -1022,7 +1065,7 @@ CEL is allowed only in these fields, each marked `x-ruralz-cel`; elsewhere CEL-l
 | `consumer` | `name`, `tier`, `tags`, `labels`, `quotas` (quota names); null before auth or when anonymous |
 | `auth` | `method`, `claims` (as `dyn`); null before auth |
 | `response` | `status`, `headers`, `body` in body Phases, `code` in `onResponse` and `accessLog.when` (an `RZ` code, empty without one); null when an attempt got no response |
-| `error` | `kind` (`connect`, `timeout`, `reset`, `tls`); null when a response arrived |
+| `error` | `kind` (`connect`, `timeout`, `reset`, `tls`; `refused`, for a broker that refuses a message for now or the sign-in of the Node, Planned (M4: Event publishing)); null when a response arrived |
 | `upstream`, `attempt` | `name`, `endpoint`; attempt number from 1 |
 | `steps` | Per completed step: `status`, `headers`, `body` |
 | `ai` | `model` (the `AIModel` the client named), `estimatedInputTokens`, `maxOutputTokens`, `stream` |
@@ -1034,6 +1077,8 @@ Each occurrence of a field refines its place's variables by attachment. `Policy.
 In `onResponse`, `response.code` is the `RZ` code of an answer that the Node makes itself: an error of its own, the refusal of a Policy, or the error that a Policy has put in the place of the response by then. So a `headers` Policy that has response operations alone adds its fields to these answers only with `when: 'response.code != ""'`, and `valueExpression: response.code` tells the client the code. The code is empty for the response of an Upstream or of a cache, whatever its status, and for an answer of the Node without one, such as a redirect, a preflight or what a Plugin answers. A `transform.response` and an `auth.jwt-sign` Policy run on no answer that the Node makes, so they find it empty. In `accessLog.when` it is the code that the request, stream or session ended with, also where that came behind the beginning of the response.
 
 `request.method` in `retryOn` and `failureWhen` is the method that the leg sends, which a composition step or a `graphql.operation` or a [request to a subgraph](07-multi-protocol.md#subgraph-requests) may have of its own. The rest of `request` in these fields, and all of it in `hashKey`, is the client's. A Policy on the leg reads the request of the attempt, as [Transform Policies](03-data-plane.md#transform-policies) states.
+
+The request of a message, Planned (M4: Event ingress), has the method `POST`, the path `/<topic>`, the protocol as `request.scheme` and an empty `request.host`. Its `request.pathParams` are what the names in `match.topic` stand for ([A message as a request](07-multi-protocol.md#a-message-as-a-request)).
 
 A Policy reads `ai` only where the one entry of its Route's `upstreams` is an `ai` Upstream, whose body the Node has decoded by then. No Policy reads it on a composition, whose steps each decode a request of their own, nor in a `when` that is evaluated before `onRequestBody`; either is RZ-CFG-014.
 
@@ -1180,7 +1225,7 @@ Figure 3 names the stages that raise each code. Only stage I raises RZ-CFG-018, 
 | RZ-CFG-017 | `Environment` or `Cluster` inside a Bundle |
 | RZ-CFG-018 | Two Policies in one slot at one scope |
 | RZ-CFG-019 | Excluding or replacing an `overridable: false` Policy |
-| RZ-CFG-020 | Policy type or Plugin Phases not allowed at the scope |
+| RZ-CFG-020 | Policy type or Plugin Phases not allowed at the scope, or an `mqtt.authentication` of a type that signs no connection in |
 | RZ-CFG-021 | Plugin without digest, a `configSchema` the host cannot honor or no Node compiles, or a `config` its Plugin's `configSchema` refuses |
 | RZ-CFG-022 | Promotion cycle |
 | RZ-CFG-023 | Two Routes with identical match criteria |
@@ -1239,18 +1284,21 @@ Every Policy type the schema admits whose `config` rules this document registers
 | Resource | Rule | Code |
 |---|---|---|
 | Every kind | Each reference field (`x-ruralz-ref`) names a resource of the kind it implies. A name that another kind holds is a wrong-kind target, reported with that resource as related location; any other missing name gets the nearest name of the right kind as hint | RZ-CFG-009 |
-| `Gateway` | Distinct listener ports, apart from the admin port; `tls` with at least one certificate on an `https` listener, and no `tls` on an `http` listener, which ignores it; `hostnames` in the `match.hosts` forms; each `trustedProxies` entry a CIDR or an address; a `telemetry.otlp.endpoint` that parses as an `http` or `https` URL with a host and no empty port; `telemetry.otlp.tls` only beside an `https` endpoint, with `clientCertificate` and `clientKey` together; `stateStore.tls` and `stateStore.cache.tls` `clientCertificate` and `clientKey` together; each `stateStore.zones` and `stateStore.cache.zones` `host` a hostname or an IP literal, named once per map after case folding and IP canonicalization, and `stateStore.zones` only with `driver: redis` | RZ-CFG-005 |
-| `Route` | `listeners` that name listeners of the `Gateway` | RZ-CFG-009 |
-| `Route` | `match` criteria the [Router](03-data-plane.md#router) compiles: a `path` form with a valid, non-empty value; `headers` with a token name and one non-empty form; a non-empty `grpc.service` | RZ-CFG-005 |
+| `Gateway` | Distinct listener ports, apart from the admin port; `tls` with at least one certificate on an `https` or `mqtts` listener, and no `tls` on an `http` or `mqtt` listener, which ignores it; `hostnames` in the `match.hosts` forms; each `trustedProxies` entry a CIDR or an address; a `telemetry.otlp.endpoint` that parses as an `http` or `https` URL with a host and no empty port; `telemetry.otlp.tls` only beside an `https` endpoint, with `clientCertificate` and `clientKey` together; `stateStore.tls` and `stateStore.cache.tls` `clientCertificate` and `clientKey` together; each `stateStore.zones` and `stateStore.cache.zones` `host` a hostname or an IP literal, named once per map after case folding and IP canonicalization, and `stateStore.zones` only with `driver: redis` | RZ-CFG-005 |
+| `Route` | `listeners` that name listeners of the `Gateway`, and `eventSources` that name event sources of it | RZ-CFG-009 |
+| `Route` | `match` criteria the [Router](03-data-plane.md#router) compiles: a `path` form with a valid, non-empty value; `headers` with a token name and one non-empty form; a non-empty `grpc.service`; a `topic` in the form of [Routes of an event source](07-multi-protocol.md#routes-of-an-event-source), with each name once | RZ-CFG-005 |
 | `Route` | No `when` on an `aggregate` step, which runs whatever `when` says | RZ-CFG-005 |
 | `Route` | Each literal step `path` starts with `/` and, before its first `?`, holds no `.` or `..` segment (also spelled `%2E`), no `%00`, no raw or encoded backslash, no other control byte and no invalid escape, and its query no raw control byte, the rule [Composition engine](03-data-plane.md#composition-engine) applies to a `pathExpression` result | RZ-CFG-005 |
 | `Route` | Each step `target` is a dot path of [Transform Policies](03-data-plane.md#transform-policies): no empty segment, no backslash escape other than `\.`, `\*` and `\\`, no unescaped `*` inside a longer segment; a step with `collection: true` has a non-empty `group`, an empty one being no group | RZ-CFG-005 |
 | `Route` | At most `limits.maxCompositionSteps` steps, reported at the first step past it | RZ-CFG-031 |
 | `Route` | Explicit step `maxBodyBytes` values that total at most `limits.maxResponseBodyBytes` in list order, reported at the step that passes it, and leave each step without one a share of at least one byte | RZ-CFG-032 |
-| `Route` | No earlier Route, in canonical order, with equal criteria on a common listener: host, method and header sets compare in any order, hosts in lower case without a trailing dot and paths as the Router matches them. A Route without `listeners` is on every listener, and criteria that break a rule above take no part | RZ-CFG-023 |
+| `Route` | No earlier Route, in canonical order, with equal criteria on a common listener or event source: host, method and header sets compare in any order, hosts in lower case without a trailing dot, paths as the Router matches them and topics without the names in braces. A Route without `listeners` is on every listener that its `match` fits, and criteria that break a rule above take no part | RZ-CFG-023 |
 | `Gateway` | A set `limits.maxChunkBytes` of at least 32 KiB (target) and at most the stream share; `limits.maxLongLivedPercent` from 1 to 100. `http3: true` only on an `https` listener, since HTTP/3 has no cleartext form, and not beside `proxyProtocol: true`, and `http3AdvertisedPort` from 1 to 65535 and only beside `http3: true` | RZ-CFG-005 |
+| `Gateway` | `mqtt` only on `mqtt` and `mqtts` listeners, where `hostnames`, `http3` and `http3AdvertisedPort` are not allowed, with a `maxKeepAlive` in whole seconds from 1 s to 65,535 s | RZ-CFG-005 |
+| `Gateway` | Each entry of `eventSources`: a name that no listener has, and that at least one Route names; a `kafka`, `nats` or `mqtt` Upstream; `topics` that the protocol knows as topics, subjects or topic filters ([Topic ingress](07-multi-protocol.md#topic-ingress)); a `group` that for `nats` holds only letters, digits, `-` and `_`, and for `mqtt` no `/`, `+` and `#`; `stream` with `nats`, and only there; no `start` other than its default with `mqtt`, no `maxInFlight` other than its default with `kafka`, and no `maxFetchBytes` other than its default with the other two. The `maxFetchBytes` of all `kafka` sources, each at least 1 byte, total at most a quarter of `limits.maxBufferedBytes` (target) | RZ-CFG-005 |
+| `Gateway` | `onPoison.upstream` beside `action: dead-letter` alone, and there a `kafka`, `nats` or `mqtt` Upstream with a `topic` or `topicExpression`, without `acks: none`, and with no `topic` that the source reads itself from the same addresses | RZ-CFG-005 |
 | `Route` | Exactly one of `upstreams` with at least one entry, `composition` and `redirect`. Or none of them with an `ai.mcp` Policy in `policies`, which answers every request itself; a Route that attaches a Policy that does not resolve, and so may be that one, gets the RZ-CFG-009 alone. `graphql.supergraph` as one more of these choices, and the `graphql.operation` rules of [Route](#route), among them that it goes to `graphql.supergraph` or to `graphql` `upstreams`. Stage K checks its `document`, under the limits of the Route's effective chain, and by it the `variables` and the `target`, which also has to fit the types of a supergraph | RZ-CFG-005 |
-| `Route` | The protocol rules of [Validation rules](07-multi-protocol.md#validation-rules) that carry RZ-CFG-005: one protocol across `upstreams`, steps only to the protocols a step can call and `match.grpc` and `match.graphql` only where they can match | RZ-CFG-005 |
+| `Route` | The protocol rules of [Validation rules](07-multi-protocol.md#validation-rules) that carry RZ-CFG-005: one protocol across `upstreams`, steps only to the protocols a step can call, `match.grpc` and `match.graphql` only where they can match, and what may stand beside `match.topic` and `eventSources` | RZ-CFG-005 |
 | `Route` | `mirrors` only beside `upstreams` whose requests can be copied, neither `ai` nor `websocket` ones, and each to an Upstream of their protocol ([Mirroring](09-traffic-management-and-resilience.md#mirroring)) | RZ-CFG-005 |
 | `Route` | With `match.grpc` and `mirrors`, one of them above `percent: 0`, descriptors of what `match.grpc` names on each `grpc` Upstream in `upstreams`, by which a Node tells [the calls that it copies](09-traffic-management-and-resilience.md#mirroring). Stage K warns at `mirrors`, with each Upstream that has none as related location | RZ-CFG-066 |
 | `Route` | An `ai` Upstream only as the one entry of its `upstreams`, since the [surface decoder](06-ai-llm-gateway.md#surface-decoder) reads the body before `onRoute` picks an entry; in the effective chain of a `composition` that calls an `ai` Upstream, no `ai.*` Policy but `ai.token-budget`, and that one only on an `aggregate` ([Several models in one Route](06-ai-llm-gateway.md#several-models-in-one-route)), a rule stage I checks | RZ-CFG-005 |
@@ -1258,6 +1306,8 @@ Every Policy type the schema admits whose `config` rules this document registers
 | `Route` | A Route from HTTP criteria to `grpc` Upstreams, or from `match.grpc` to `http` ones, each of which has descriptors with a unary method that the Route can reach by one of its HTTP rules | RZ-CFG-061 |
 | `Upstream` | `endpoints` unless `discovery` is set or `protocol` is `ai`; each `address` as `host:port`, the host an IP address or a DNS name and the port 1 to 65535; `dns` discovery with a DNS name as `service` and a `port` from 1 to 65535 or an SRV service name; `kubernetes` discovery with the name of a Service as `service`, that of a namespace as `namespace` if set (each 1 to 63 lower-case letters, digits and hyphens, a letter or digit at both ends), and a `port` from 1 to 65535 or such a name with a letter in it; `tls.clientCertificate` and `tls.clientKey` together. The Upstream layer parses addresses, names and ports with the same code | RZ-CFG-005 |
 | `Upstream` | `grpc` only with `protocol` `grpc` or `http`, and a `graphql.subscriptions` other than its default only with `graphql`; `healthCheck.active.service` only with `grpc`, where `healthCheck.active.path` stays `/`. `websocket` only with `websocket`, its `claims` only with `mode: multiplex` and its `writeTimeout` above zero. An `httpVersion` other than `auto` only with `http` or `graphql`, `h2c` without `tls` and `http3` with it | RZ-CFG-005 |
+| `Upstream` | `messaging` only with `protocol` `kafka`, `nats` or `mqtt`, and these only with `endpoints` and without what their clients do themselves ([Validation rules](07-multi-protocol.md#validation-rules)). Of `messaging` only fields [that the protocol has a use for](07-multi-protocol.md#message-options), or with their default; a `topic` that is a [name of the protocol](07-multi-protocol.md#publishing-from-http); header names that are RFC 9110 tokens of at most 256 bytes, each once whatever its case, and none that the Node writes itself; a `maxValueBytes` of at least 1 byte; `basic.mechanism` with `kafka`, and only there. Exactly one of `topic` and `topicExpression` where a Route publishes to the Upstream or an event source sends it dead letters | RZ-CFG-005 |
+| `Upstream` | `messaging.credentials` beside `tls`, or with `endpoints` on the loopback interface alone, and an `oauth2.tokenUrl` that is an `https` URL | RZ-CFG-037 |
 | `Route`, `Upstream`, `Policy` | Each pinned `file` is a path below the Bundle root, else RZ-CFG-005, of a regular file the load can read, else RZ-CFG-063, whose bytes hash to its `digest`, else RZ-CFG-027 ([Content pinned by digest](#content-pinned-by-digest)) | RZ-CFG-005, RZ-CFG-063, RZ-CFG-027 |
 | `Upstream` | `grpc.descriptors` that hold a set a Node [can read](07-multi-protocol.md#descriptor-sets) | RZ-CFG-061 |
 | `Upstream` | With `protocol: ai`: no `auth.upstream-*` Policy in `policies`, and no `headers` or `transform.request` entry there that names a credential header: `authorization`, `x-api-key`, `x-goog-api-key` or one that starts with `x-amz-`. Stage J refuses a CEL field of these Policies that indexes `request.headers` with such a constant name | RZ-CFG-057 |
@@ -2327,7 +2377,6 @@ ruralz bundle render --env prod --environments control/environments.yaml --effec
 | OQ-configuration-model-3 | Which CRD short names avoid confusion with Gateway API `Gateway` and Kubernetes clusters? | (a) `rzgw`, `rzcluster`; (b) Prefixed CRD kinds | deployment-topologies | No |
 | OQ-configuration-model-4 | Should Policies gain `targetRefs` or selectors for platform-wide rules? | (a) Never; guardrails suffice; (b) Gateway API adapter only; (c) Native field | configuration-model | No |
 | OQ-configuration-model-5 | Which cloud secret managers get a `secretRef` provider, and when? | (a) `aws`, `gcp`, `azure`; (b) Only via `vault`; (c) A secret-provider Plugin interface | security-and-identity | No |
-| OQ-configuration-model-11 | How is event ingress declared for `match.topic`, given `http` and `https` listeners only? | (a) A Gateway `eventSources` list, `Planned (M4: Event ingress)`; (b) Consumer groups on Upstream `messaging`; (c) A new kind | multi-protocol | No |
 | OQ-configuration-model-12 | Do Clusters need per-Cluster render-time values? | (a) No; Node-local `secretRef` suffices; (b) `Cluster.spec.variables`, one Revision per Cluster; (c) One Environment per Region | control-plane-and-gitops | No |
 | OQ-configuration-model-13 | Can one Route accept JWT or API key in the single `auth` slot? | (a) Distinct slots with exclusive `when`; (b) An `auth.any` type; (c) Multi-method auth types | security-and-identity | No |
 | OQ-configuration-model-15 | Should Nodes persist resolved secrets, encrypted, under `${RURALZ_DATA_DIR}/lkg/` and with which key source? | (a) Never; `/readyz` fails until secrets resolve (current); (b) Opt-in, key from a local file or KMS; (c) Only for `file` and `env` providers, which need none | security-and-identity | No |

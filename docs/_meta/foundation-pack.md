@@ -85,8 +85,8 @@ All configuration is a set of resources: `apiVersion: ruralz/v1beta1`, `kind`, `
 
 | Kind | Scope | Purpose |
 |---|---|---|
-| `Gateway` | Bundle | Exactly one per Bundle, declared in `ruralz.yaml` (RZ-CFG-016). Listeners (`http`, `https`; `http3` on `https`), TLS, admin, telemetry, global limits (including the Node-wide Plugin memory cap `limits.maxPluginMemoryBytes`, section 8.11), State Store connection, Gateway-scoped Policies |
-| `Route` | Bundle | Match (hosts, path, methods, headers, gRPC service/method, GraphQL operation, topic, CEL `when`) → attached Policies → one or more Upstreams, directly, through `composition` (`aggregate`, `sequential`, `conditional`) or through `graphql` (a federated supergraph or a fixed operation). `topic` matching is Planned (M4: Event ingress); its ingress declaration is OQ-configuration-model-11 |
+| `Gateway` | Bundle | Exactly one per Bundle, declared in `ruralz.yaml` (RZ-CFG-016). Listeners (`http`, `https`; `http3` on `https`; `mqtt` and `mqtts` Planned (M4: Event ingress)), event sources (Planned (M4: Event ingress)), TLS, admin, telemetry, global limits (including the Node-wide Plugin memory cap `limits.maxPluginMemoryBytes`, section 8.11), State Store connection, Gateway-scoped Policies |
+| `Route` | Bundle | Match (hosts, path, methods, headers, gRPC service/method, GraphQL operation, topic, CEL `when`) → attached Policies → one or more Upstreams, directly, through `composition` (`aggregate`, `sequential`, `conditional`) or through `graphql` (a federated supergraph or a fixed operation). `topic` matching is Planned (M4: Event ingress), for the messages of the event sources that the Route names and of MQTT listeners |
 | `Upstream` | Bundle | Target service: Endpoints or discovery (`dns`, `kubernetes`), protocol (`http`, `grpc`, `graphql`, `websocket`, `kafka`, `nats`, `mqtt`, `ai`), HTTP version, load balancing, health checks, retries, circuit breaker, TLS, gRPC descriptors, WebSocket mode, upstream-leg Policies |
 | `Policy` | Bundle | Named, reusable configuration of one registered `type` (section 10) for a Filter or a Plugin. Attachable to `Gateway`, `Route`, `Upstream`. Precedence is per slot (section 8.12): a Route Policy replaces a Gateway Policy in the same slot unless that Gateway Policy sets `overridable: false`; Policies in different slots stack; Upstream-scoped Policies apply to the upstream leg only |
 | `Plugin` | Bundle | WASM Plugin: OCI reference with required digest, `abi: ruralz.plugin.v1`, Phases it implements, requested Capabilities, config schema, resource limits |
@@ -110,6 +110,7 @@ plus the streaming hook **`onChunk`**, invoked per SSE event, WebSocket message,
 - After the response is committed, a failure in `onChunk` either ends the stream (`failureMode: closed`: SSE `error` event, WebSocket close 1011, a gRPC trailer status, a GraphQL `error` message or HTTP/2 `RST_STREAM`) or passes the chunk (`open`).
 - `onLog` is read-only: it cannot modify the response, and a failure there is recorded in telemetry only.
 - `onChunk` never calls the State Store (section 8.7).
+- A message that a Node takes from a topic or that a device publishes on an MQTT listener, both Planned (M4: Event ingress), is a request of its own on a `match.topic` Route, never a chunk ([ADR-0020](../adr/0020-per-message-routing.md)). The one Policy that `mqtt.authentication` of an MQTT listener names runs in `onRequestHeaders` at the MQTT CONNECT, before there is a Route.
 
 ## 5. Configuration format (ADR-0003)
 
@@ -160,7 +161,7 @@ plus the streaming hook **`onChunk`**, invoked per SSE event, WebSocket message,
 | AWS SigV4 signer | `github.com/aws/aws-sdk-go-v2`, its `aws` and `aws/signer/v4` packages only, confined to the signer of the `auth.upstream-sigv4` Filter, which `AIProvider` `credentials.sigv4` shares | (tech stack doc) |
 | Pending selections | SAML and the `postgres` driver (OQ-tech-stack-and-libraries-19 and -20), and the Vault Transit and cloud KMS signer clients the tech stack document selects pending gates G2 and G3 ([Revision signer clients](../engineering/01-tech-stack-and-libraries.md#revision-signer-clients)). A design MAY assume the capability but MUST NOT name a library until the tech stack document adds its catalog row | (tech stack doc) |
 
-Other defaults: State Store drivers are `memory` and `redis` only; another driver needs an ADR. Console is a React/TypeScript SPA embedded in `ruralz-control`. No native Kafka/MQTT wire-protocol proxying before M4. The managed cloud is described only in the vision document's Managed cloud section and one hybrid deployment topology; docs MUST NOT describe cloud-only hooks.
+Other defaults: State Store drivers are `memory` and `redis` only; another driver needs an ADR. Console is a React/TypeScript SPA embedded in `ruralz-control`. Proxying the wire protocols of Kafka, NATS and MQTT is Not planned. The managed cloud is described only in the vision document's Managed cloud section and one hybrid deployment topology; docs MUST NOT describe cloud-only hooks.
 
 ## 8. Definitions and system rules
 
@@ -234,7 +235,7 @@ A dedicated Raft port, not ALPN multiplexing on 8091, keeps Nodes off peer traff
 |---|---|---|
 | `CFG` | Configuration parse, validation, render, digest, secret resolution, activation, and Plugin artifact or signature checks, including a feature the running release does not serve (RZ-CFG-040), a compile deadline (RZ-CFG-044), an internal activation fault (RZ-CFG-045), the `authz.opa` and `authz.cedar` engine limits (RZ-CFG-046), the Plugin activation failures, one code per kind (RZ-CFG-047 to RZ-CFG-052), an `authz.opa` module or `authz.cedar` policy that does not compile (RZ-CFG-053), a policy artifact that is unavailable or does not verify (RZ-CFG-054), the rules of AI providers and models, MCP tools, transcoding and federation (RZ-CFG-055 to RZ-CFG-062), content pinned by digest that is unavailable or does not verify (RZ-CFG-063), and a Policy that a Route's protocol cannot run (RZ-CFG-064) | configuration-model |
 | `RT` | Request and response handling on a Node outside Upstream legs: Route matching and deadline errors, request size limits and hardening, Node buffer budget or overload, CORS, schema-validation rejections, cache rejections (`only-if-cached` misses of the Response Cache and the Semantic Cache, unsatisfiable ranges), request- and response-Phase Policy failures, composition failures, bodies that are not strict JSON, transcoding and GraphQL operation rejections, streamed-chunk caps, WebSocket multiplexer closes, admin `/tap` limits, unknown admin paths and methods, and requests ended by a snapshot's grace period or a Drain | data-plane |
-| `UP` | Upstream legs: connect, TLS, timeout, reset, open breaker, retries exhausted, mid-stream failure, full broker producer buffer | traffic-management-and-resilience |
+| `UP` | Upstream legs: connect, TLS, timeout, reset, open breaker, retries exhausted, mid-stream failure, full broker producer buffer, a message or sign-in that a broker refuses | traffic-management-and-resilience |
 | `AUTH` | Authentication and authorization decisions, including `authz.*` denials and upstream credential failures | security-and-identity |
 | `RL` | Rate Limit and Quota decisions (429; 403 for a missing Consumer quota) | traffic-management-and-resilience |
 | `PLG` | Plugin load, trap, limit, Capability and instance-pool failures | wasm-plugin-system |
@@ -322,6 +323,7 @@ Policies attach by forward reference in `spec.policies`; a Policy never names it
 4. Upstream-scoped Policies form one set per Upstream, run only in that upstream leg's Phases and take no part in slot comparison; a type at a disallowed scope is RZ-CFG-020.
 5. Within a Phase, order is Filter class (cors, auth, authz, admission, validation, cache, upstream-auth, transform, custom), then scope (Gateway, Route, Upstream), then list position; response Phases run in reverse and `onLog` keeps request order.
 6. A request-signing type records its parameters in `onUpstreamRequest`, and the Node signs each attempt at the transport-time signing hook, which runs after the last `onUpstreamRequest` Filter or Plugin and after dialect translation, so no Policy changes a request once it is signed; `auth.upstream-sigv4` signs this way, and so does `AIProvider` `credentials.sigv4`.
+7. The Policy that `mqtt.authentication` of an MQTT listener names, Planned (M4: Event ingress), signs a connection in outside every Filter Chain. A Route of that listener skips it where its chain has it too, and has no other Policy of slot `auth` (RZ-CFG-064).
 
 ### 8.13 Cells, Regions and regional Ruralz Control
 

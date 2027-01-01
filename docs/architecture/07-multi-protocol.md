@@ -2,7 +2,7 @@
 
 ## Summary
 
-This document decides how Ruralz Gateway carries HTTP/1.1, HTTP/2, HTTP/3, gRPC, GraphQL, WebSocket, Server-Sent Events, Kafka, NATS JetStream and MQTT through a `Route` match, an `Upstream` `protocol` and the fixed Filter Chain. It fixes the protocol matrix, libraries, Phase mapping, limits and wire-proxy stance: no Kafka wire proxying before M4; embedded MQTT broker mode Planned (M4: Event ingress). Read it before designing a non-REST Route.
+This document decides how Ruralz Gateway carries HTTP/1.1, HTTP/2, HTTP/3, gRPC, GraphQL, WebSocket, Server-Sent Events, Kafka, NATS JetStream and MQTT through a `Route` match, an `Upstream` `protocol` and the fixed Filter Chain. It fixes the protocol matrix, libraries, Phase mapping, limits and wire-proxy stance: brokers are Upstreams, whose own protocols no Node proxies. Read it before designing a non-REST Route.
 
 ## Scope and non-goals
 
@@ -24,12 +24,12 @@ Rows are client protocols, columns `Upstream.spec.protocol` values; `N/A` pairin
 | GraphQL subscription | N/A | N/A | Yes | N/A | Not planned | Not planned | Not planned | N/A |
 | WebSocket | N/A | N/A | N/A | Yes | Not planned | Not planned | Not planned | N/A |
 | Server-Sent Events | Yes | Not planned | Yes | N/A | Not planned | Not planned | Not planned | Yes |
-| MQTT, embedded broker mode | Planned (M4: Event ingress) | Not planned | Not planned | N/A | Planned (M4: Event ingress) | Planned (M4: Event ingress) | Planned (M4: Event ingress) | N/A |
-| Topic consumption from Kafka, NATS or MQTT | Planned (M4: Event ingress) | Not planned | Not planned | N/A | Planned (M4: Event ingress) | Planned (M4: Event ingress) | Planned (M4: Event ingress) | N/A |
+| MQTT from devices ([MQTT listeners](#mqtt-listeners)) | Planned (M4: Event ingress) | Not planned | Not planned | N/A | Planned (M4: Event ingress) | Planned (M4: Event ingress) | Planned (M4: Event ingress) | N/A |
+| Topic consumption from Kafka, NATS or MQTT ([Topic ingress](#topic-ingress)) | Planned (M4: Event ingress) | Not planned | Not planned | N/A | Planned (M4: Event ingress) | Planned (M4: Event ingress) | Planned (M4: Event ingress) | N/A |
 | Kafka or NATS wire protocol from clients | N/A | N/A | N/A | N/A | Not planned | Not planned | N/A | N/A |
 
 - REST to `grpc` (transcoding) and gRPC to `http` (reverse) need descriptors from `grpc.descriptors` ([HTTP/JSON transcoding](#httpjson-transcoding-and-reflection)); REST to `graphql` sends one fixed operation ([Fixed operations](#fixed-operations)).
-- Not planned: GraphQL and gRPC to each other (no schema mapping); MQTT and consumed messages to `grpc` or `graphql` (no message contract, OQ-multi-protocol-10); RPC and sessions to brokers (no per-message Route); SSE from `grpc` (use gRPC-Web or Connect); wire ingress ([stance](#native-wire-proxy-stance)).
+- Not planned: GraphQL and gRPC to each other (no schema mapping); MQTT and consumed messages to `grpc` or `graphql` (no message contract); RPC and sessions to brokers (no per-message Route); SSE from `grpc` (use gRPC-Web or Connect); wire ingress ([stance](#native-wire-proxy-stance)).
 
 ## HTTP/1.1, HTTP/2 and HTTP/3
 
@@ -1087,7 +1087,7 @@ A session of operations opens as [any other one](#session-lifecycle), without th
 | The Node breaks its [silence](#silence-toward-a-client) | `ping` without a payload | `ka` |
 | The client ends the session | A close frame | `connection_terminate` or a close frame |
 
-- What a client says of itself in the `payload` of `connection_init` goes to no Policy and to no service: the Policies have found out from the handshake who it is. Credentials in that payload are OQ-multi-protocol-7.
+- What a client says of itself in the `payload` of `connection_init` goes to no Policy and to no service: the Policies have found out from the handshake who it is, so a credential in that payload counts for nothing. A page of a browser sends its own [in the handshake](08-security-and-identity.md#credentials-of-a-page-that-opens-a-websocket).
 - An `error` says that the Node refused an operation or that it failed, with the code in `extensions.code`. The message is that of the refusal, or the title of the code. A `graphql-ws` client gets the errors of a service, and the two answers of the [persisted queries](#depth-complexity-and-persisted-queries) protocol, as a `data` message with `errors` and a `complete`, since they are results to it.
 - Once the Node has read that a client lets go of an operation, it sends nothing more of it, and the `id` is free. It is free behind the last message of an operation, too.
 
@@ -1441,7 +1441,7 @@ An Upstream's connection that gets no session, since a Policy answered in its pl
 
 A browser may send a user's cookies and client certificate with a WebSocket handshake whatever page asks for it. No CORS preflight comes before the handshake, and the page reads the whole session whatever the 101 says. So the server has to judge the page by its `Origin`, which a browser sends with every handshake ([source](https://www.rfc-editor.org/rfc/rfc6455#section-10.2)).
 
-A `cors` Policy that runs on the Route does so first, in `onRequestHeaders`, and by one rule for both modes and for sessions of [GraphQL operations](#subscriptions): it admits a page that a browser would let read the answer to the same `GET` over HTTP ([CORS](03-data-plane.md#cors)). That takes the page's origin in `allowOrigins`, `GET` in `allowMethods` and, for a handshake with credentials, `allowCredentials: true`. Credentials are a `Cookie` or an `Authorization` field, which counts also where a Policy takes it off, and a client certificate of the connection. A browser sends the cookies that it has for the host unasked, so a page needs `allowCredentials: true` even where nobody reads them. A page of the origin that the handshake was sent to needs none of this.
+A `cors` Policy that runs on the Route does so first, in `onRequestHeaders`, and by one rule for both modes and for sessions of [GraphQL operations](#subscriptions): it admits a page that a browser would let read the answer to the same `GET` over HTTP ([CORS](03-data-plane.md#cors)). That takes the page's origin in `allowOrigins`, `GET` in `allowMethods` and, for a handshake with credentials, `allowCredentials: true`. Credentials are a `Cookie` or an `Authorization` field, which counts also where a Policy takes it off, and a client certificate of the connection; a credential that the page itself sends [as a subprotocol](08-security-and-identity.md#credentials-of-a-page-that-opens-a-websocket), Planned (M4: Event ingress), is none of them. A browser sends the cookies that it has for the host unasked, so a page needs `allowCredentials: true` even where nobody reads them. A page of the origin that the handshake was sent to needs none of this.
 
 Who judges a page that no `cors` Policy has refused depends on who answers the handshake:
 
@@ -1714,37 +1714,100 @@ The stream of an AI Route ends in the words of its own API, whatever its framing
 
 ## Kafka, NATS JetStream and MQTT
 
+A `kafka`, `nats` or `mqtt` Upstream is a message broker. A Node publishes a request to it as one message ([Publishing from HTTP](#publishing-from-http)), and takes messages from it as requests ([Topic ingress](#topic-ingress)). Devices also connect to a Node itself by MQTT ([MQTT listeners](#mqtt-listeners)).
+
 | Aspect | Kafka | NATS JetStream | MQTT |
 |---|---|---|---|
-| Milestone | Planned (M4: Event publishing) | Planned (M4: Event publishing) | Planned (M4: Event publishing) |
-| Use cases | HTTP to a log; topics to HTTP as async agents | The same | External brokers; device ingress |
-| Library ([ADR-0013](../adr/0013-messaging-client-libraries.md)) | twmb/franz-go | nats.go `jetstream` | paho.golang `autopaho`; mochi-mqtt broker |
-| Kind mapping | Publish: `path` Route; ingress: `match.topic`; `protocol: kafka`, bootstrap `endpoints`, `messaging.topic`, `messaging.key` as record key | `nats`; topic as subject; no key | `mqtt`; no key; embedded PUBLISH matches `match.topic` |
-| Acknowledgment | All in-sync replicas, idempotent producer ([source](https://github.com/twmb/franz-go)); proposed `acks` ([Advanced Kafka options](#advanced-kafka-options)) | Stream `PubAck` | `PUBACK` at QoS 1 |
-| Consume mapping (OQ-multi-protocol-10) | Consumer group; commit after settle | Durable pull consumer, `Consume()` ([source](https://github.com/nats-io/nats.go/blob/main/jetstream/README.md)); ack after settle | Undecided: without shared subscriptions every Node gets each message |
-| Policy applicability | Publish: request-Phase types except `cache`; ingress: [Topic ingress](#topic-ingress) | Same | Same |
-| Limits | Publish: value within `maxRequestBodyBytes`, bounded producer buffer; ingress: [Topic ingress](#topic-ingress) | nats-server 2.9.0 or newer ([source](https://github.com/nats-io/nats.go/blob/main/jetstream/README.md)); otherwise as Kafka | paho.golang ignores inbound Receive Maximum ([source](https://github.com/eclipse-paho/paho.golang)); embedded: [broker mode](#embedded-mqtt-broker-mode) |
+| Milestone | Publishing Planned (M4: Event publishing), ingress Planned (M4: Event ingress) | The same | The same |
+| Use cases | HTTP to a log; topics to HTTP as async agents | The same | External brokers; devices |
+| Library ([ADR-0013](../adr/0013-messaging-client-libraries.md)) | twmb/franz-go | nats.go, with `jetstream` | paho.golang toward brokers; for devices [Embedded MQTT broker mode](#embedded-mqtt-broker-mode) |
+| Broker | 0.11 or newer, since every record has headers | nats-server 2.9.0 or newer ([source](https://github.com/nats-io/nats.go/blob/main/jetstream/README.md)), 2.10 for an event source with several `topics` | MQTT 5 |
+| `endpoints` | Bootstrap addresses | Servers of one cluster | Addresses of one broker or cluster |
+| A message | Topic, key, value, headers | Subject, payload, headers | Topic, payload, user properties |
+| Confirmed to the Node by | All in-sync replicas, the leader or nobody | The stream that stored it (`PubAck`), or nobody with core NATS | PUBACK at QoS 1, or nobody at QoS 0 |
+| Nodes share an event source as | A consumer group | A durable pull consumer of a stream | A shared subscription of MQTT 5 |
+| Policy applicability | Publish: request-Phase types except `cache`; ingress: [Routes of an event source](#routes-of-an-event-source) | Same | Same |
+| Limits | [Messages without confirmation](#connections-to-brokers), `messaging.maxValueBytes`; ingress: [Limits of an event source](#limits-of-an-event-source) | Same | Same |
 
-Broker Upstreams reject balancing and health fields ([Validation rules](#validation-rules)); `timeout` bounds one publish and its acknowledgment. Further `messaging` options are proposed under OQ-multi-protocol-8, broker credentials under OQ-multi-protocol-9.
+A broker's client balances and connects itself, so a broker Upstream takes no `loadBalancing`, `healthCheck`, `discovery`, Endpoint `weight`, `circuitBreaker.maxConnections` or `circuitBreaker.maxPendingRequests` ([Validation rules](#validation-rules)). The rest of the circuit breaker holds as elsewhere.
 
 ### Publishing from HTTP
 
-A publish Route's body is always a gate within `maxRequestBodyBytes`, since a message is written whole. `onUpstreamRequest` evaluates `messaging.key` (a CEL error returns 502); the body becomes the value and the W3C trace context a header.
+A Route whose `upstreams` are broker Upstreams publishes each request as one message, Planned (M4: Event publishing). Its body is always a gate within `limits.maxRequestBodyBytes`, since a message is written whole.
 
-The Node answers 202 once the broker acknowledges, 502 with an `RZ-UP` code when retries are exhausted, and 503 `RZ-UP-012` on a full producer buffer, detected without blocking (spike: OQ-multi-protocol-8). franz-go's default linger became 10 ms in v1.20.0, so Nodes set `ProducerLinger(0)` ([source](https://raw.githubusercontent.com/twmb/franz-go/master/CHANGELOG.md)). A Ruralz retry MAY duplicate or reorder records; consumers deduplicate by application key.
+| Part of the message | Comes from |
+|---|---|
+| Topic or subject | `messaging.topic`, or for each request `messaging.topicExpression` |
+| Value | The request body as the last request Phase left it, in the content coding that it came in. A request without content gives a value of no bytes, never the null of Kafka |
+| Key | `messaging.key`, for Kafka alone. An empty result gives a record without a key, which goes to any partition |
+| Headers | `messaging.headers`, the message ID and the W3C trace context |
 
-### Advanced Kafka options
+Nothing else that the client sent goes along: a header field or a query parameter is in the message only where an expression names it.
 
-Advanced Kafka publisher settings, Planned (M4: Event publishing), live on the same `kafka` `Upstream` through the `messaging` fields below, proposed as OQ-multi-protocol-8 option (a) until the Configuration model adds them; broker credentials stay with OQ-multi-protocol-9, and consumer-side settings (groups, fetch bounds, start offset) with OQ-multi-protocol-10.
+The expressions are evaluated once for a leg, in its first attempt, over the request as the `onUpstreamRequest` Policies of that attempt left it. Every attempt sends the same message. An expression that fails, or whose result the message cannot take, is 502 `RZ-RT-015` before anything is sent:
 
-| Proposed field | Values and default | Kafka | NATS and MQTT |
+- **Topic.** For Kafka 1 to 249 ASCII letters, digits, `.`, `_` and `-`, but not `.` or `..` alone. For NATS tokens between dots, none of them empty, without white space, control characters, `*` and `>`. For MQTT 1 to 65,535 bytes of UTF-8 without `+`, `#` and U+0000. A `messaging.topic` that breaks this rule is RZ-CFG-005.
+- **Names of the broker.** A computed topic must not begin with `$`, since `$JS`, `$SYS` and `$share` are how clients control a broker. A `messaging.topic` may.
+- **Header values** and, for MQTT, everything that is text hold no CR, LF or U+0000.
+
+What a client sends can open further levels in a computed topic: with `'"devices/" + request.pathParams.id'` an `id` of `7%2Fconfig` publishes to `devices/7/config`. An `authz.cel` Policy such as `request.pathParams.id.matches("^[a-z0-9-]+$")` on the Route SHOULD check it first.
+
+*Answers.* The problem document of a refusal says in fixed words what was wrong; the broker's own words stand in the process log alone.
+
+| What happens | The client gets |
+|---|---|
+| The broker confirmed the message as `messaging.acks` asks | 202 without a body, with what `headers` Policies add |
+| The value is larger than `messaging.maxValueBytes` | 413 `RZ-RT-003` |
+| 1,024 messages for this Upstream (target) wait on the Node for their confirmation | 503 `RZ-UP-012`, at once |
+| No connection to a broker within `connectTimeout` | 502 `RZ-UP-001`, or `RZ-UP-002` where TLS fails |
+| The connection ends before the confirmation comes | 502 `RZ-UP-004` |
+| No confirmation in time | 504 `RZ-UP-003`. The broker may still have the message |
+| The broker refuses the message or the sign-in of the Node | 502 `RZ-UP-013` |
+| Retries ran and the last one got no answer | 502 `RZ-UP-007` |
+| The circuit breaker is open | 503 `RZ-UP-005` |
+
+A broker refuses a message **for good** where the same message cannot succeed later: an unknown topic, no stream for the subject or another one than `messaging.stream`, no permission, too large, a broker without the QoS or the retained messages it was asked for. Such a refusal is the answer of a broker that works, so it is never retried and no failure for the circuit breaker. A refusal **for now**, such as too few in-sync replicas or a quota, and a refused sign-in end the attempt with the error kind `refused`, which `retryOn` and `failureWhen` read. Nodes never create a topic or a stream.
+
+### Attempts and duplicates
+
+| | Kafka, `acks: all` | Kafka, `acks: leader` or `none` | NATS and MQTT |
 |---|---|---|---|
-| `messaging.acks` | `all` (default), `leader` or `none` | `all` keeps the idempotent producer; `leader` and `none` need it off (OQ-multi-protocol-8 spike), and with `none` the 202 means the record was sent, not stored | `all`: JetStream `PubAck` or MQTT QoS 1; `none`: core NATS publish or MQTT QoS 0; `leader` rejected |
-| `messaging.headers` | A map of header name to CEL string, evaluated in `onUpstreamRequest` like `key`; a CEL error returns 502 | Record headers, beside the W3C trace context | NATS message headers; MQTT 5 user properties |
-| `messaging.compression` | `none` (default), `gzip`, `snappy`, `lz4` or `zstd`, the codecs franz-go supports ([source](https://github.com/twmb/franz-go)) | Producer batch compression | Rejected |
-| `messaging.partitioner` | `key-hash` (default) or `round-robin` | `key-hash` hashes `messaging.key`, so one key keeps one partition, and leaves keyless records to franz-go's default spreading; `round-robin` ignores the key | Rejected |
+| Who repeats | The client library, a batch at a time ([source](https://github.com/twmb/franz-go/blob/master/docs/producing-and-consuming.md)) | The client library | The Node, as for any other Upstream |
+| `retries.attempts` | Bounds the repeats of a batch | The same | Bounds the retries of the leg |
+| `retries.perTryTimeout` | The time a broker has for one produce request | The same | The time of one attempt |
+| `retries.retryOn` | RZ-CFG-005 | RZ-CFG-005 | By default `connect`, `reset`, `timeout` and `refused` errors |
+| `onUpstreamRequest` | Once | Once | In every attempt |
+| Duplicates by repeats | None: the producer is idempotent | Possible | JetStream drops the second message by its ID; elsewhere the consumer has to |
+| Order of one key | Kept | Kept unless a repeat duplicates | None promised |
 
-A rejected field is RZ-CFG-005. MQTT retain, a per-broker value-size bound and a deduplication ID stay open in OQ-multi-protocol-8.
+A message ID says which messages are the same one. It is the result of `messaging.messageId`, or without one, or where that gives an empty string, the trace ID and the span ID of the request joined with `-`: two requests of one trace differ, and all attempts of one request agree. It goes out as `Nats-Msg-Id`, by which a stream drops the second of two messages within its duplicate window ([source](https://docs.nats.io/nats-concepts/jetstream/streams)), as the record header `ruralz-message-id` of Kafka and as the user property of that name in MQTT 5.
+
+A client that got a 502 or a 504 and sends its request again publishes a second message. Where `messageId` takes an ID that the client sends, as in `'"idempotency-key" in request.headers ? request.headers["idempotency-key"] : ""'`, both have one, so the stream or the consumer can tell. A stream has one such window for all its publishers, so a client that may choose any ID can have the message of another one dropped: `consumer.name + ":"` before it keeps them apart. On a Route that passes the messages of an [event source](#topic-ingress) on to a broker, `messageId: request.headers["ruralz-message-id"]` keeps the ID of a message that is tried twice.
+
+The answer never waits for a client library beyond the deadline of the leg. A record that Kafka's client may already have written cannot be taken back, so it stays there until the client knows how it ended, and its bytes stay reserved in `limits.maxBufferedBytes` until then.
+
+### Message options
+
+A field with a value other than its default that the protocol has no use for is RZ-CFG-005.
+
+| `messaging` field | Default | Kafka | NATS | MQTT |
+|---|---|---|---|---|
+| `topic`, `topicExpression` | Exactly one where a Route publishes to the Upstream or it takes dead letters, at most one elsewhere | Topic | Subject | Topic name |
+| `key` | None | Record key | No use | No use |
+| `headers`, at most 64 | None | Record headers | Message headers | User properties; `content-type` becomes the Content Type property |
+| `messageId` | Trace ID and span ID | `ruralz-message-id` | `Nats-Msg-Id` | `ruralz-message-id` |
+| `acks: all` | The default | All in-sync replicas | The stream's `PubAck` | QoS 1 |
+| `acks: leader` | | The leader of the partition | No use | No use |
+| `acks: none` | | None | Core NATS, without a stream | QoS 0 |
+| `maxValueBytes` | 1Mi | The broker's own limit is `max.message.bytes` | `max_payload` | Maximum Packet Size |
+| `compression` | `none` | Codec of a batch: `gzip`, `snappy`, `lz4`, `zstd` | No use | No use |
+| `partitioner` | `key-hash` | `key-hash` gives a key the partition that Kafka's own clients give it, and spreads records without one batch by batch; `round-robin` takes the partitions in turn, whatever the key | No use | No use |
+| `stream` | None | No use | The stream that has to store the message, else it is refused; not beside `acks: none`, which tells of no refusal | No use |
+| `retain` | `false` | No use | No use | The Retain flag |
+
+With `acks: none` a 202 says that the message was sent, and nothing of what became of it.
+
+An entry of `headers` is named by an RFC 9110 token of at most 256 bytes. Two that differ only in case, and the names that the Node writes itself, `traceparent`, `tracestate`, `ruralz-message-id`, `Nats-Msg-Id` and `Nats-Expected-Stream` in any case, are RZ-CFG-005. The media type of the value is one of the headers, for example `content-type: '"application/json"'`.
 
 ```yaml
 apiVersion: ruralz/v1beta1
@@ -1758,12 +1821,19 @@ spec:
     - address: "kafka-1.shop.svc:9093"
   tls:
     caCertificate: {secretRef: {provider: file, name: /etc/ruralz/ca/ca.crt}}
-    clientCertificate: {secretRef: {provider: file, name: /etc/ruralz/kafka/tls.crt}}
-    clientKey: {secretRef: {provider: file, name: /etc/ruralz/kafka/tls.key}}
   messaging:
     topic: orders.created
-    key: "request.pathParams.orderId"     # CEL record key: one order keeps one partition
-  retries: {attempts: 2, perTryTimeout: 1s}   # a retry MAY duplicate a record; per-key order holds only without retries
+    key: "request.pathParams.orderId"     # one order keeps one partition
+    headers:
+      content-type: '"application/json"'
+      partner: "consumer.name"
+    compression: zstd
+    credentials:
+      basic:
+        username: ruralz
+        password: {secretRef: {provider: file, name: /etc/ruralz/kafka/password}}
+        mechanism: scram-sha-512
+  retries: {attempts: 2, perTryTimeout: 1s}
   timeout: 2s
 ---
 apiVersion: ruralz/v1beta1
@@ -1782,25 +1852,188 @@ spec:
   timeout: 3s
 ```
 
+### Signing in to brokers
+
+The client certificate of the Upstream's `tls` is one way to sign in. `messaging.credentials` adds exactly one of these, beside the certificate or without it:
+
+| `credentials` | Protocols | How the Node signs in |
+|---|---|---|
+| `basic` | All | User name and password: SASL for Kafka, by the `mechanism` `plain`, `scram-sha-256` or `scram-sha-512`, which is required there and RZ-CFG-005 elsewhere; the CONNECT of NATS and MQTT |
+| `oauth2` | `kafka` | SASL OAUTHBEARER with an access token, obtained and refreshed by the fields and rules of [`auth.upstream-oauth2`](08-security-and-identity.md#upstream-authentication) |
+| `sigv4` | `kafka` | SASL AWS_MSK_IAM of Amazon MSK, with the credential sources of [`auth.upstream-sigv4`](08-security-and-identity.md#upstream-authentication) |
+| `token` | `nats` | The token of the server |
+| `nkey` | `nats` | The seed of an NKey signs the server's challenge and never leaves the Node |
+| `jwt` | `nats` | A credentials file: the JWT of a user and the seed of its NKey |
+
+- **Cleartext.** Credentials beside an Upstream without `tls` are RZ-CFG-037, unless every Endpoint is a loopback address.
+- **Other brokers of the cluster.** Kafka and NATS tell a Node the addresses of further brokers, and it connects to those with the same settings and credentials. Under TLS each has to show a certificate for its own name, or for `tls.sni` where that is set.
+- **Rotation.** A new value of a secret opens a new connection beside the old one, which ends once its messages are confirmed.
+- **Refusals.** A refused sign-in is tried again from 1 s to 60 s apart (target), so a wrong password locks no account at the pace of the requests.
+
+`auth.upstream-oauth2` and `auth.upstream-sigv4` Policies sign HTTP requests, so on a broker Upstream they are RZ-CFG-064.
+
+### Connections to brokers
+
+A Node has one client for each broker Upstream, whatever Routes publish to it. It connects in the background when a Revision activates and stays connected: a broker that is away fails no activation, and the Node tries again from 250 ms to 30 s apart with jitter (target) while the Upstream reports `broker_unreachable` in `ruralz_upstream_degraded_info`. A request that finds no connection waits for one up to `connectTimeout`.
+
+- **Hot Reload.** A client goes on over Hot Reloads as long as the addresses, `tls`, `credentials` and producer settings of its Upstream stay the same. Else the new client takes the new messages, and the old one ends once its messages are confirmed, at the latest with the grace period of its snapshot.
+- **Drain.** The clients close after the last request has ended.
+- **Buffer.** Messages wait for no batch: the Node sets no linger, and records that come while a batch is on its way go out with the next one ([source](https://raw.githubusercontent.com/twmb/franz-go/master/CHANGELOG.md)). At most 1,024 messages of an Upstream (target) wait for their confirmation, each within `limits.maxBufferedBytes`. The next one is refused without waiting, so a broker that stopped answering holds no more of the Node than that.
+- **Nothing outlives a request.** While a Node is not connected it queues nothing for later, so a client that got an error knows that its message does not follow after all, but for the Kafka record above.
+- **Client IDs.** To an MQTT broker each process has an ID of its own, `ruralz-<node.id>-<random>`, since two processes serve one `node.id` during a Zero-Downtime Upgrade and a broker ends the older of two connections with one ID.
+
 ### Topic ingress
 
-In the async-agent direction, Planned (M4: Event ingress), Nodes consume messages and call Upstreams (declaration: OQ-multi-protocol-10, OQ-configuration-model-11). Each message is a request on the Route whose `match.topic` matches, headers as headers and value as body, running the request Phases (a P7 exception: OQ-multi-protocol-18). Rules apply to the effective Filter Chain (pack 8.12):
+In the async-agent direction, Planned (M4: Event ingress), Nodes consume messages and call Upstreams. `Gateway.spec.eventSources` says what they consume, and a Route takes from the sources that its `eventSources` names, the topics that its `match.topic` matches:
 
-- An effective `auth`-slot, `quota`, `cors` or `cache` Policy is RZ-CFG-064, since `consumer` is null; authors exclude inherited ones with `excludePolicies`, which one with `overridable: false` forbids, so its Gateway takes no topic ingress.
-- `authz.*`, `validation.json-schema` and `transform.request` read headers and value, and `ratelimit` admits per message. Response-Phase operations of Gateway- and Route-scoped Policies are skipped with a validation warning; a Policy or Plugin using only response Phases is RZ-CFG-064. Upstream-scoped Policies run in their leg.
-- A `match.topic` Route cannot serve both topic ingress and embedded PUBLISH (RZ-CFG-005) until OQ-multi-protocol-10 separates them. With the embedded broker on, topic-ingress Routes exclude the Gateway `auth`-slot Policy, which therefore cannot set `overridable: false`.
+```yaml
+apiVersion: ruralz/v1beta1
+kind: Gateway
+metadata:
+  name: main
+spec:
+  listeners:
+    - {name: http, protocol: http, port: 8080}
+  eventSources:
+    - name: orders
+      upstream: orders-events             # addresses, tls and credentials
+      topics: [orders.created, orders.cancelled]
+      group: ruralz-orders
+      onPoison: {action: dead-letter, upstream: orders-rejected}
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata:
+  name: order-webhooks
+spec:
+  match: {topic: "orders.{event}"}
+  eventSources: [orders]
+  policies:
+    - name: order-webhook-path            # transform.request: path "/hooks/" + request.pathParams.event
+  upstreams:
+    - name: partner-webhook
+  timeout: 10s
+```
 
-| Limit | Rule |
+| Field of an event source | Meaning | Default |
+|---|---|---|
+| `upstream` | The broker Upstream whose Endpoints, `tls` and `messaging.credentials` the Node connects with | Required |
+| `topics` | Kafka: topics by name. NATS: subjects, `*` and `>` included. MQTT: topic filters, `+` and `#` included | Required |
+| `group` | The consumer group, the durable consumer, or the name of the shared subscription. All Nodes with one group share its messages, those of another Cluster too | Required |
+| `stream` | The JetStream stream that holds the subjects | Required for `nats` |
+| `start` | Where a group without a position begins: `latest` or `earliest`. A partition that a topic gets later is read from its first record | `latest`; not for `mqtt` |
+| `maxInFlight` | Messages that one Node works on at a time; of Kafka it is one for each partition | 1; not for `kafka` |
+| `maxFetchBytes` | Bytes of records fetched and not yet worked on | 16Mi; `kafka` alone |
+| `attempts` | How often a message is tried before it is poison | 5 |
+| `onPoison` | What becomes of a message that can never succeed: `pause`, `dead-letter` or `skip` | `pause` |
+
+Delivery is at least once. A message is confirmed to the broker only after its request succeeded, and one whose Node is lost comes again on another. The Upstream can tell by `ruralz-message-id`.
+
+#### A message as a request
+
+Each message is a request of its own on the Route, the exception to principle P7 that [ADR-0020](../adr/0020-per-message-routing.md) records:
+
+| Part of the request | Comes from |
 |---|---|
-| Concurrency | One message in flight per Kafka partition, or per JetStream consumer on each Node (target), one in-flight unit each |
-| Memory | Fetch buffers bounded per Node (OQ-multi-protocol-10); each value reserved from `maxBufferedBytes` before its request |
-| Node backpressure | A `ratelimit` denial (429 `RZ-RL`), `RZ-RT-004`, `RZ-RT-005`, or a request-Phase `failureMode: closed` 503 (`RZ-STS`, `RZ-RT-011`) holds the message, releases its in-flight unit and delays the next fetch with capped backoff, never counting as an attempt or pausing |
-| Retries | Timeouts, Upstream 408, 429 and 5xx, and `RZ-UP` leg failures retry with capped backoff, at most 5 attempts (target) |
-| Poison message | No matching Route, a value over `maxRequestBodyBytes`, an `authz.*` or validation denial, an `RZ-PLG` trap or limit breach, another Upstream 4xx or a last failed attempt pauses the partition or consumer and raises the `ruralz_ingress_paused_partitions` gauge ([Observability](10-observability.md)); the head message retries every 60 s (target) or on a new Revision; nothing commits silently (OQ-multi-protocol-10) |
-| Pause scope | A Kafka pause stalls one partition; a JetStream pause stalls the durable consumer on every Node, as `AckWait` redelivers the held message elsewhere |
-| JetStream | `Consume()` runs with `PullMaxMessages(1)`, one message per consumer per Node (target), not the 500-message default, and pulls again only after its callback returns, so no `AckWait` runs in a local queue ([source](https://pkg.go.dev/github.com/nats-io/nats.go/jetstream)) ([source](https://raw.githubusercontent.com/nats-io/nats.go/main/jetstream/pull.go)). The server starts `AckWait` when it sends the message and resets it on `InProgress()` ([source](https://raw.githubusercontent.com/nats-io/nats.docs/master/using-nats/developing-with-nats/js/consumers.md)); Nodes never send `InProgress()` (target), so the rule below bounds every hold. A backpressure hold ends after 60 s (target), letting `AckWait` redeliver (`ruralz_ingress_hold_expiries_total`, proposed), neither an attempt nor a pause. `AckWait` MUST exceed attempts times the Route `timeout` plus backoff and that hold; `MaxDeliver` stays at its unlimited default (-1) ([source](https://raw.githubusercontent.com/nats-io/nats.docs/master/nats-concepts/jetstream/consumers.md)) pending OQ-multi-protocol-10 |
+| Method and path | `POST /<topic>`: the levels of an MQTT topic are the segments, and the topic of Kafka or the subject of NATS is one segment, each percent-encoded. A topic that no path can have, with a level `.` or `..`, a backslash or a control character, is `RZ-RT-017` |
+| Body | The value. A record without a value has an empty body |
+| Header fields | The headers or user properties of the message, but for those that HTTP cannot carry, hop-by-hop fields, `Host`, `Content-Length`, `Transfer-Encoding`, `Forwarded`, `X-Forwarded-*` and the four fields below. The Content Type property of MQTT 5 is `Content-Type` |
+| `ruralz-topic` | The topic or subject |
+| `ruralz-message-id` | The ID that the publisher gave in `Nats-Msg-Id` or `ruralz-message-id`, else the position: `<topic>/<partition>/<offset>` or `<stream>/<sequence>`. A message of MQTT without one has none |
+| `ruralz-message-key` | The key of a Kafka record, where HTTP can carry it |
+| `ruralz-message-time` | The time that Kafka or JetStream has for the message, in RFC 3339 |
 
-Scaling Nodes rebalances through the broker (franz-go's cooperative-sticky and KIP-848 balancers) without Node-to-Node traffic (P3, P4) ([source](https://github.com/twmb/franz-go)) ([source](https://raw.githubusercontent.com/twmb/franz-go/master/CHANGELOG.md)). On Drain a Node stops fetching, settles, commits and leaves the group.
+In CEL, `request.method` is `POST`, `request.scheme` the protocol, `request.host` empty and `request.pathParams` the levels that `match.topic` names. `consumer` and `auth` are null and `source.ip` is empty. The trace context of the message goes on in the request. Whoever may write to the topic decides on the headers, as a client decides on its own, so a `headers` Policy removes what the Upstream must not take from there.
+
+An attempt runs the whole Route, on the snapshot that is current when it starts, and holds one in-flight unit. `limits.maxRequestBodyBytes`, `limits.maxRequestHeaderBytes` and the Route `timeout` hold as for a client's request.
+
+#### Routes of an event source
+
+`match.topic` is compared level by level: the levels of MQTT are separated by `/`, those of Kafka and NATS by `.`. `{name}` takes one level that is not empty, `{name...}` at the end takes one or more, and any other text is compared byte by byte. Of two Routes that match, the one with the literal at the first difference wins, before `{name}`, before `{name...}` ([Precedence](03-data-plane.md#precedence)). `match.headers` and `match.when` narrow a Route further.
+
+- **Criteria.** `match.topic` stands beside `headers` and `when` alone, and the sources of one Route share one separator, else RZ-CFG-005.
+- **Upstreams.** `http`, `kafka`, `nats` and `mqtt` Upstreams, or a `composition`. A `redirect`, `graphql`, or an `ai`, `grpc`, `graphql` or `websocket` Upstream is RZ-CFG-005: nobody gets the answer, or the message has no contract for it.
+- **No `auth`-slot, `quota`, `cors` or `cache` Policy**, since a message has no credential, Consumer or browser: an effective one is RZ-CFG-064. Authors exclude inherited ones with `excludePolicies`; one with `overridable: false` forbids that, so its Gateway takes no topic ingress.
+- **No `authz.ip` and `authz.geoip` Policy**, since a message has no client address: RZ-CFG-064.
+- **`authz.*`, `validation.json-schema` and `transform.request`** read headers and value, and `ratelimit` admits each message.
+- **Response Phases.** Response-Phase operations of Gateway- and Route-scoped Policies are skipped with a validation warning, and a Policy or Plugin that has only those is RZ-CFG-064. Upstream-scoped Policies run in their leg.
+- **Both sides.** An event source that no Route names would only collect poison, so it is RZ-CFG-005. A name in `Route.spec.eventSources` that the Gateway does not have is RZ-CFG-009.
+
+#### How a message ends
+
+| Result of an attempt | What the Node does |
+|---|---|
+| 2xx | Confirms the message to the broker |
+| A failed attempt: 408, 429 or 5xx of an Upstream, a timeout, a connection that broke off after the request went out, `RZ-RT-007`, `RZ-RT-011` | Tries again after 1 s, doubled each time up to 30 s, with jitter, or after the `Retry-After` of the Upstream up to 60 s (target). The last of the source's `attempts` makes the message poison |
+| Backpressure: `RZ-RL` and `RZ-STS` codes, `RZ-RT-004`, `RZ-RT-005`, `RZ-PLG-005`, `RZ-PLG-010`, and a leg that never reached an Upstream: no connection, no Endpoint, an open breaker, a full pool or producer buffer, or a broker that refuses for now | Holds the message and tries again after 250 ms, doubled up to 10 s (target). A hold is no attempt, so an outage never empties a topic into dead letters |
+| Anything else: no Route for the topic, a value or header block over its limit, a denial, a failed validation, a CEL error, a Plugin fault, a 3xx or another 4xx of the Upstream | The message is poison at once |
+
+Between attempts and while it holds, a message keeps its memory and gives its in-flight unit back.
+
+| `onPoison.action` | What becomes of a poison message |
+|---|---|
+| `pause` | The Node stops at it, tries it again every 60 s (target) and with each new Revision, and goes on once it succeeds. `ruralz_ingress_paused_partitions` is above 0 meanwhile |
+| `dead-letter` | The Node publishes it to the broker Upstream `onPoison.upstream` and confirms it once that Upstream has it |
+| `skip` | The Node confirms it, counts it and logs a warning |
+
+A dead letter has the key, the value and the headers of the message as they came, and tells more in headers: `ruralz-dead-letter-source`, `-topic`, `-position`, `-code` with the `RZ` code, `-status` and `-attempts`. Its Upstream decides on the topic; its `key`, `headers` and `messageId` go before those of the message, and without a `messageId` the message keeps its ID. No Policy runs on it. The Upstream needs a topic, no `acks: none` and, where `messaging.topic` names it, one that the source does not read itself, else RZ-CFG-005. While the broker cannot take a dead letter for now, the Node holds the message; a dead letter that is refused for good pauses the source as `pause` does.
+
+#### Limits of an event source
+
+| Limit | Kafka | NATS JetStream | MQTT |
+|---|---|---|---|
+| Messages at a time | One for each partition that the Node has, so the records of a partition keep their order | `maxInFlight` for each Node; the Node asks for a message only when it can start it | `maxInFlight` for each Node, as the Receive Maximum of its connection |
+| Memory | `maxFetchBytes`, reserved in `limits.maxBufferedBytes` when the source starts. The sources of a Gateway together take at most a quarter of that budget (target), else RZ-CFG-005 | Each value, reserved before its request. The Node asks for no larger one than `limits.maxRequestBodyBytes` allows | Each value; the Node's Maximum Packet Size bounds it |
+| A pause stops | The partition | What this Node takes: it asks for no more messages, ends those it has begun and keeps the poison one | What this Node takes: it unsubscribes, ends those it has begun and keeps the poison one |
+| Position | Offsets are committed at least once a second (target), when a partition is taken away and at a Drain | The consumer has it | None |
+
+- **Kafka.** Nodes join by the cooperative-sticky protocol, so a rebalance stops only the partitions that move ([source](https://github.com/twmb/franz-go)). A partition that is taken away waits up to 10 s (target) for the message in work, so another Node seldom repeats it. Records of transactions that were rolled back are not read.
+- **JetStream.** A Node creates the durable consumer where the stream has none of that name: explicit acknowledgment, `AckWait` 30 s, no `MaxDeliver`, the subjects of `topics` and the `start` of the source (target). It never changes one that exists. It uses such a one only if it is a pull consumer of the same subjects with explicit acknowledgment, without `MaxDeliver`, which would drop a message without a trace, and with an `AckWait` of at least 5 s (target). The Node renews a message at a third of the `AckWait` for as long as it works on it, waits with it or is paused at it, so a message comes to another Node only after its own is lost. A hold that lasts 60 s (target) gives the message back at once, for a Node with more room (`ruralz_ingress_hold_expiries_total`).
+- **MQTT.** Nodes subscribe to `$share/<group>/<topic filter>` at QoS 1 and acknowledge a message after its request. They keep no session at the broker, so what is published while no Node is connected is lost, and so is a message that only a paused Node held when that ends. A topic whose messages must not be lost belongs in Kafka or JetStream.
+- **A source that does not run**, since its broker is away, refuses the sign-in, has no such topic or stream, or has a consumer that the Node cannot use, is tried again from 1 s to 60 s apart (target), with the degraded reason `event_source_down` and its cause in the process log. It fails no activation.
+- **Hot Reload.** A new Revision takes effect with the next attempt. A source keeps its connection, its place in the group and its position unless its Upstream's connection settings, `topics`, `group`, `stream`, `start` or `maxFetchBytes` changed. Else, or when the Revision leaves it out, it ends as at a Drain, and the new one starts.
+- **Drain.** A Node stops taking messages first, ends the attempts it has begun within the Drain deadline, commits and leaves the group. Scaling Nodes needs nothing else, since the broker spreads the messages without traffic between Nodes (P3, P4).
+
+*Figure 4: an HTTP request published to Kafka or NATS JetStream, then the async-agent direction consuming a topic.*
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as HTTP client
+    participant GW as Ruralz Gateway
+    participant FC as Filter Chain
+    participant B as Kafka or NATS JetStream
+    participant W as webhook Upstream, protocol http
+    Note over C,B: publish through a Route to a kafka or nats Upstream
+    C->>GW: POST /v1/orders/42/events with a JSON body
+    GW->>FC: onRequestHeaders, auth.api-key and ratelimit
+    GW->>FC: onRequestBody, body buffered as one message
+    GW->>FC: onRoute and onUpstreamRequest, then the messaging expressions
+    GW->>B: publish to messaging.topic with the message ID and traceparent
+    alt broker confirms
+        B-->>GW: all in-sync replicas acknowledge, or PubAck
+        GW->>FC: onUpstreamResponseHeaders and onResponse
+        GW-->>C: 202 Accepted
+    else broker refuses, fails or times out
+        GW->>FC: onResponse
+        GW-->>C: 502, 503 or 504 with an RZ-UP code
+    end
+    GW->>FC: onLog
+    Note over GW,W: async agent, an event source of the Gateway
+    loop each consumed message, in order per partition
+        B->>GW: fetch for the group, values reserved from maxBufferedBytes
+        GW->>FC: request Phases of the Route that matches the topic, no auth slot
+        GW->>W: POST /orders.created with the value as body
+        alt 2xx
+            W-->>GW: 2xx
+            GW->>B: commit the offset or acknowledge
+        else failed attempt or backpressure
+            GW->>GW: wait, then try again
+        else poison
+            GW->>B: pause at the message, dead-letter it or skip it
+        end
+    end
+```
 
 ### Embedded MQTT broker mode
 
@@ -1817,44 +2050,93 @@ The embedded broker mode, Planned (M4: Event ingress), runs mochi-mqtt's core an
 
 A message in flight on a lost Node is not resent (at most once). The inline client never carries client traffic, since it bypasses ACL checks ([source](https://github.com/mochi-mqtt/server)).
 
-*Figure 4: an HTTP request published to Kafka or NATS JetStream, then the async-agent direction consuming a topic.*
+### MQTT listeners
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant C as HTTP client
-    participant GW as Ruralz Gateway
-    participant FC as Filter Chain
-    participant B as Kafka or NATS JetStream
-    participant W as webhook Upstream, protocol http
-    Note over C,B: publish through a Route to a kafka or nats Upstream
-    C->>GW: POST /v1/orders/42/events with a JSON body
-    GW->>FC: onRequestHeaders, auth.api-key and ratelimit
-    GW->>FC: onRequestBody, body buffered as one message
-    GW->>FC: onRoute and onUpstreamRequest, messaging.key evaluated
-    GW->>B: produce to messaging.topic through franz-go or nats.go jetstream
-    alt broker acknowledges
-        B-->>GW: all in-sync replicas acknowledge, or PubAck
-        GW->>FC: onUpstreamResponseHeaders and onResponse
-        GW-->>C: 202 Accepted
-    else broker fails or times out after retries, which MAY duplicate
-        GW->>FC: onResponse
-        GW-->>C: 502 with an RZ-UP code
-    end
-    GW->>FC: onLog
-    Note over GW,W: async agent, topic ingress per OQ-multi-protocol-10
-    loop each consumed message, in order per partition
-        B->>GW: fetch for the consumer group, value reserved from maxBufferedBytes
-        GW->>FC: request Phases of the Route that matches the topic, no auth slot
-        GW->>W: POST with the message value as body
-        alt 2xx
-            W-->>GW: 2xx
-            GW->>B: commit the offset or ack
-        else deterministic failure or attempts exhausted
-            GW->>GW: pause the partition, raise ruralz_ingress_paused_partitions
-        end
-    end
+A listener with `protocol: mqtt` or, over TLS, `mqtts`, Planned (M4: Event ingress), takes the connections of devices by the rules of [Embedded MQTT broker mode](#embedded-mqtt-broker-mode). Each message that a device publishes is a request on the Route whose `match.topic` matches its topic:
+
+```yaml
+apiVersion: ruralz/v1beta1
+kind: Gateway
+metadata:
+  name: main
+spec:
+  listeners:
+    - name: devices
+      protocol: mqtts
+      port: 8883
+      tls:
+        certificates:
+          - name: devices
+            certificate: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.crt}}
+            privateKey: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.key}}
+      mqtt:
+        authentication: device-token      # an auth.jwt Policy; the password is the token
+        maxConnections: 20000
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata:
+  name: device-telemetry
+spec:
+  listeners: [devices]
+  match: {topic: "devices/{device}/telemetry"}
+  policies:
+    - name: device-owns-topic             # authz.cel: request.pathParams.device == auth.claims.sub
+  upstreams:
+    - name: telemetry-events              # a kafka Upstream; an http one works as well
 ```
+
+**Sign-in.** `mqtt.authentication` names the one Policy that decides on a connection. It runs once, at CONNECT, outside any Route, so `route` is null in its `when` and `request` has no topic, and it reads its credential from the connection, whatever place its `config` names for HTTP:
+
+| Policy type | Reads |
+|---|---|
+| `auth.jwt` | The password, as the token |
+| `auth.api-key` | The password, as the key |
+| `auth.basic` | The user name and the password |
+| `auth.mtls` | The client certificate, which an `mqtts` listener with such a Policy asks for |
+
+A connection without a valid credential, one that the Policy's `when` leaves out included, gets no further than its CONNACK, which carries the matching reason: bad user name or password for a 401, not authorized for a 403, quota exceeded for a 429 and server unavailable for a 503. MQTT 3.1.1 has the return codes 4, 5, 3 and 3 for these. The Policy may be of any scope: another type, or a name without a Policy, is RZ-CFG-020 or RZ-CFG-009.
+
+**A message as a request.** It becomes one as a message of an [event source](#a-message-as-a-request) does, with three differences. `request.scheme` is `mqtt` or `mqtts`; `source` is that of the device, with the address that `proxyProtocol` gives where the listener has it; and `consumer` and `auth` are what the sign-in has found, so `quota` and `authz.*` hold for each message.
+
+**Routes.** A Route with `match.topic` and without `eventSources` is on every `mqtt` and `mqtts` listener, or on those that its `listeners` names. The rules for the criteria, the Upstreams and the response Phases are those of [Routes of an event source](#routes-of-an-event-source), the level separator is `/`, and for Policies these hold:
+
+- **Slot `auth`.** The connection is signed in already, so a request skips the Policy that `authentication` of every listener of its Route names. Any other effective `auth`-slot Policy is RZ-CFG-064. A Gateway that signs in HTTP clients by another Policy therefore needs `excludePolicies` on the Route.
+- **`cors` and `cache`** are RZ-CFG-064, since no browser asks and no answer is stored.
+- **A Route is for one kind of traffic.** `listeners` beside `eventSources`, a listener of another protocol in the `listeners` of a `match.topic` Route, and an `mqtt` or `mqtts` listener in those of any other Route are RZ-CFG-005.
+
+**Answers.** A message of QoS 1 is acknowledged once its request has ended, and one of QoS 0 never:
+
+| Result of the request | MQTT 5 | MQTT 3.1.1 |
+|---|---|---|
+| 2xx | PUBACK 0x00, success | PUBACK |
+| 401 or 403 | PUBACK 0x87, not authorized | PUBACK, and the message is dropped |
+| `RZ-RT-001` or `RZ-RT-017`, so no Route has the topic | PUBACK 0x90, topic name invalid | PUBACK, and the message is dropped |
+| Another status from 300 to 499, but for 408 and 429 | PUBACK 0x83, implementation specific error | PUBACK, and the message is dropped |
+| 429, `RZ-RT-004` or `RZ-RT-005` | PUBACK 0x97, quota exceeded | The connection closes, so that the device sends the message again |
+| 408 or 5xx | PUBACK 0x80, unspecified error | The connection closes |
+
+MQTT 3.1.1 has no refusal of a message, so closing is the only way to say that it has to come again, and an acknowledgment the only way to say that it must not. The Reason String of a failed MQTT 5 PUBACK is the `RZ` code, unless the device asked for no problem information. `ruralz_ingress_messages_total` counts every message by what became of it, those of QoS 0 included.
+
+**Life of a connection.** A connection outlives Hot Reloads, and each message runs on the snapshot that is current when it comes. The Node ends a connection with DISCONNECT, or on 3.1.1 by closing it:
+
+| When | Reason |
+|---|---|
+| A new Revision removes the listener, or changes its `tls`, its `mqtt.authentication`, that Policy or the Consumer of the connection | 0x98, administrative action |
+| The token or certificate that signed it in expires | 0xA0, maximum connect time |
+| That credential is [revoked](08-security-and-identity.md#revocation); seen at the next packet of the device | 0x87, not authorized |
+| The Node drains | 0x8B, server shutting down, once the messages at work have their answers |
+
+**Limits.** All of them hold for each Node:
+
+| Limit | Rule |
+|---|---|
+| Connections | `mqtt.maxConnections`, 10,000 by default, within the 20,000 of the Node ([Bounded resources](03-data-plane.md#bounded-resources)). One more is closed before its TLS handshake |
+| Keep alive | `mqtt.maxKeepAlive`, 30 minutes by default and at most 65,535 s. A device that asks for more, or for none, gets this one, and a connection that was silent for one and a half times its keep alive is closed |
+| Messages at a time | `mqtt.receiveMaximum`, 16 by default, on each connection. Each holds one in-flight unit and has its payload reserved in `limits.maxBufferedBytes` |
+| Size | `limits.maxRequestBodyBytes` for the payload and `limits.maxRequestHeaderBytes` for the rest of a packet |
+
+`hostnames`, `http3` and `http3AdvertisedPort` have no use on these listeners, and neither has `mqtt` on others: RZ-CFG-005.
 
 ## Native wire-proxy stance
 
@@ -1862,25 +2144,25 @@ Ruralz Gateway mediates rather than proxying broker protocols, keeping every mes
 
 | Protocol | Decision | Reason |
 |---|---|---|
-| Kafka | No native Kafka wire-protocol proxying before M4 (pack 7, [ADR-0013](../adr/0013-messaging-client-libraries.md)); Not planned in M0 to M5, revisited at M4 (OQ-multi-protocol-11) | A proxy rewrites metadata and coordinator responses, and Phases would see record batches without a per-message Route |
-| MQTT | Native ingress only through the embedded broker mode, Planned (M4: Event ingress); transparent proxying Not planned | Terminating MQTT gives each PUBLISH a Route; external brokers are `mqtt` Upstreams |
+| Kafka | Native Kafka wire-protocol proxying Not planned, produce-only proxying included ([ADR-0013](../adr/0013-messaging-client-libraries.md)) | A proxy rewrites metadata and coordinator responses, and Phases would see record batches without a per-message Route |
+| MQTT | Native ingress only through [MQTT listeners](#mqtt-listeners), Planned (M4: Event ingress); transparent proxying Not planned | Terminating MQTT gives each PUBLISH a Route; external brokers are `mqtt` Upstreams |
 | NATS | Native client-protocol proxying Not planned | NATS has its own clustering and authorization |
 | Other brokers (AMQP, cloud queues) | Not planned in M0 to M5 | No library in the [Tech stack](../engineering/01-tech-stack-and-libraries.md#library-catalog) catalog for AMQP, Azure Service Bus, Google Cloud Pub/Sub, Amazon SNS or Amazon SQS (OQ-multi-protocol-14) |
 
 ## Filter Chain applicability per protocol
 
-"If subscribed" means an attached Policy or Plugin uses the Phase; `onChunk` runs in each direction. gRPC follows [Method types](#method-types-retries-and-balancing); on an Upstream in multiplexer mode a WebSocket dial attempt is that of the [shared connection](#shared-connections), so a session on an open one runs neither of its Phases; streaming AI Routes follow SSE but always run `onRequestBody`. A Route that transcodes runs the Phases of its client's protocol: those of a unary call for calls that become requests, and for requests that become calls those of HTTP, or of SSE where a reply is a stream of events. An operation on a WebSocket session follows the GraphQL subscription column, and for the Phases that read a response body the rules of [Policies that read a response body](#policies-that-read-a-response-body).
+"If subscribed" means an attached Policy or Plugin uses the Phase; `onChunk` runs in each direction. gRPC follows [Method types](#method-types-retries-and-balancing); on an Upstream in multiplexer mode a WebSocket dial attempt is that of the [shared connection](#shared-connections), so a session on an open one runs neither of its Phases; streaming AI Routes follow SSE but always run `onRequestBody`. A Route that transcodes runs the Phases of its client's protocol: those of a unary call for calls that become requests, and for requests that become calls those of HTTP, or of SSE where a reply is a stream of events. An attempt of a consumed message is a request of its own, so each Phase runs for it as for an HTTP request, and "per attempt" in the last rows of its column means those of its legs. An operation on a WebSocket session follows the GraphQL subscription column, and for the Phases that read a response body the rules of [Policies that read a response body](#policies-that-read-a-response-body).
 
-| Phase | HTTP | gRPC unary | gRPC stream | GraphQL query | GraphQL subscription | WebSocket | SSE | Topic publish | Topic ingress | MQTT embedded broker |
+| Phase | HTTP | gRPC unary | gRPC stream | GraphQL query | GraphQL subscription | WebSocket | SSE | Topic publish | Topic ingress | MQTT listener |
 |---|---|---|---|---|---|---|---|---|---|---|
-| `onRequestHeaders` | Once | Once, on metadata | Once, on metadata | Once | Once, at the upgrade or the request; `ratelimit` and `quota` also per operation on a session | Once, at upgrade | Once | Once | Per message, no `auth` slot | CONNECT: Gateway `auth` slot, proposed; PUBLISH: the rest |
-| `onRequestBody` | If subscribed | If subscribed, with descriptors | Once, on metadata, for a `transform.request` that needs no body | Normalized operation | SSE: once; WebSocket: per operation | Once, at upgrade, for a `transform.request` that needs no body | If subscribed | Always | If subscribed | If subscribed, per PUBLISH |
-| `onRoute` | Once | Once | Once | Once | Once | Once | Once | Once | Per message | Per PUBLISH |
-| `onUpstreamRequest` | Per attempt | Per attempt | Per attempt, before the first message | Per attempt or subgraph fetch | Per attempt to subscribe, and per subgraph fetch for an event | Per dial attempt | Per attempt | Per attempt | Per attempt | Per attempt |
-| `onUpstreamResponseHeaders` | Per attempt | Per attempt | Per attempt | Per attempt or subgraph fetch | As `onUpstreamRequest` | Per dial attempt | Per attempt | On acknowledgment | Per attempt | Per attempt |
+| `onRequestHeaders` | Once | Once, on metadata | Once, on metadata | Once | Once, at the upgrade or the request; `ratelimit` and `quota` also per operation on a session | Once, at upgrade | Once | Once | Per attempt, no `auth` slot | CONNECT: the listener's `authentication` Policy; PUBLISH: the rest |
+| `onRequestBody` | If subscribed | If subscribed, with descriptors | Once, on metadata, for a `transform.request` that needs no body | Normalized operation | SSE: once; WebSocket: per operation | Once, at upgrade, for a `transform.request` that needs no body | If subscribed | Always | If subscribed, per attempt | If subscribed, per PUBLISH |
+| `onRoute` | Once | Once | Once | Once | Once | Once | Once | Once | Per attempt | Per PUBLISH |
+| `onUpstreamRequest` | Per attempt | Per attempt | Per attempt, before the first message | Per attempt or subgraph fetch | Per attempt to subscribe, and per subgraph fetch for an event | Per dial attempt | Per attempt | Per attempt; [once for Kafka](#attempts-and-duplicates) | Per attempt | Per attempt |
+| `onUpstreamResponseHeaders` | Per attempt | Per attempt | Per attempt | Per attempt or subgraph fetch | As `onUpstreamRequest` | Per dial attempt | Per attempt | On the confirmation | Per attempt | Per attempt |
 | `onUpstreamResponseBody` | If subscribed | If subscribed, with descriptors | Skipped | Per attempt or subgraph fetch, if subscribed | Per subgraph fetch for an event, if subscribed; the events themselves are no body, so one of their Upstream refuses the subscription under `closed` | Skipped | If subscribed: buffers, 502 at the cap | Skipped | If subscribed | If subscribed |
-| `onResponse` | Once | Once | On response headers | Once | Once: SSE headers or 101; what reads a body also per query or mutation on a session, and it refuses a subscription under `closed` | Once, 101 | On response headers | Once, 202 | Skipped, no client | PUBACK reason code; none at QoS 0 |
-| `onLog` | Once | Once | At stream end | Once | At session end | At close | At stream end | Once | Per message | Per PUBLISH and at DISCONNECT |
+| `onResponse` | Once | Once | On response headers | Once | Once: SSE headers or 101; what reads a body also per query or mutation on a session, and it refuses a subscription under `closed` | Once, 101 | On response headers | Once, 202 | Skipped, no client | Skipped: a PUBACK has no fields |
+| `onLog` | Once | Once | At stream end | Once | At session end | At close | At stream end | Once | Per attempt, held ones left out | Per PUBLISH |
 | `onChunk` | Skipped | Skipped | Per message, if subscribed | Skipped; once for a [client of events alone](#clients-of-events-alone), if subscribed | Per event or result, if subscribed | Per data message, if subscribed | Per event, if subscribed | Skipped | Skipped | Skipped |
 
 ### Validation rules
@@ -1897,13 +2179,19 @@ An RZ-CFG-064 sits at the `PolicyRef` that attaches the Policy, with three excep
 | No `onUpstreamResponseBody` Policy or Plugin, and no `transform.request` that needs the body | `policies` of `websocket` Upstreams | As on the Route. A signed `auth.upstream-sigv4` signs the upgrade, whose body is empty | RZ-CFG-064 |
 | No `onChunk` Policy or Plugin | `policies` of `websocket` Upstreams with `mode: multiplex` | They run once for a [shared connection](#shared-connections), and a message belongs to one client. On the Route or the Gateway the Policy sees every message | RZ-CFG-064 |
 | Body-Phase Policies and Plugins, `cache` and a `transform.request` that needs the body, and on the Upstream a signed `auth.upstream-sigv4` too, need descriptors proving every matched method unary | `match.grpc` Routes to `grpc` Upstreams | Otherwise every enveloped call is a stream. A `transform.request` that sets the path, the query or header fields runs on its metadata | RZ-CFG-064 |
-| No response-body gate | Routes to `kafka`, `nats` and `mqtt` Upstreams | A broker answers with an acknowledgment, which has no body | RZ-CFG-064 |
-| No effective `auth`-slot, `quota`, `cors` or `cache` Policy, an `overridable: false` one included | Topic-ingress `match.topic` Routes | No per-message credential or Consumer (OQ-multi-protocol-18) | RZ-CFG-064 |
-| No Policy or Plugin with response Phases alone | Topic-ingress `match.topic` Routes | No client gets a response | RZ-CFG-064 |
-| No `excludePolicies` entry or Route Policy in slot `auth` | Embedded-PUBLISH Routes | The Gateway `auth` slot runs once at CONNECT, and PUBLISH skips it | RZ-CFG-064 |
-| Not both topic ingress and embedded PUBLISH | `match.topic` Routes | The ingress rule removes the Gateway `auth` slot and the embedded-PUBLISH rule requires it | RZ-CFG-005 |
-| `messaging.key` unset | `nats` and `mqtt` Upstreams | Only Kafka has a record key (OQ-multi-protocol-8) | RZ-CFG-005 |
-| No `loadBalancing`, `healthCheck`, `discovery` or `circuitBreaker.maxConnections` | `kafka`, `nats` and `mqtt` Upstreams | Broker clients balance and connect themselves | RZ-CFG-005 |
+| No response-body gate | Routes to `kafka`, `nats` and `mqtt` Upstreams | A broker answers with a confirmation, which has no body | RZ-CFG-064 |
+| No `auth.upstream-*` Policy | `policies` of `kafka`, `nats` and `mqtt` Upstreams | They sign HTTP requests; `messaging.credentials` [signs a Node in](#signing-in-to-brokers) | RZ-CFG-064 |
+| No effective `auth`-slot, `quota`, `cors` or `cache` Policy, an `overridable: false` one included | Routes with `eventSources` | A message has no credential, Consumer or browser | RZ-CFG-064 |
+| No effective `authz.ip` or `authz.geoip` Policy | Routes with `eventSources` | A message has no client address | RZ-CFG-064 |
+| No Policy or Plugin with response Phases alone | Routes with `match.topic` | No client gets a response | RZ-CFG-064 |
+| No effective `auth`-slot Policy but the one that `mqtt.authentication` of every listener of the Route names, and no `cors` or `cache` | Routes with `match.topic` and no `eventSources` | That Policy ran at CONNECT, and the request skips it | RZ-CFG-064 |
+| Not both `eventSources` and `listeners`; `eventSources` only with `match.topic`; beside `match.topic` no criterion but `headers` and `when` | `match.topic` Routes | A message comes from a source or from a listener, and has a topic, headers and no more | RZ-CFG-005 |
+| No `redirect` and no `graphql`, and `upstreams` only to `http`, `kafka`, `nats` and `mqtt` ones | `match.topic` Routes | Nobody follows a redirect or reads an answer | RZ-CFG-005 |
+| `mqtt` and `mqtts` listeners in `listeners` only for `match.topic` Routes, and only those for them | All Routes | One listener speaks one protocol | RZ-CFG-005 |
+| `match.topic` in the form that [Routes of an event source](#routes-of-an-event-source) describes, and one level separator for all sources of a Route | `match.topic` Routes | The Router compares level by level | RZ-CFG-005 |
+| Exactly one of `messaging.topic` and `topicExpression` | Broker Upstreams that a Route publishes to or that take dead letters | A message needs a topic | RZ-CFG-005 |
+| No `messaging` field that the protocol has [no use for](#message-options), with a value other than its default | `kafka`, `nats` and `mqtt` Upstreams | The field would change nothing | RZ-CFG-005 |
+| No `discovery`; no `loadBalancing`, `healthCheck`, Endpoint `weight`, `circuitBreaker.maxConnections` or `circuitBreaker.maxPendingRequests` with another value than the default; and no `retries.retryOn` with `kafka` | `kafka`, `nats` and `mqtt` Upstreams | Broker clients balance and connect themselves, and [Kafka's repeats itself](#attempts-and-duplicates) | RZ-CFG-005 |
 | One protocol across `upstreams`; `composition` steps only to `http` and `ai` Upstreams | All Routes | Dispatch is per Route, and an `ai` step decodes the body it sends ([Several models in one Route](06-ai-llm-gateway.md#several-models-in-one-route)) | RZ-CFG-005 |
 | `mirrors` only beside `http`, `grpc` or `graphql` `upstreams`, each to an Upstream of the same protocol | All Routes | A copy goes out as it is ([Mirroring](09-traffic-management-and-resilience.md#mirroring)) | RZ-CFG-005 |
 | `grpc.descriptors` of what `match.grpc` names on every Upstream of the Route | `match.grpc` Routes to `grpc` Upstreams with `mirrors` | A mirror gets unary calls alone, and without descriptors a Node knows only those in Connect's unary form ([Mirroring](09-traffic-management-and-resilience.md#mirroring)) | RZ-CFG-066, a warning |
@@ -1915,26 +2203,20 @@ An RZ-CFG-064 sits at the `PolicyRef` that attaches the Policy, with three excep
 
 ### Termination per protocol
 
-| Event | HTTP and SSE | gRPC | WebSocket | GraphQL operation on a WebSocket | MQTT embedded broker |
+| Event | HTTP and SSE | gRPC | WebSocket | GraphQL operation on a WebSocket | MQTT listener |
 |---|---|---|---|---|---|
 | Closed `failureMode` in `onChunk` after commit | SSE `error` event, then end | `UNAVAILABLE` in trailers | Close 1011 | An `error` for the operation; the session stays | Not applicable: PUBLISHes run request Phases |
-| Chunk or packet over the cap | SSE `error` event, `RZ-RT-013` | `RESOURCE_EXHAUSTED` in trailers, `RZ-RT-013` | Close 1009, `RZ-RT-013` | An `error` with `RZ-RT-013`; the session stays | Over `MaximumPacketSize`: connection closed; unreservable: PUBACK 0x97 or close, `RZ-RT-004` |
-| Upstream failure mid-stream | Error event with an `RZ-UP` or `RZ-AI` code | `UNAVAILABLE` in trailers, `RZ-UP-009`; at the Route `timeout` `DEADLINE_EXCEEDED`, `RZ-UP-003` | Close 1011 | An `error` with an `RZ-UP` code; the session stays | MQTT 5: PUBACK failure reason code; 3.1.1: connection closed |
-| Retired snapshot or Drain | SSE end with a `retry` hint; GOAWAY on HTTP/2 and HTTP/3 | GOAWAY at a Drain; pinned streams end with `UNAVAILABLE`, `RZ-RT-014` or `RZ-RT-016` | Close 1001 | Close 1001 | MQTT 5: DISCONNECT 0x8B; 3.1.1: connection closed |
+| Chunk or packet over the cap | SSE `error` event, `RZ-RT-013` | `RESOURCE_EXHAUSTED` in trailers, `RZ-RT-013` | Close 1009, `RZ-RT-013` | An `error` with `RZ-RT-013`; the session stays | Over the Maximum Packet Size: DISCONNECT 0x95, or on 3.1.1 closed; no memory for it: PUBACK 0x97, or on 3.1.1 closed, `RZ-RT-004` |
+| Upstream failure mid-stream | Error event with an `RZ-UP` or `RZ-AI` code | `UNAVAILABLE` in trailers, `RZ-UP-009`; at the Route `timeout` `DEADLINE_EXCEEDED`, `RZ-UP-003` | Close 1011 | An `error` with an `RZ-UP` code; the session stays | MQTT 5: PUBACK 0x80; 3.1.1: connection closed |
+| Retired snapshot, where the session is pinned to it, or Drain | SSE end with a `retry` hint; GOAWAY on HTTP/2 and HTTP/3 | GOAWAY at a Drain; pinned streams end with `UNAVAILABLE`, `RZ-RT-014` or `RZ-RT-016` | Close 1001 | Close 1001 | MQTT 5: DISCONNECT 0x8B; 3.1.1: connection closed |
 
-Sessions keep their snapshot until it retires ([System overview](01-system-overview.md#compile-before-swap)); clients then reconnect. [End of an operation](#end-of-an-operation) and [End of a session of operations](#end-of-a-session-of-operations) have the whole of the GraphQL column, for operations over SSE too.
+Sessions keep their snapshot until it retires ([System overview](01-system-overview.md#compile-before-swap)); clients then reconnect. An MQTT connection is pinned to none, and [ends by rules of its own](#mqtt-listeners). [End of an operation](#end-of-an-operation) and [End of a session of operations](#end-of-a-session-of-operations) have the whole of the GraphQL column, for operations over SSE too.
 
 ## Open questions
 
 | ID | Question | Options | Owner | Blocking? |
 |---|---|---|---|---|
-| OQ-multi-protocol-7 | How do browser WebSocket sessions and MQTT CONNECT present credentials to `auth.*`? | (a) Map the carrier into what `auth.*` reads; (b) Cookies and passwords only; (c) A Plugin | security-and-identity | Yes, for the embedded broker, Planned (M4: Event ingress) |
-| OQ-multi-protocol-8 | Which `messaging` options are needed: acknowledgment mode (covering core NATS and MQTT QoS), headers, compression, partitioner, retain, a per-broker value-size bound, a retry-stable deduplication ID (unresearched)? Spikes: non-blocking franz-go produce; `acks` below `all` without idempotence | (a) New `messaging` fields (proposed, [Advanced Kafka options](#advanced-kafka-options)): `acks: all \| leader \| none`, `headers` (CEL map), and Kafka-only `compression: none \| gzip \| snappy \| lz4 \| zstd` and `partitioner: key-hash \| round-robin`; retain, the value-size bound and the deduplication ID undecided; (b) A Policy type; (c) Fixed defaults | multi-protocol | Yes, for event publishing, Planned (M4: Event publishing) |
-| OQ-multi-protocol-9 | How do Nodes authenticate to brokers beyond mutual TLS? | (a) `SecretValue` fields under `messaging`; (b) An `Upstream` credentials object; (c) Mutual TLS only | security-and-identity | Yes, for event publishing, Planned (M4: Event publishing) |
-| OQ-multi-protocol-10 | How is event ingress declared (answers OQ-configuration-model-11): sources, groups, fetch bounds, poison action and resume (dead-letter or skip-and-count before M4; JetStream `MaxDeliver` or `Term`), the `RZ-PLG` poison split, MQTT listener and connection ceiling, shared subscriptions (unresearched), mixed Routes? Spike: held PUBACK blocking reads (fallback: PUBACK on receipt) | (a) A Gateway event-source list and `mqtt` listener protocol (proposed); (b) `messaging` consumer groups; (c) A new kind | multi-protocol | Yes, for topic ingress, Planned (M4: Event ingress) |
-| OQ-multi-protocol-11 | Should native Kafka wire proxying follow the M4 review? | (a) Not planned (current); (b) Produce-only, Planned (M5); (c) An external proxy | multi-protocol | No |
 | OQ-multi-protocol-14 | Should AMQP (consumer and producer), Azure Service Bus, Google Cloud Pub/Sub, Amazon SNS or Amazon SQS join `Upstream.spec.protocol`? | (a) Not planned in M0 to M5 (current); (b) New values by ADR; (c) Plugins | multi-protocol | No |
-| OQ-multi-protocol-18 | Should an ADR record the P7 exception for per-message routing and its pack 8.12 interaction, with a pack section 4 amendment for a Route-less `onRequestHeaders` at MQTT CONNECT? | (a) Yes (proposed); (b) A session Route at CONNECT, PUBLISH as `onChunk`, conforming to P7; (c) No per-message routing; (d) Exempt slot `auth` on `match.topic` Routes, which an `overridable: false` Gateway baseline blocks, and allow mixed Routes | vision-and-positioning | Yes, for event ingress, Planned (M4: Event ingress) |
 | OQ-multi-protocol-19 | Should the embedded broker offer persistent sessions, retained messages or SUBSCRIBE? | (a) No (current); (b) State Store-backed, under pack 8.7 limits; (c) A bridge from an external broker | multi-protocol | No |
 | OQ-multi-protocol-20 | Which answer gets a transcoded request that no HTTP rule within the Route's reach matches, or only one for another HTTP method, or whose method streams? | (a) 404 `RZ-RT-001` for all three, with a detail that tells them apart (current); (b) A code of its own, and 405 with `Allow` where only the HTTP method differs | multi-protocol | No |
 | OQ-multi-protocol-21 | Should a transcoded request with a query parameter that its message does not declare, such as one that a tracker adds, be refused? | (a) Yes, since a typo is an error then, and a `transform.request` can remove what is known to come (current); (b) No, the parameter is left out; (c) A list in the Upstream names the parameters to leave out | multi-protocol | No |

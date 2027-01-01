@@ -31,7 +31,7 @@ M4 exits per track, in the order of the table ([Release milestone and tracks](..
 |---|---|
 | Event publishing | `kafka`, `nats` and `mqtt` Upstreams ([ADR-0013](../adr/0013-messaging-client-libraries.md)) with their client and integration tests; the `messaging` fields, broker credentials among them; traceparent injection into Kafka, NATS and MQTT 5; no Kafka wire proxying |
 | Traffic and Plugins | Request hedging, `retries.budget` and `retries.backoff` (Traffic management); proxy-wasm adapter on the same host ([ADR-0005](../adr/0005-plugin-abi-v1.md)); C# PDK in `sdk/` |
-| Event ingress | Topic ingress (OQ-configuration-model-11) and async agents; embedded MQTT broker; `ruralz_ingress_paused_partitions`, `ruralz_ingress_hold_expiries_total` |
+| Event ingress | Topic ingress by the event sources of a Gateway, and async agents; `mqtt` and `mqtts` listeners, the embedded MQTT broker mode ([ADR-0020](../adr/0020-per-message-routing.md)); the credential of a WebSocket as a subprotocol; the `ruralz_ingress_*` metrics |
 | Multi-region | Cells across Regions; relay (TB-13): a read-only regional Ruralz Control, peer CA role relay on 8092, server CA on 8091; relay version skew; regional (default), divided and home Region Quota patterns; topology T9 multi-region with Cells; optional `postgres` Control Store |
 | None | `surface: openai` Responses API; `surface: native` Bedrock `POST /model/{modelId}/invoke` and `/invoke-with-response-stream`, Claude-family bodies only; `ruralz.io/v1beta1` as the storage version; limits for the ports of operators and Nodes; the end of `ruralz/v1alpha1` |
 
@@ -57,7 +57,7 @@ Pack name: **M5** Enterprise hardening (SSO/SAML for Ruralz Console, FIPS build,
 | Console and product | Ruralz Console OIDC and SAML SSO (TB-6), `sso.config.changed`; monetization hooks, no full API management suite; A2A-aware gateway; no feature or edition tiers |
 | Remaining catalog rows | OpenAPI server (OQ-vision-and-positioning-11), faster JSON decoding, gzip compression, JSON Schema response validation, static web server, SOAP integration, intermediary web proxy, OpenTelemetry SaaS authentication, exporter override, advanced logging: each implemented or marked Not planned |
 
-Not planned today: produce-only Kafka proxying (M5 is option (b) of OQ-multi-protocol-11); `1.0.0` timing (OQ-release-versioning-and-compatibility-1).
+Not planned today: produce-only Kafka proxying ([Native wire-proxy stance](../architecture/07-multi-protocol.md#native-wire-proxy-stance)); `1.0.0` timing (OQ-release-versioning-and-compatibility-1).
 
 ### M5 exit criteria
 

@@ -307,7 +307,7 @@ gantt
 
 ### Long-lived WebSocket and SSE connections
 
-Long-lived connections never migrate, so they end early with a jittered reconnect signal ([Termination per protocol](../architecture/07-multi-protocol.md#termination-per-protocol)). The MQTT broker is Planned (M4: Event ingress); close 1012 is OQ-zero-downtime-upgrades-and-hot-reload-8.
+Long-lived connections never migrate, so they end early with a jittered reconnect signal ([Termination per protocol](../architecture/07-multi-protocol.md#termination-per-protocol)). The connections of devices and the event sources are Planned (M4: Event ingress); close 1012 is OQ-zero-downtime-upgrades-and-hot-reload-8.
 
 | Traffic | At stop-accepting | Within the 10 s jitter window (target) | At the drain deadline |
 |---|---|---|---|
@@ -315,7 +315,8 @@ Long-lived connections never migrate, so they end early with a jittered reconnec
 | SSE subscriptions on non-`ai` Upstreams | Keep flowing | End with a `retry` jittered from 1 to 10 s (target); clients resume with `Last-Event-ID` ([source](https://html.spec.whatwg.org/multipage/server-sent-events.html)), and those of a GraphQL subscription, which has no such ID, subscribe again | Ended |
 | AI completions over SSE from `ai` Upstreams | Keep flowing: a cut without usage charges the full reservation (pack 8.9) | Keep flowing | Ended; charged per pack 8.9 |
 | gRPC streams | GOAWAY; new calls go elsewhere | Keep flowing | Trailers with `UNAVAILABLE` |
-| MQTT embedded broker sessions | Keep flowing | MQTT 5 DISCONNECT 0x8B; 3.1.1 connection closed | Closed |
+| Connections of devices on `mqtt` and `mqtts` [listeners](../architecture/07-multi-protocol.md#mqtt-listeners) | Keep flowing | MQTT 5 DISCONNECT 0x8B, or on 3.1.1 a close, once the messages at work have their answers | Closed |
+| [Event sources](../architecture/07-multi-protocol.md#limits-of-an-event-source) | Take no more messages; those at work go on | A source whose last message has ended commits its position and leaves its group, so other Nodes go on from there | Ended; a message without a result comes again on another Node |
 | Other requests | Keep flowing until their listener shard shuts down | At their shard's jittered shutdown: GOAWAY on an HTTP/2 or HTTP/3 connection, an idle HTTP/1.1 connection closed, `Connection: close` on a busy one's next response; requests finish | 503 `RZ-RT-016` before commit, else a reset |
 
 ```text

@@ -189,6 +189,7 @@ Client authentication types share slot `auth` and fail closed; authorization typ
 | AWS SigV4 request signing | 0.2.0 | `auth.upstream-sigv4` on an `Upstream`, signing every attempt at the transport-time hook after the last `onUpstreamRequest` Filter with the aws-sdk-go-v2 signer; credentials from `config.credentials`: `static` keys, the secret access key through `secretRef`, or keyless `web-identity` (AWS STS `AssumeRoleWithWebIdentity` for `config.roleArn`) or `instance-metadata` (IMDSv2) | [Security and identity: Upstream authentication](../architecture/08-security-and-identity.md#upstream-authentication) |
 | JWT signing | 0.2.0 | An `auth.jwt-sign` `Policy` on a `Route`, signing JWTs into the buffered Upstream response in `onResponse`: the claims objects at `config.paths`, or one token whose claims a CEL `config.claims` builds, written at `config.target`; RS256, PS256, ES256 or EdDSA with a private JWK or PEM key only through `secretRef`, never Plugin `config`; `exp` required, at most 24 hours ahead (target) | [Security and identity: JWT signing](../architecture/08-security-and-identity.md#jwt-signing) |
 | Token revocation | 0.2.0 | A signed revocation list that `auth.*` Policies check on every Node, fed by the Ruralz Control revocation API and sent over the Control Stream with signed high-water marks and Node-signed `Ack`s, persisted under `${RURALZ_DATA_DIR}`, or in file mode read from the unsigned JSON file `RURALZ_REVOCATION_FILE` names, re-read on change; tokens by `jti`, a subject's older tokens, IdP keys by `kid`, API keys, `auth.basic` users and client certificates; capped at 100,000 entries per Cluster (target) | [Security and identity: Revocation](../architecture/08-security-and-identity.md#revocation) |
+| WebSocket credentials of browsers | Planned (M4: Event ingress) | A page sends its credential as the subprotocol `ruralz.credential.<value>`, which `auth.jwt`, `auth.api-key` and `auth.basic` read where their header field is empty, and which no Upstream sees | [Security and identity: Credentials of a page that opens a WebSocket](../architecture/08-security-and-identity.md#credentials-of-a-page-that-opens-a-websocket) |
 
 ## AI gateway
 
@@ -245,12 +246,12 @@ Ruralz carries protocols natively through `Route` matching and `Upstream.spec.pr
 | Direct WebSockets | 0.4.0 | `Upgrade: websocket` on a `Route` to a `websocket` Upstream, set up by `Upstream` `websocket`; `onChunk` per message | [Multi-protocol: Backpressure and per-message Policies](../architecture/07-multi-protocol.md#backpressure-and-per-message-policies) |
 | WebSocket multiplexing | 0.4.0 | `Upstream` `websocket.mode: multiplex`: one shared connection per Route and Endpoint per Node, envelope `ruralz.mux.v1` | [Multi-protocol: Multiplexing](../architecture/07-multi-protocol.md#multiplexing) |
 | HTTP publish to Kafka, NATS and MQTT | Planned (M4: Event publishing) | A REST `Route` to a `kafka`, `nats` or `mqtt` Upstream publishes the body as a message | [Multi-protocol: Publishing from HTTP](../architecture/07-multi-protocol.md#publishing-from-http) |
-| Kafka Upstreams | Planned (M4: Event publishing) | `Upstream` `protocol: kafka` with `messaging.topic` and CEL `messaging.key` | [Multi-protocol: Kafka, NATS JetStream and MQTT](../architecture/07-multi-protocol.md#kafka-nats-jetstream-and-mqtt) |
-| Advanced Kafka options | Planned (M4: Event publishing) | Further `messaging` options on the `kafka` Upstream; options per OQ-multi-protocol-8, credentials per OQ-multi-protocol-9 | [Multi-protocol: Advanced Kafka options](../architecture/07-multi-protocol.md#advanced-kafka-options) |
-| NATS JetStream Upstreams | Planned (M4: Event publishing) | `Upstream` `protocol: nats` with `messaging.topic` | [Multi-protocol: Kafka, NATS JetStream and MQTT](../architecture/07-multi-protocol.md#kafka-nats-jetstream-and-mqtt) |
-| MQTT Upstreams | Planned (M4: Event publishing) | `Upstream` `protocol: mqtt` toward external brokers | [Multi-protocol: Kafka, NATS JetStream and MQTT](../architecture/07-multi-protocol.md#kafka-nats-jetstream-and-mqtt) |
-| Topic ingress (async consumers) | Planned (M4: Event ingress) | `Route` `match.topic` consuming from `kafka`, `nats` or `mqtt` Upstreams into the Filter Chain; ingress per OQ-multi-protocol-10 and OQ-configuration-model-11 | [Multi-protocol: Topic ingress](../architecture/07-multi-protocol.md#topic-ingress) |
-| Embedded MQTT broker mode | Planned (M4: Event ingress) | Ruralz Gateway terminates MQTT so each PUBLISH gets a Route | [Multi-protocol: Embedded MQTT broker mode](../architecture/07-multi-protocol.md#embedded-mqtt-broker-mode) |
+| Kafka Upstreams | Planned (M4: Event publishing) | `Upstream` `protocol: kafka` with `messaging.topic` or `topicExpression`, a CEL `messaging.key`, and SASL or mutual TLS toward the brokers | [Multi-protocol: Kafka, NATS JetStream and MQTT](../architecture/07-multi-protocol.md#kafka-nats-jetstream-and-mqtt) |
+| Advanced Kafka options | Planned (M4: Event publishing) | `messaging` `headers`, `messageId`, `acks`, `compression`, `partitioner` and `maxValueBytes`, and `credentials` by SCRAM, OAuth2 or Amazon MSK IAM | [Multi-protocol: Message options](../architecture/07-multi-protocol.md#message-options) |
+| NATS JetStream Upstreams | Planned (M4: Event publishing) | `Upstream` `protocol: nats` with `messaging.topic` as the subject, the confirmation of the stream, its duplicate window by `messaging.messageId`, and sign-in by password, token, NKey or credentials file | [Multi-protocol: Kafka, NATS JetStream and MQTT](../architecture/07-multi-protocol.md#kafka-nats-jetstream-and-mqtt) |
+| MQTT Upstreams | Planned (M4: Event publishing) | `Upstream` `protocol: mqtt` toward external MQTT 5 brokers, at QoS 1 or 0, with user properties and `retain` | [Multi-protocol: Kafka, NATS JetStream and MQTT](../architecture/07-multi-protocol.md#kafka-nats-jetstream-and-mqtt) |
+| Topic ingress (async consumers) | Planned (M4: Event ingress) | `Gateway` `eventSources` take the messages of `kafka`, `nats` or `mqtt` Upstreams, and each runs the Filter Chain of the `Route` whose `eventSources` and `match.topic` fit it, with retries, holds, dead letters and pauses | [Multi-protocol: Topic ingress](../architecture/07-multi-protocol.md#topic-ingress) |
+| Embedded MQTT broker mode | Planned (M4: Event ingress) | `Gateway` listeners with `protocol: mqtt` or `mqtts`, on which devices sign in by an `auth.*` Policy and every PUBLISH is a request on the `Route` whose `match.topic` fits it | [Multi-protocol: MQTT listeners](../architecture/07-multi-protocol.md#mqtt-listeners) |
 | SOAP and XML envelope integration | Planned (M5) | `transform.request` `body` builds XML envelopes with CEL string functions and `contentType: text/xml` for an `http` Upstream; reading XML responses needs a decoder (OQ-data-plane-17), a `plugin` Policy meanwhile | [Data plane: Transform Policies](../architecture/03-data-plane.md#transform-policies) |
 | Static content serving | Planned (M5) | A `Policy` of a built-in static-content type, not yet registered, short-circuiting a request Phase on a `Route`; type per OQ-feature-catalog-3 | [Data plane: Short-circuit](../architecture/03-data-plane.md#short-circuit) |
 | Egress through an HTTP proxy | Planned (M5) | An `Upstream` reaches its Endpoints through an outbound HTTP proxy; field per OQ-feature-catalog-6 | [Data plane: Upstream layer](../architecture/03-data-plane.md#upstream-layer) |
@@ -327,7 +328,7 @@ These features are deliberately outside M0 to M5.
 | NTLM authentication toward Upstreams | NTLM authenticates a TCP connection, breaking connection pooling, and needs MD4 and HMAC-MD5, which fail the FIPS build | `auth.upstream-oauth2` or Upstream mTLS |
 | A serverless function invocation protocol | No researched invocation library or `Upstream.spec.protocol` value (OQ-feature-catalog-10) | An `http` `Upstream` to an HTTP-reachable function |
 | AMQP brokers and cloud queues (AMQP consumers and producers, Azure Service Bus, Google Cloud Pub/Sub, Amazon SNS, Amazon SQS) | No researched Go library (OQ-multi-protocol-14, option (a)) | `kafka`, `nats` or `mqtt` Upstreams, or a bridge |
-| Native broker wire-protocol proxying (Kafka, transparent MQTT, NATS client protocol) | A wire proxy would hide messages from the Route and Filter Chain model (P7); Kafka proxying is revisited at M4 (OQ-multi-protocol-11) | Mediated `kafka`, `nats` and `mqtt` Upstreams and the embedded MQTT broker mode, Planned (M4: Event publishing) |
+| Native broker wire-protocol proxying (Kafka, transparent MQTT, NATS client protocol) | A wire proxy would hide messages from the Route and Filter Chain model (P7) | Mediated `kafka`, `nats` and `mqtt` Upstreams, Planned (M4: Event publishing), and MQTT listeners for devices, Planned (M4: Event ingress) |
 | Vendor-specific telemetry SDKs and native exporters | OpenTelemetry-first: one OTLP path, with delivery owned by the Collector ([ADR-0018](../adr/0018-telemetry-opentelemetry-prometheus-exporter.md)) | OTLP through the OpenTelemetry Collector |
 | Prebuilt dashboards for tools other than Grafana | Ruralz maintains one dashboard pack; other views are community work | JSON access logs and OTLP signals in any backend |
 | Kubernetes Gateway API conformance | Deferred by [ADR-0016](../adr/0016-kubernetes-helm-and-crds.md) in favor of CRDs that mirror every kind | Ruralz CRDs and the Helm chart |
@@ -343,13 +344,13 @@ Counts of catalog rows per category and status, a release or a milestone still p
 | Request and response transformation | 16 | 3 | 0 | 0 | 0 | 1 | 3 | 23 |
 | Security | 10 | 3 | 0 | 0 | 0 | 0 | 1 | 14 |
 | Routing | 9 | 2 | 0 | 0 | 0 | 0 | 0 | 11 |
-| Authentication and authorization | 9 | 6 | 0 | 0 | 0 | 0 | 0 | 15 |
+| Authentication and authorization | 9 | 6 | 0 | 0 | 0 | 1 | 0 | 16 |
 | AI gateway | 0 | 0 | 25 | 0 | 0 | 0 | 1 | 26 |
 | Services connectivity | 2 | 1 | 1 | 9 | 2 | 7 | 3 | 25 |
 | Traffic management | 14 | 1 | 0 | 0 | 0 | 2 | 0 | 17 |
 | Observability | 10 | 1 | 2 | 0 | 0 | 0 | 3 | 16 |
 | API governance and monetization | 3 | 0 | 0 | 0 | 0 | 0 | 1 | 4 |
-| Total | 85 | 32 | 29 | 10 | 2 | 10 | 14 | 182 |
+| Total | 85 | 32 | 29 | 10 | 2 | 11 | 14 | 183 |
 
 Not planned: 13 features, listed in [Not planned](#not-planned).
 
@@ -357,12 +358,12 @@ Not planned: 13 features, listed in [Not planned](#not-planned).
 
 ```mermaid
 flowchart LR
-    C["182 features, all free"] --> R1["0.1.0: 85"]
+    C["183 features, all free"] --> R1["0.1.0: 85"]
     C --> R2["0.2.0: 32"]
     C --> R3["0.3.0: 29"]
     C --> R4["0.4.0: 10"]
     C --> R5["0.5.0: 2"]
-    C --> M4["Planned (M4): 10"]
+    C --> M4["Planned (M4): 11"]
     C --> M5["Planned (M5): 14"]
 ```
 

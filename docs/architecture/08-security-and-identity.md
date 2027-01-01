@@ -110,15 +110,17 @@ Every TLS hop verifies the server certificate; no field disables it. Cleartext, 
 | Client, TCP 8443 | TLS 1.3 by default; `tls.minVersion: "1.2"` allowed | Server certificate; client certificate for `auth.mtls` | |
 | Client, UDP 8443 | HTTP/3, TLS 1.3 | As above | |
 | Client, 8080 | Cleartext, SHOULD serve only redirects or traffic behind a TLS-terminating load balancer | Consumer credentials | |
+| Device on an `mqtts` or `mqtt` listener (TB-1) | As TCP 8443 over `mqtts`; cleartext over `mqtt`, which SHOULD serve only traffic behind a TLS-terminating load balancer | Server certificate; the credential in the CONNECT, or a client certificate for `auth.mtls` ([MQTT listeners](07-multi-protocol.md#mqtt-listeners)) | Planned (M4: Event ingress) |
 | `AIProvider` (TB-3) | TLS 1.2 or newer, never cleartext: a `baseUrl` that is not `https` is RZ-CFG-058 | Server verified against the system roots; `credentials`, sent only to the origin of `baseUrl` | |
 | Upstream, State Store, OTLP (TB-3, TB-4, TB-12) | TLS 1.2 or newer with `Upstream.spec.tls`, an `https` URL, or `rediss://` with optional `stateStore.tls` (`stateStore.cache.tls` for the cache connection) for every State Store server, cluster node and sentinel; else cleartext | Server verified; optional client certificate; State Store credentials | |
 | Upstream with `httpVersion: http3` (TB-3) | TLS 1.3 inside QUIC, never cleartext, since it needs `Upstream.spec.tls`; no 0-RTT data | As the row above | |
+| `kafka`, `nats` and `mqtt` Upstreams (TB-3) | TLS 1.2 or newer with `Upstream.spec.tls`, else cleartext, which beside `messaging.credentials` may lead only to loopback addresses (RZ-CFG-037) | Server verified, and so is every further broker that a cluster names; optional client certificate; `messaging.credentials`, sent only to these brokers ([Signing in to brokers](07-multi-protocol.md#signing-in-to-brokers)) | Planned (M4: Event publishing) |
 | Vault, Kubernetes API (TB-3, TB-7) | TLS 1.2 or newer, never cleartext | Server verified; Vault Kubernetes auth, AppRole or a token file, chosen per Node ([Secrets](#secrets)); a service account with rights in the namespaces it reads, and on cluster-scoped `Environment` and `Cluster` objects only for Ruralz Control with `crd.controlKinds`, and on the ten CRDs only for Ruralz Control with a CRD binding and, after an uninstall, for the clean-up Job of the Helm chart ([RBAC](../operations/01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds)) | |
 | OCI registry (TB-8) | TLS 1.2 or newer, never cleartext | Server verified against the system roots, which `SSL_CERT_FILE` and `SSL_CERT_DIR` extend on Linux and replace on macOS and Windows ([source](https://go.dev/doc/godebug#go-127)); registry credentials, each sent only to its registry ([Signed Revisions and Plugin artifacts](#signed-revisions-and-plugin-artifacts)) | |
 | Git repository (TB-7) | HTTPS over TLS 1.2 or newer, or SSH, never cleartext ([Repositories and credentials](04-control-plane-and-gitops.md#repositories-and-credentials)) | Server verified against `caFile` or the system roots, or by a host key its `knownHostsFile` lists; a token or an SSH key, sent only to that server | |
-| IdP (TB-10) | TLS 1.2 or newer; `jwksUrl` and `tokenUrl`, that of `AIProvider` `credentials.oauth2` included, MUST be `https` (RZ-CFG-037) | Server verified | |
+| IdP (TB-10) | TLS 1.2 or newer; `jwksUrl` and `tokenUrl`, those of `AIProvider` `credentials.oauth2` and of `messaging.credentials.oauth2` included, MUST be `https` (RZ-CFG-037) | Server verified | |
 | Metrics store of external Rollout gates (TB-12) | TLS 1.2 or newer; cleartext only to a loopback address | Server verified against `metrics.prometheus.caFile` or the system roots; optional bearer token ([Process configuration](04-control-plane-and-gitops.md#process-configuration)) | |
-| Metadata server (TB-10), for `auth.upstream-oauth2` `metadata-server`, `auth.upstream-sigv4` `instance-metadata` and those sources of `AIProvider` `credentials.oauth2` and `credentials.sigv4` | Cleartext HTTP to the host's link-local `169.254.169.254`, IMDSv2 for `instance-metadata`, only where `RURALZ_FETCH_ALLOW` holds it; not a degraded state (OQ-security-and-identity-46) | None: the address is the host's own; `metadata-server` requests carry `Metadata-Flavor: Google` | |
+| Metadata server (TB-10), for `auth.upstream-oauth2` `metadata-server`, `auth.upstream-sigv4` `instance-metadata` and those sources of `AIProvider` `credentials` and `messaging.credentials` | Cleartext HTTP to the host's link-local `169.254.169.254`, IMDSv2 for `instance-metadata`, only where `RURALZ_FETCH_ALLOW` holds it; not a degraded state (OQ-security-and-identity-46) | None: the address is the host's own; `metadata-server` requests carry `Metadata-Flavor: Google` | |
 | Admin 9901, 9902 (TB-9) | TLS when configured | [Admin ports](#admin-ports) | |
 | 8091 (TB-5) | TLS 1.3; client certificate required for every RPC except `Enroll`, which uses server-authenticated TLS with a pinned server CA and a one-time token or a projected service account token | Node certificate or token | |
 | 8092 (TB-11) | mTLS, TLS 1.3 only, except token `Join` from a replica without a peer certificate, over server-authenticated TLS | Disjoint CAs, so a Node key cannot join Raft; `Join` redeems a one-time `admin` token over the peer CA the token pins | |
@@ -161,6 +163,8 @@ A `when` that errors makes a closed Policy run ([Configuration model](02-configu
 | `auth.api-key` | SHA-256 of the key in `config.header`, looked up by digest; a missing or empty value is RZ-AUTH-001 | `credentials.apiKeys` | |
 | `auth.basic` | PBKDF2 behind the [throttle](#pre-authentication-throttling) | `credentials.basic` by username ([proposed](#basic-and-mtls-schemas)) | |
 | `auth.mtls` | Chain to `config.caCertificate`, `config.subjects`, `config.crl` | Optional `credentials.certificates` by subject or URI SAN ([proposed](#basic-and-mtls-schemas)) | |
+
+On an `mqtt` or `mqtts` listener, Planned (M4: Event ingress), the four types decide on a connection, once, when a device opens it. Each reads its credential from the CONNECT, or `auth.mtls` the client certificate, and not from the place that its `config` names. A `when` that skips the Policy refuses the connection, by rule 1. The messages of the connection have the identity that it found, and prove nothing again ([MQTT listeners](07-multi-protocol.md#mqtt-listeners)).
 
 ### JWT and OIDC
 
@@ -267,6 +271,22 @@ spec:
   upstreams: [{name: orders}]
 ```
 
+### Credentials of a page that opens a WebSocket
+
+The script of a page cannot set a header field on a WebSocket, so it has no `Authorization` to send. Planned (M4: Event ingress), it can send its credential as one more subprotocol instead ([source](https://websockets.spec.whatwg.org/#dom-websocket-websocket)):
+
+```js
+new WebSocket("wss://api.shop.example/v1/live", ["chat.v2", "ruralz.credential." + base64url(token)]);
+```
+
+- **The value** is base64url, without padding, of what the Policy reads: the token for `auth.jwt`, the key for `auth.api-key`, and `<username>:<password>` for `auth.basic`.
+- **When it counts.** On a WebSocket handshake that has nothing in the field where the Policy looks, `Authorization` or `config.header`. The Policy then decides on it as on that field, by the same rules, limits and codes. Beside a field it is not read.
+- **It stays here.** The Node takes every such entry out of `Sec-WebSocket-Protocol` before it matches the Route, and out of any other request that has one. So no `match.when`, Policy, Plugin, log, `/tap` event or Upstream sees it, whichever Policy runs, and no 101 names it.
+- **Refusals.** Two such entries, one without a value and one that is not base64url are 401 RZ-AUTH-002 where a Policy would read them.
+- **One more subprotocol.** A browser ends a connection whose 101 names none of the subprotocols that the page offered ([source](https://websockets.spec.whatwg.org/#websocket-opening-handshake)). So the page offers another one beside its credential, which the Upstream selects, or the Node on a [shared connection](07-multi-protocol.md#shared-connections) and for [GraphQL operations](07-multi-protocol.md#operations-of-a-session).
+- **Other origins.** The rules for [pages of other origins](07-multi-protocol.md#pages-of-other-origins) hold as before. The entry is no credential in their sense, since a browser never adds it by itself: only a page that has it can send it.
+- **Length.** It counts in `limits.maxRequestHeaderBytes` as the field does, and a token is a third longer in it.
+
 ### Upstream authentication
 
 `auth.upstream-oauth2` obtains a token and sends `Authorization: Bearer` on every leg attempt; `config.grantType` says how. `client-credentials`, the default, runs the client credentials grant with `client_secret_basic`; `jwt-bearer`, `metadata-server` and `token-exchange` obtain Google Cloud tokens (below). A token lives for `expires_in`, or 5 minutes when absent, as for every ID token and impersonated access token, counted from sending the request. It is refreshed in the background at two thirds of its lifetime (target); a failed refresh keeps it serving and retries at two thirds of the remaining lifetime. A miss runs one single-flight fetch per Policy and Node, which each request waits for within its own deadline, and the fetch within a 2 s `timeout` (target); failure is 401 RZ-AUTH-020. Fetches of one Policy start at least 1 s apart, and a miss within that time after a failed fetch fails at once. A response must be a JSON object of at most 64 KiB with a Bearer token, or with the ID token the source issues; the metadata server's identity endpoint answers with the ID token alone.
@@ -278,6 +298,8 @@ Signing replaces `Authorization`, `X-Amz-Date`, `X-Amz-Security-Token` and `X-Am
 The handshake of a [shared WebSocket connection](07-multi-protocol.md#shared-connections) is one leg attempt. Its credentials, a client certificate toward the Upstream included, stand for the sessions of all clients on it until it closes. A gRPC call is signed as it goes out, the bytes that gRPC puts before a message included, also where a transcoded request became the call ([The leg to a grpc Upstream](07-multi-protocol.md#the-leg-to-a-grpc-upstream)).
 
 An `ai` Upstream takes no `auth.upstream-*` Policy (RZ-CFG-057): an `AIProvider` of `dialect: bedrock` signs with its own `credentials.sigv4`, through the same signer, hook and credential sources, for the service `bedrock` and always over the body. One of any other dialect may hold `credentials.oauth2`, with the `config` fields of `auth.upstream-oauth2` and its token lifetimes, refresh and fetch rules; the Node keeps one token per provider. Credentials it cannot obtain fail that candidate's attempt with RZ-AUTH-020, not the request ([Credentials and trust boundaries](06-ai-llm-gateway.md#credentials-and-trust-boundaries)). Their age and their failed fetches are in the [AI metrics](10-observability.md#ai-metrics), by `provider` instead of `policy`.
+
+A `kafka`, `nats` or `mqtt` Upstream takes no `auth.upstream-*` Policy either (RZ-CFG-064): `messaging.credentials` signs the Node in to its brokers, Planned (M4: Event publishing). Its `oauth2` and `sigv4` have the fields of these two types and their token lifetimes, refresh and fetch rules, and a credential that the Node cannot obtain keeps it from connecting ([Signing in to brokers](07-multi-protocol.md#signing-in-to-brokers)).
 
 `config.credentials` selects the source of the credentials a Node signs with:
 
@@ -630,7 +652,7 @@ These controls are always on ([System overview](01-system-overview.md#design-pri
 | Request smuggling | Conflicting framing never forwarded, 400 RZ-RT-017 when the handler detects it ([Data plane](03-data-plane.md#listeners-and-protocols)); hop-by-hop headers removed |
 | Values that an authorization engine would take long for | 403 RZ-AUTH-015, before OPA or Cedar computes with them, or once the built-ins of a Rego policy have used up their budget ([OPA and Cedar schemas](#opa-and-cedar-schemas)) |
 | Path confusion | One normalized path for Router, CEL, `authz.*` and upstream; only a later `transform.request` `set[]` entry with target `path` rewrites it, under the same hardening, a result it refuses being the Policy's cannot decide ([Transform Policies](03-data-plane.md#transform-policies)). `%00`, raw or encoded backslashes and other encoded control bytes are 400 RZ-RT-017; `net/http` refuses a raw control byte or an invalid escape before any handler, with a plain 400 on HTTP/1.1 and `RST_STREAM` `PROTOCOL_ERROR` on HTTP/2 ([Data plane](03-data-plane.md#router)) |
-| Credential forwarding | `auth.api-key` and `auth.basic` strip their credential; `auth.jwt` forwards it |
+| Credential forwarding | `auth.api-key` and `auth.basic` strip their credential; `auth.jwt` forwards it, but not one that came [as a subprotocol](#credentials-of-a-page-that-opens-a-websocket) (Planned (M4: Event ingress)) |
 | Credentials of a tool call | The request the Node makes for a tool of an `ai.mcp` Policy carries the caller's `Authorization` and `auth.api-key` field for the target Route's Policies alone, and no leg of it sends them, whatever those Policies are, `auth.jwt` included: an MCP server must not pass the token it received through to an upstream API ([source](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/security-considerations)). A field a Policy writes itself goes out ([MCP Server](06-ai-llm-gateway.md#mcp-server)) |
 | gRPC | The auth Policies decide on the header section, before the Node reads or decompresses a byte of a message and before the client learns whether a method exists ([Libraries and pass-through](07-multi-protocol.md#libraries-and-pass-through)) |
 | Browser protections | `cors`; security headers in a non-overridable Gateway `headers` Policy |
@@ -746,6 +768,8 @@ A Node enforces every entry that verifies, also behind a gap. It cannot show tha
 3. The Node has been behind its mark for 30 s (target).
 
 Within a `storeEpoch` a mark lowers neither the issue time nor the sequence in force: a replayed older one changes nothing, and the one in force goes on aging. A mark of a later `storeEpoch` begins the feed anew, while the entries held stay enforced until the new feed is complete; one of an earlier `storeEpoch` is refused. `revocationSeq` also falls when an anchor set drops the key that signed entries the Node holds, which stay enforced until Ruralz Control sends them signed anew.
+
+The connection of a device stays signed in only as long as its credential is good: the Node looks at the list again with each packet of the device, and ends the connection of a revoked one ([MQTT listeners](07-multi-protocol.md#mqtt-listeners)), Planned (M4: Event ingress).
 
 A `key` entry takes the key out of the JWKS cache and has the Node fetch the JWKS again at once, honoring `Retry-After`. The key's tokens are refused with RZ-AUTH-004 until the key left the cache and with RZ-AUTH-005 afterwards, since they then name no key the Node holds. A JWKS whose keys are all revoked counts as a failed fetch. Once the entry ends, the Node fetches the JWKS again at once and takes the key back.
 

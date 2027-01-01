@@ -23,3 +23,4 @@ The [documentation index](../README.md) lists every document and reading path.
 | [ADR-0017](0017-artifact-signing.md) | Artifact signing: Revisions and Plugins signed, verified by Nodes by default | accepted | [Security and Identity](../architecture/08-security-and-identity.md) |
 | [ADR-0018](0018-telemetry-opentelemetry-prometheus-exporter.md) | Telemetry: OpenTelemetry-first with an slog bridge and the OpenTelemetry Prometheus exporter | accepted | [Observability](../architecture/10-observability.md) |
 | [ADR-0019](0019-expressions-authorization-comprehension-stop.md) | Expressions and authorization: CEL inline under its cost limit, OPA and Cedar engines, no Lua | accepted | [Security and Identity](../architecture/08-security-and-identity.md) |
+| [ADR-0020](0020-per-message-routing.md) | Per-message routing: a message of a broker or a device is a request of its own | accepted | [Multi-Protocol Support](../architecture/07-multi-protocol.md) |

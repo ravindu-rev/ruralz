@@ -143,7 +143,7 @@ The defaults follow. A static default is a schema default; a computed default, t
 | `Upstream.spec.timeout` | The Route's `timeout` (target) |
 | `retries.perTryTimeout` | Leg time left divided by (retries left + 1) (target) |
 | `retries.attempts` | 1 retry |
-| `retries.retryOn` | By the [method of the leg](#retries): GET, HEAD, OPTIONS, PUT, DELETE: `connect` or `reset` errors, or 503; other methods: `connect` errors |
+| `retries.retryOn` | By the [method of the leg](#retries): GET, HEAD, OPTIONS, PUT, DELETE: `connect` or `reset` errors, or 503; other methods: `connect` errors. Of a `nats` or `mqtt` Upstream, whatever the method: `connect`, `reset`, `timeout` or `refused` errors; a `kafka` Upstream takes none, since [its client library repeats](07-multi-protocol.md#attempts-and-duplicates); both Planned (M4: Event publishing) |
 | `circuitBreaker.failureWhen` | `error != null \|\| response.status in [502, 503, 504]` |
 | `circuitBreaker` limits | `maxConnections` 1,024, `maxPendingRequests` 256, `consecutiveFailures` 5, `openDuration` 30 s (target) |
 | `healthCheck.passive` | `consecutiveErrors` 5, `ejectionTime` 30 s (target) |
@@ -199,7 +199,7 @@ stateDiagram-v2
 
 ## Circuit breakers
 
-Each Node keeps one breaker and one in-flight ceiling per Upstream, and for an `ai` Upstream one of each per candidate of an `AIModel` ([Model routing](06-ai-llm-gateway.md#model-routing)); ejection isolates Endpoints. The breaker counts legs whose final result matches `failureWhen`; connect errors count only while over 50% of Endpoints are ejected (target), so a bad Endpoint or lost zone never opens it. Its guards are fixed values, not fields: it may open only once a rolling 10 s window holds at least 20 legs and at least 50% of them failed, together with `consecutiveFailures`, and 3 consecutive probe successes close it when half-open (target).
+Each Node keeps one breaker and one in-flight ceiling per Upstream, and for an `ai` Upstream one of each per candidate of an `AIModel` ([Model routing](06-ai-llm-gateway.md#model-routing)); ejection isolates Endpoints. The breaker counts legs whose final result matches `failureWhen`; connect errors count only while over 50% of Endpoints are ejected (target), so a bad Endpoint or lost zone never opens it. The Endpoints of a `kafka`, `nats` or `mqtt` Upstream are never ejected, so its connect errors count like any other, Planned (M4: Event publishing). Its guards are fixed values, not fields: it may open only once a rolling 10 s window holds at least 20 legs and at least 50% of them failed, together with `consecutiveFailures`, and 3 consecutive probe successes close it when half-open (target).
 
 | Field | Role | When exceeded |
 |---|---|---|
@@ -634,6 +634,12 @@ Every protection is a bounded resource that rejects fast: [Data plane](03-data-p
 | Discovery source down, NXDOMAIN or empty answer | Discovery | Keep the last set, `discovery_stale`; NXDOMAIN until 3 refreshes repeat it (target) | Open | No |
 | Low-traffic Upstream failing | Circuit breaker | Under 20 legs per 10 s per Node (target) the breaker stays closed; ejection, retry budget and `maxPendingRequests` bound it | Closed per failed request | No; the 20-leg guard is fixed |
 | Breaker open, bulkhead full, timeout or retry budget exhausted | Breaker; retries | 503 `RZ-UP-005`, `RZ-UP-006`; else code selection | Closed | `circuitBreaker`, `timeout`; OQ-traffic-management-and-resilience-5 |
+| No broker of a `kafka`, `nats` or `mqtt` Upstream answers | [Publishing](07-multi-protocol.md#publishing-from-http), Planned (M4: Event publishing) | 502 `RZ-UP-001` after `connectTimeout`, 503 `RZ-UP-005` once the breaker is open; the Node goes on connecting in the background, reason `broker_unreachable`, and sends nothing later that a client was told has failed | Closed | `connectTimeout`, `circuitBreaker`, `retries` |
+| A broker takes messages and confirms none | Publishing, Planned (M4: Event publishing) | 504 `RZ-UP-003` at the deadline, then 503 `RZ-UP-012` at once while 1,024 messages of the Upstream wait (target) | Closed | `timeout`, `retries.perTryTimeout` |
+| A broker refuses: too few in-sync replicas, a quota, no permission, the sign-in | Publishing, Planned (M4: Event publishing) | 502 `RZ-UP-013`; a refusal for now after its retries, one for good at once and without counting for the breaker | Closed | `retryOn`, `failureWhen` |
+| The broker of an event source is away | [Topic ingress](07-multi-protocol.md#topic-ingress), Planned (M4: Event ingress) | The Node tries again from 1 s to 60 s apart (target), reason `event_source_down`. Kafka and JetStream keep the messages; MQTT loses what is published meanwhile | Closed | No |
+| The Upstream of a consumed message is away, or the Node has no room for it | Topic ingress, Planned (M4: Event ingress) | The message is held and tried again after up to 10 s (target), which counts as no attempt | Closed | No |
+| A consumed message can never succeed | Topic ingress, Planned (M4: Event ingress) | Its partition pauses, `ruralz_ingress_paused_partitions`, or the message becomes a dead letter or is skipped | Closed for `pause`, else Open | `onPoison`, `attempts` |
 | Upstream fails, stale entry exists | `cache` | Serve stale within `stale-if-error`, the response's or the request's, also while the breaker is open, unless a stale limit forbids it; a failed background revalidation keeps the entry | Open | Upstream `Cache-Control`; request `Cache-Control` |
 | Upstream fails after commit | Streaming | End the stream with `RZ-UP-009` | Closed | No |
 | CEL error in `hashKey`, `retryOn` or `failureWhen` | Upstream | Random Endpoint; no retry; counted as failure | Open for `hashKey`, else Closed | No |
@@ -647,7 +653,7 @@ Pack 8.6 assigns `UP` and `RL` here ([body format](03-data-plane.md#error-respon
 
 1. The leg or Route deadline expired, or the final attempt hit `perTryTimeout`: 504 `RZ-UP-003`.
 2. A retry ran and the last attempt ended in a connect, tls or reset error: 502 `RZ-UP-007`, naming that kind.
-3. Otherwise the last error kind: `RZ-UP-001` connect, `RZ-UP-002` tls, `RZ-UP-004` reset.
+3. Otherwise the last error kind: `RZ-UP-001` connect, `RZ-UP-002` tls, `RZ-UP-004` reset, and `RZ-UP-013` refused, also after a retry (Planned (M4: Event publishing)).
 
 A response body that the Node reads whole before commit, for a gate, for a Policy of the leg or for its `spec.when`, belongs to the response: one whose reading a deadline ends is 504 `RZ-UP-003`, and one that breaks off is 502 `RZ-UP-004`. No retry follows, since the response headers decided the leg, and nothing of the body goes on to the client, whichever Policy read it and whatever its `failureMode` says ([Failure semantics](03-data-plane.md#failure-semantics)).
 
@@ -666,7 +672,8 @@ An attempt that ends because the client's streamed body passed `limits.maxReques
 | RZ-UP-009 | Not applicable | Upstream failed after commit; the stream ended with an error |
 | RZ-UP-010 | 502 | Buffered plain `upstreams` response over its cap (area per [Data plane](03-data-plane.md#rz-rt-registry)) |
 | RZ-UP-011 | 502 | A merged or non-final composition step or a Route's fixed GraphQL operation ([Fixed operations](07-multi-protocol.md#fixed-operations)), an operation on a GraphQL session, a [subscription](07-multi-protocol.md#subscriptions) or a request to a subgraph ([Errors in a result](07-multi-protocol.md#errors-in-a-result)) got a non-2xx response |
-| RZ-UP-012 | 503 | The producer buffer of a broker Upstream is full ([Kafka, NATS JetStream and MQTT](07-multi-protocol.md#kafka-nats-jetstream-and-mqtt)); Planned (M4: Event publishing) |
+| RZ-UP-012 | 503 | The producer buffer of a broker Upstream is full ([Connections to brokers](07-multi-protocol.md#connections-to-brokers)); Planned (M4: Event publishing) |
+| RZ-UP-013 | 502 | A broker refused the message, for now or for good, or the sign-in of the Node ([Publishing from HTTP](07-multi-protocol.md#publishing-from-http)); Planned (M4: Event publishing) |
 | RZ-RL-001 | 429 | Denied by a local token bucket |
 | RZ-RL-002 | 429 | Denied by GCRA or the over-limit cache |
 | RZ-RL-003 | 429 | Consumer quota exhausted |
