@@ -819,7 +819,7 @@ The table counts the worst case of one Revision (hypothesis):
 - 50 `AIModel`s of two candidates with a price, no model twice, at two `AIProvider`s whose tokens the Node fetches, and four Tiers;
 - 320 Policy and Phase pairs: 50 `plugin` Policies in one Phase, 25 Policies each of `auth.jwt`, `ratelimit`, `quota`, `ai.token-budget` and `ai.guardrail` in every Phase of their type, and 10 `ai.mcp` Policies of 20 tools each in both of theirs.
 
-It is about 78,800 series per Node (hypothesis):
+It is about 79,100 series per Node (hypothesis):
 
 | Families | Series |
 |---|---|
@@ -827,9 +827,9 @@ It is about 78,800 series per Node (hypothesis):
 | Filter, upstream attempt, MCP tool, Plugin and AI histograms | 5,120; 4,800; 3,200; 2,400; 6,400 (hypothesis) |
 | AI token and cost counters at their limits; other AI counters | 12,000; 3,919 (hypothesis) |
 | Cache counters; Plugin guest events; guest logs | 5,100; 800; 150 (hypothesis) |
-| Upstream-scoped; Policy-scoped; listeners, enumerations and `_overflow` sets | 8,100; 2,915; 2,850 (hypothesis) |
+| Upstream-scoped; Policy-scoped; listeners, enumerations and `_overflow` sets | 8,400; 2,915; 2,850 (hypothesis) |
 
-With the Route histogram at its limit it is about 94,800 (hypothesis): about 9.5 million series per 100-Node Cluster, at most 12.5 million with every retiring ceiling full (hypothesis). Beyond the limits, traces and logs carry per-Route detail (OQ-observability-10, OQ-observability-12). The table has no Route with [GraphQL sessions](07-multi-protocol.md#operations-of-a-session): each of these adds the 52 series of their operations.
+With the Route histogram at its limit it is about 95,100 (hypothesis): about 9.5 million series per 100-Node Cluster, at most 12.5 million with every retiring ceiling full (hypothesis). Beyond the limits, traces and logs carry per-Route detail (OQ-observability-10, OQ-observability-12). The table has no Route with [GraphQL sessions](07-multi-protocol.md#operations-of-a-session): each of these adds the 52 series of their operations.
 
 ## Open questions
 

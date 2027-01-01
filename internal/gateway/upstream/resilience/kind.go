@@ -18,8 +18,8 @@ import (
 // Kind is the error kind of one attempt: the error.kind CEL variable, the
 // error label of ruralz_upstream_attempts_total and the input of code
 // selection. The values follow the order of that label (none, connect,
-// timeout, reset, tls), so int(k) is the attempt-error index of
-// internal/telemetry/emit (ErrNone to ErrTLS).
+// timeout, reset, tls, refused), so int(k) is the attempt-error index of
+// internal/telemetry/emit (ErrNone to ErrRefused).
 type Kind uint8
 
 // Error kinds. KindNone means the attempt got response headers.
@@ -29,12 +29,16 @@ const (
 	KindTimeout
 	KindReset
 	KindTLS
+	// KindRefused is the answer of a message broker that refuses a message or
+	// the sign-in of the Node. No other Upstream has it, and Classify never
+	// returns it: only the client of a broker can tell.
+	KindRefused
 	// NumKinds is the number of kinds.
-	NumKinds = int(KindTLS) + 1
+	NumKinds = int(KindRefused) + 1
 )
 
 // String returns the kind as CEL and metric labels spell it: "none",
-// "connect", "timeout", "reset" or "tls".
+// "connect", "timeout", "reset", "tls" or "refused".
 func (k Kind) String() string {
 	switch k {
 	case KindConnect:
@@ -45,6 +49,8 @@ func (k Kind) String() string {
 		return "reset"
 	case KindTLS:
 		return "tls"
+	case KindRefused:
+		return "refused"
 	case KindNone:
 		return "none"
 	default:
@@ -64,9 +70,9 @@ func ParseKind(s string) (Kind, bool) {
 
 // Kinds returns every kind in value order, which is the order of the error
 // label values of ruralz_upstream_attempts_total (none, connect, timeout,
-// reset, tls), so the label sets can exist at 0 from start.
+// reset, tls, refused), so the label sets can exist at 0 from start.
 func Kinds() []Kind {
-	return []Kind{KindNone, KindConnect, KindTimeout, KindReset, KindTLS}
+	return []Kind{KindNone, KindConnect, KindTimeout, KindReset, KindTLS, KindRefused}
 }
 
 // Stage is how far an attempt got before its error, as the Upstream core

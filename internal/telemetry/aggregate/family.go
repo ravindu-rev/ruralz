@@ -46,7 +46,7 @@ const (
 	// layoutListenerRequests: protocol x status_class x origin behind one
 	// ListenerRequests handle.
 	layoutListenerRequests
-	// layoutAttempts: five status classes with error="none" plus the four
+	// layoutAttempts: five status classes with error="none" plus the other
 	// errors with status_class="5xx".
 	layoutAttempts
 	// layoutResultCode: the first result value without a code, the second

@@ -89,7 +89,7 @@ func m1Families() []family {
 		{CacheStoreSkippedTotal, Counter, BoundsNone, "{stores}", []string{"policy", "reason=size_limit|buffer_budget|memory"}, P, false},
 		{CacheRevalidationsTotal, Counter, BoundsNone, "{revalidations}", []string{"route", "result=refreshed|ended|kept|skipped"}, R, false},
 		{CacheRevalidationDropsTotal, Counter, BoundsNone, "{revalidations}", []string{"reason=queue_full|queue_wait|partitions_full"}, L, false},
-		{UpstreamAttemptsTotal, Counter, BoundsNone, "{attempts}", []string{"upstream", sc, "error=none|connect|timeout|reset|tls"}, U, true},
+		{UpstreamAttemptsTotal, Counter, BoundsNone, "{attempts}", []string{"upstream", sc, "error=none|connect|timeout|reset|tls|refused"}, U, true},
 		{UpstreamAttemptDurationSeconds, Histogram, BoundsRequest, "s", []string{"upstream"}, U, true},
 		{UpstreamRetriesTotal, Counter, BoundsNone, "{retries}", []string{"upstream"}, U, false},
 		{UpstreamRetryBudgetExhaustedTotal, Counter, BoundsNone, "{retries}", []string{"upstream"}, U, false},

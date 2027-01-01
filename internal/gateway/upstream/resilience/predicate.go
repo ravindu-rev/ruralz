@@ -30,6 +30,13 @@ func DefaultRetryOn(method string, kind Kind, status int) bool {
 	return status == 503 && retryableMethod(method)
 }
 
+// DefaultBrokerRetryOn is the default retryOn of a nats or mqtt Upstream,
+// whatever the method: a connect, reset, timeout or refused error. The kafka
+// client repeats by itself and takes no retryOn.
+func DefaultBrokerRetryOn(kind Kind) bool {
+	return kind == KindConnect || kind == KindReset || kind == KindTimeout || kind == KindRefused
+}
+
 // DefaultFailureWhen is the native form of expr.DefaultFailureWhen: any
 // error, or status 502, 503 or 504.
 func DefaultFailureWhen(kind Kind, status int) bool {

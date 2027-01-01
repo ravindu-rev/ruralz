@@ -54,7 +54,7 @@ func TestLabelIndexes(t *testing.T) {
 		{catalog.QuotaDecisionsTotal, "result", map[int]string{QuotaAllow: "allow", QuotaDeny: "deny", QuotaNoQuota: "no_quota", QuotaFailOpen: "fail_open", QuotaFailClosed: "fail_closed"}, NumQuotaResults},
 		{catalog.CacheStoreSkippedTotal, "reason", map[int]string{SkipSizeLimit: "size_limit", SkipBufferBudget: "buffer_budget", SkipMemory: "memory"}, NumSkipReasons},
 		{catalog.FilterFailuresTotal, "mode", map[int]string{ModeOpen: "open", ModeClosed: "closed"}, NumModes},
-		{catalog.UpstreamAttemptsTotal, "error", map[int]string{ErrNone: "none", ErrConnect: "connect", ErrTimeout: "timeout", ErrReset: "reset", ErrTLS: "tls"}, NumAttemptErrors},
+		{catalog.UpstreamAttemptsTotal, "error", map[int]string{ErrNone: "none", ErrConnect: "connect", ErrTimeout: "timeout", ErrReset: "reset", ErrTLS: "tls", ErrRefused: "refused"}, NumAttemptErrors},
 		{catalog.UpstreamBreakerStateInfo, "state", map[int]string{BreakerClosed: "closed", BreakerOpen: "open", BreakerHalfOpen: "half_open"}, NumBreakerStates},
 		{catalog.UpstreamEjectionsTotal, "reason", map[int]string{EjectPassive: "passive", EjectActive: "active"}, NumEjectReasons},
 		{catalog.UpstreamDegradedInfo, "reason", map[int]string{UpDegradedPanic: "panic", UpDegradedDiscoveryStale: "discovery_stale", UpDegradedBalancerBudget: "balancer_budget"}, NumUpDegraded},

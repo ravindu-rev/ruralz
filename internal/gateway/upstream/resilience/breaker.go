@@ -77,10 +77,12 @@ const (
 // actively ejected Endpoints and its Endpoint count when the leg ended.
 //
 //   - A leg a gate ended before any attempt (RZ-UP-005, RZ-UP-006,
-//     RZ-UP-008) and a leg with no attempt are not counted.
+//     RZ-UP-008, RZ-UP-012) and a leg with no attempt are not counted.
 //   - A leg whose final error kind is connect counts only while more than
 //     EjectedMajorityPercent of the Endpoints are ejected, so a bad
-//     Endpoint or a lost zone never opens the breaker.
+//     Endpoint or a lost zone never opens the breaker. The Endpoints of a
+//     broker Upstream are never ejected: it passes none, and its connect
+//     errors count like any other.
 //   - Otherwise the leg is a failure when failed, else a success.
 func BreakerResult(failed bool, o Outcome, ejected, endpoints int) LegResult {
 	switch {

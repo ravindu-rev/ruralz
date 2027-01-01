@@ -851,7 +851,8 @@ type Response struct {
 	Code string
 }
 
-// AttemptError is the error variable: kind is connect, timeout, reset or tls.
+// AttemptError is the error variable: kind is connect, timeout, reset, tls or
+// refused.
 type AttemptError struct{ Kind string }
 
 // Upstream is the upstream variable: the Upstream name and the selected

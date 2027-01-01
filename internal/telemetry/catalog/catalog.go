@@ -360,7 +360,7 @@ func gatewayFamilies() []Family {
 		{CacheStoreSkippedTotal, Counter, BoundsNone, "{stores}", []Label{pol, {Name: "reason", Values: []string{"size_limit", "buffer_budget", "memory"}}}, ClassPolicy, false},
 		{CacheRevalidationsTotal, Counter, BoundsNone, "{revalidations}", []Label{route, {Name: "result", Values: CacheRevalidationResults()}}, ClassRoute, false},
 		{CacheRevalidationDropsTotal, Counter, BoundsNone, "{revalidations}", []Label{{Name: "reason", Values: CacheRevalidationDropReasons()}}, ClassListener, false},
-		{UpstreamAttemptsTotal, Counter, BoundsNone, "{attempts}", []Label{up, sc, {Name: "error", Values: []string{"none", "connect", "timeout", "reset", "tls"}}}, ClassUpstream, true},
+		{UpstreamAttemptsTotal, Counter, BoundsNone, "{attempts}", []Label{up, sc, {Name: "error", Values: []string{"none", "connect", "timeout", "reset", "tls", "refused"}}}, ClassUpstream, true},
 		{UpstreamAttemptDurationSeconds, Histogram, BoundsRequest, "s", []Label{up}, ClassUpstream, true},
 		{UpstreamRetriesTotal, Counter, BoundsNone, "{retries}", []Label{up}, ClassUpstream, false},
 		{UpstreamRetryBudgetExhaustedTotal, Counter, BoundsNone, "{retries}", []Label{up}, ClassUpstream, false},

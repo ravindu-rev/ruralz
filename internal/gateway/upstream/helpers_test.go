@@ -94,7 +94,7 @@ func (a *attempts) Inc(_ emit.Stripe, status, attemptErr int) {
 		a.events = append(a.events, fmt.Sprint(status))
 		return
 	}
-	a.events = append(a.events, []string{"none", "connect", "timeout", "reset", "tls"}[attemptErr])
+	a.events = append(a.events, []string{"none", "connect", "timeout", "reset", "tls", "refused"}[attemptErr])
 }
 
 func (a *attempts) list() []string {

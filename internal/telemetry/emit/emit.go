@@ -218,13 +218,14 @@ const (
 	NumModes
 )
 
-// Attempt errors: none, connect, timeout, reset, tls.
+// Attempt errors: none, connect, timeout, reset, tls, refused.
 const (
 	ErrNone = iota
 	ErrConnect
 	ErrTimeout
 	ErrReset
 	ErrTLS
+	ErrRefused
 	NumAttemptErrors
 )
 

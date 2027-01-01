@@ -30,7 +30,7 @@ func TestNativeDefaultsEqualCEL(t *testing.T) {
 		t.Fatalf("default sources = %q, %q; want expr.DefaultRetryOn and expr.DefaultFailureWhen", retryOn.Source(), failureWhen.Source())
 	}
 	methods := []string{"GET", "HEAD", "OPTIONS", "PUT", "DELETE", "POST", "PATCH"}
-	kinds := []resilience.Kind{resilience.KindConnect, resilience.KindReset, resilience.KindTimeout, resilience.KindTLS, resilience.KindNone}
+	kinds := []resilience.Kind{resilience.KindConnect, resilience.KindReset, resilience.KindTimeout, resilience.KindTLS, resilience.KindRefused, resilience.KindNone}
 	statuses := []int{200, 429, 500, 502, 503, 504}
 	ls := &legState{u: &Upstream{name: "orders"}}
 	for _, m := range methods {

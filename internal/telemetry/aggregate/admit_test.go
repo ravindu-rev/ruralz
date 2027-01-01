@@ -271,17 +271,19 @@ func TestUpstreamAttempts(t *testing.T) {
 	a.Inc(2, 0, emit.ErrConnect)
 	a.Inc(3, 0, emit.ErrTLS)
 	a.Inc(3, 0, emit.ErrTLS)
+	a.Inc(1, 0, emit.ErrRefused)
 	a.Inc(0, 200, 99) // outside the enumeration: dropped
 	a.Inc(0, 200, -1)
 	pts := familySeries(collectNow(t, r, clk), catalog.UpstreamAttemptsTotal)
-	if len(pts) != 2*9 {
-		t.Fatalf("attempt label sets = %d, want 9 for svc and 9 for _overflow", len(pts))
+	if len(pts) != 2*10 {
+		t.Fatalf("attempt label sets = %d, want 10 for svc and 10 for _overflow", len(pts))
 	}
 	want := map[string]float64{
 		`{error="none",status_class="2xx",upstream="svc"}`:    1,
 		`{error="none",status_class="5xx",upstream="svc"}`:    1,
 		`{error="connect",status_class="5xx",upstream="svc"}`: 1,
 		`{error="tls",status_class="5xx",upstream="svc"}`:     2,
+		`{error="refused",status_class="5xx",upstream="svc"}`: 1,
 		`{error="timeout",status_class="5xx",upstream="svc"}`: 0,
 	}
 	for k, v := range want {

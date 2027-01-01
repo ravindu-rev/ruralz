@@ -59,8 +59,8 @@ func (h *statusH) Inc(s emit.Stripe, status int) {
 }
 
 // attemptsTarget is the attempts layout of one Upstream: the five status
-// classes of error="none" (striped when hot) and the four errors connect,
-// timeout, reset and tls with status_class="5xx" (unsharded).
+// classes of error="none" (striped when hot) and the errors connect, timeout,
+// reset, tls and refused with status_class="5xx" (unsharded).
 type attemptsTarget struct {
 	none slot
 	errs slot
