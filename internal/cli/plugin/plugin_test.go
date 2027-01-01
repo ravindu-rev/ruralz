@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -212,6 +213,35 @@ func TestInitRefuses(t *testing.T) {
 				t.Errorf("init --help = %d\n%s\nwant it to hold %q", r.code, r.stdout, tc.usage)
 			}
 		})
+	}
+}
+
+// TestInitFolderThatCannotBeListed: whether a directory is empty is unknown
+// when nobody may list it, so init refuses it and its files stay as they are.
+func TestInitFolderThatCannotBeListed(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("a mode keeps only a unix user other than root from listing a directory")
+	}
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("geo-block", 0o750); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join("geo-block", ProjectFile)
+	if err := os.WriteFile(file, []byte("kept"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod("geo-block", 0o300); err != nil { //nolint:gosec // G302: the directory can be entered and not listed.
+		t.Fatal(err)
+	}
+	r := execute(t, serving(4), nil, "plugin", "init", "geo-block", "--language", "go")
+	if r.code != command.ExitNoResult || !strings.Contains(r.stderr, "ruralz plugin init: open geo-block: permission denied\n") {
+		t.Errorf("init = %d %q, want 2 naming the directory", r.code, r.stderr)
+	}
+	if b, err := os.ReadFile(file); err != nil || string(b) != "kept" { //nolint:gosec // G304: the test wrote it.
+		t.Errorf("%s = %q, %v; want it kept", file, b, err)
+	}
+	if err := os.Chmod("geo-block", 0o700); err != nil { //nolint:gosec // G302: the test's folder is removed after it.
+		t.Fatal(err)
 	}
 }
 

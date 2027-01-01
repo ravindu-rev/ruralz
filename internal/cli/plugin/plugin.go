@@ -227,7 +227,11 @@ func (c *initCommand) Run(_ context.Context, sio command.IO, args []string) erro
 	default:
 		return command.Usagef("--language must be %s", c.opts.served())
 	}
-	if entries, err := os.ReadDir(name); err == nil && len(entries) > 0 {
+	entries, err := os.ReadDir(name)
+	switch {
+	case err != nil && !errors.Is(err, fs.ErrNotExist): // It may hold files that init must not replace.
+		return command.NoResultf("ruralz plugin init: %w", err)
+	case len(entries) > 0:
 		return command.NoResultf("%s exists and is not empty", name)
 	}
 	data := map[string]string{
@@ -238,7 +242,7 @@ func (c *initCommand) Run(_ context.Context, sio command.IO, args []string) erro
 	}
 	root := path.Join("scaffold", c.language)
 	var written []string
-	err := fs.WalkDir(scaffolds, root, func(p string, d fs.DirEntry, err error) error {
+	err = fs.WalkDir(scaffolds, root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
