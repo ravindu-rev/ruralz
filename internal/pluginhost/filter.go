@@ -146,7 +146,7 @@ func (f Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter,
 	}
 	p, err := e.pool(ctx, poolSpec{
 		digest: d, art: art, pages: pages, memBytes: memBytes, timeout: timeout, state: state, n: n,
-		conf: conf, binding: b, previous: previousPool(env.Previous), policy: pol.Metadata.Name, plugin: pl.Metadata.Name,
+		conf: conf, binding: b, policy: pol.Metadata.Name, plugin: pl.Metadata.Name,
 		until: until,
 	})
 	if err != nil {
@@ -232,21 +232,6 @@ func credentialsOf(b *hub.Bundle, policy string) (*redact.Set, bool) {
 		hide = hide || (runs && signs)
 	}
 	return redact.New(names...), hide
-}
-
-// previousPool returns the pool of a previous snapshot's Filter.
-func previousPool(prev filter.Filter) *pool {
-	switch f := prev.(type) {
-	case *Filter:
-		if f != nil {
-			return f.pool
-		}
-	case *pwFilter:
-		if f != nil {
-			return f.pool
-		}
-	}
-	return nil
 }
 
 // jsonNumber returns n as a JSON number.

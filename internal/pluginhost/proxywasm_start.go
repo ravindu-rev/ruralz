@@ -305,18 +305,34 @@ func (e *Engine) warmUntil(shared filter.Shared) time.Time {
 	return until
 }
 
-// pwBefore returns the other pools of the Policy of b, a binding of p, that no Build after
-// that of b has used. They are those of older snapshots.
+// pwBefore returns the other pools of the Policy of b, a binding of p, that no Build of it
+// after that of b has used. They are those of older snapshots, and one of Plugin ABI v1 may
+// have other Policies too.
 func (e *Engine) pwBefore(p *pool, b *binding) []*pool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var out []*pool
-	for key, o := range e.pools {
-		if o != p && key.policy == p.key.policy && o.pw.build < b.build {
+	for _, o := range e.pools {
+		if n := o.builtFor(b.policy); o != p && n > 0 && n < b.build {
 			out = append(out, o)
 		}
 	}
 	return out
+}
+
+// pwPeaks returns how many instances the calls of the Policy had busy at once within the
+// last minute, and how many its requests, which are the calls in a pool of Plugin ABI v1.
+func (p *pool) pwPeaks(policy string) (computing, busy int) {
+	if p.pw != nil {
+		return p.peakBusy()
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if u := p.uses[policy]; u != nil {
+		u.peaks.note(p.note(), 0, u.busy)
+		_, busy = u.peaks.peak()
+	}
+	return busy, busy
 }
 
 // pwWarm has the pool hold what the Policy needs before the snapshot of s publishes: one
@@ -339,7 +355,7 @@ func (p *pool) pwWarm(ctx context.Context, s poolSpec, fresh bool) (made int, er
 	defer waits.Stop()
 	need, all := warmMinimum, warmMinimum
 	for _, o := range before {
-		computing, busy := o.peakBusy()
+		computing, busy := o.pwPeaks(s.policy)
 		need, all = max(need, computing+idleTarget(computing)), max(all, busy+idleTarget(busy))
 	}
 	// The older pools keep their instances, as the Node may still refuse the Revision and
@@ -347,7 +363,11 @@ func (p *pool) pwWarm(ctx context.Context, s poolSpec, fresh bool) (made int, er
 	room := func() bool {
 		had := len(before) > 0
 		for _, o := range before {
-			o.trim(ctx)
+			if o.pw == nil {
+				p.e.trimReplaced(ctx, o)
+			} else {
+				o.trim(ctx)
+			}
 		}
 		before = nil
 		return had
@@ -422,7 +442,11 @@ func (p *pool) pwServes(ctx context.Context, b *binding) {
 	ctx = withoutRequest(ctx)
 	p.e.goFilter(func() {
 		for _, o := range before {
-			o.pwReplaced(ctx)
+			if o.pw == nil {
+				p.e.trimReplaced(ctx, o)
+			} else {
+				o.pwReplaced(ctx)
+			}
 		}
 	})
 }

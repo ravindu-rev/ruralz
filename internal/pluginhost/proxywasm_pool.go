@@ -72,10 +72,6 @@ type pwPool struct {
 	// request comes to this one that has no instance yet.
 	replaced bool
 
-	// build is the number of the last Build that got this pool, under the mutex of the
-	// Engine.
-	build int64
-
 	// failing is set once a tick failed, until one succeeds: the first failure is
 	// logged.
 	failing atomic.Bool

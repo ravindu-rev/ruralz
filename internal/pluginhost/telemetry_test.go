@@ -270,7 +270,7 @@ func TestPublishMetrics(t *testing.T) {
 	}
 	check("warm", map[string]gauges{"a": {idle: 1}, "b": {idle: 1, reserved: 1}, "c": {idle: 1, reserved: 1}})
 
-	inst, err := fa.pool.acquire(t.Context())
+	inst, err := fa.pool.acquire(t.Context(), fa.b.use)
 	if err != nil {
 		t.Fatal(err)
 	}

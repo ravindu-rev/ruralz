@@ -24,8 +24,10 @@ type instance struct {
 	mem *linearMemory
 	// phases holds the Phase exports by Phase.
 	phases [phase.Count]api.Function
-	// calls counts the calls served, for recycling.
+	// calls counts the calls served, for recycling, and use is that of the Policy
+	// whose call it serves, under the mutex of the pool.
 	calls int
+	use   *poolUse
 	// pw is set for an instance of a filter of the proxy-wasm ABI.
 	pw *pwInstance
 }

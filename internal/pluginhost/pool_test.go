@@ -311,7 +311,7 @@ func instances(p *pool) int {
 // hold makes instances until the pool holds n.
 func hold(t *testing.T, p *pool, n int) {
 	t.Helper()
-	if _, err := p.warm(t.Context(), n-instances(p)); err != nil {
+	if _, err := p.warm(t.Context(), n); err != nil {
 		t.Fatal(err)
 	}
 	if got := instances(p); got != n {
@@ -319,11 +319,15 @@ func hold(t *testing.T, p *pool, n int) {
 	}
 }
 
-// peaked records that busy instances of the pool served calls at once now.
+// peaked records that busy instances of the pool, which one Policy has, served
+// calls at once now.
 func (h *harness) peaked(p *pool, busy int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.peaks.note(h.clk.Now(), 0, busy)
+	for _, u := range p.uses {
+		u.peaks.note(h.clk.Now(), 0, busy)
+	}
 }
 
 // TestTrim: the idle instances the holder of a handover gives back for the
@@ -443,7 +447,7 @@ func TestTrimKeepsBusyInstances(t *testing.T) {
 	hold(t, f.pool, 8)
 	var busy []*instance
 	for range 3 {
-		inst, err := f.pool.acquire(t.Context())
+		inst, err := f.pool.acquire(t.Context(), f.b.use)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -508,14 +512,14 @@ func TestHotSwap(t *testing.T) {
 	h.peaked(old, 3)
 	var busy []*instance
 	for range 2 {
-		inst, err := old.acquire(t.Context())
+		inst, err := old.acquire(t.Context(), f1.b.use)
 		if err != nil {
 			t.Fatal(err)
 		}
 		busy = append(busy, inst)
 	}
 	v2 := headersPlugin(simple(nil, nil, func(*ht.Guest) [][]byte { return [][]byte{ht.I32Const(0), ht.Op(ht.OpNop)} }))
-	f2 := h.one(v2, buildOpts{previous: f1})
+	f2 := h.one(v2, buildOpts{})
 	if f2.pool == old {
 		t.Fatal("a new digest reused the old pool")
 	}
@@ -541,6 +545,257 @@ func TestHotSwap(t *testing.T) {
 	if code := h.e.code; code != f2.pool.d.accounted {
 		t.Errorf("accounted code after retire = %d, want the new digest's alone", code)
 	}
+}
+
+// serve has n instances of the pool of f serve calls of its Policy at once.
+func serve(t *testing.T, f *Filter, n int) {
+	t.Helper()
+	hold(t, f.pool, max(n, instances(f.pool)))
+	var busy []*instance
+	for range n {
+		inst, err := f.pool.acquire(t.Context(), f.b.use)
+		if err != nil {
+			t.Fatal(err)
+		}
+		busy = append(busy, inst)
+	}
+	for _, inst := range busy {
+		f.pool.release(t.Context(), inst)
+	}
+}
+
+// TestSwapPeaks: a pool that takes the place of others warms to what the calls of its
+// Policies had busy there at once within the last minute, whatever it is of the Plugin or
+// of the Policy that has changed, and an older pool gives its idle instances back once
+// none of its Policies has it any more.
+func TestSwapPeaks(t *testing.T) {
+	// version returns the Plugin of the Policy in version n of its artifact.
+	version := func(policy string, n int) pluginOpts {
+		p := headersPlugin(simple(nil, nil, func(*ht.Guest) [][]byte {
+			code := [][]byte{ht.I32Const(0)}
+			for range n {
+				code = append(code, ht.Op(ht.OpNop))
+			}
+			return code
+		}))
+		p.name, p.policy, p.config = "p", policy, map[string]any{"x": "1"}
+		return p
+	}
+	with := func(p pluginOpts, config string) pluginOpts {
+		p.config = map[string]any{"x": config}
+		return p
+	}
+	filled := func(n int) int { return n + idleTarget(n) }
+
+	for _, tc := range []struct {
+		name   string
+		change func(p *pluginOpts)
+	}{
+		{"the artifact", func(p *pluginOpts) { p.bin = version("a", 2).bin }},
+		{"config alone", func(p *pluginOpts) { *p = with(*p, "2") }},
+		{"limits.memoryBytes", func(p *pluginOpts) { p.memBytes = DefaultMemoryBytes / 2 }},
+		{"limits.timeout", func(p *pluginOpts) { p.timeout = 2 * DefaultTimeout }},
+		{"the Plugin that the Policy names", func(p *pluginOpts) { p.name, p.bin = "other", version("a", 3).bin }},
+	} {
+		t.Run("a change of "+tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			p := version("a", 1)
+			old := h.one(p, buildOpts{})
+			serve(t, old, 6)
+			h.clk.Advance(59 * time.Second)
+			tc.change(&p)
+			next := h.one(p, buildOpts{})
+			if next.pool == old.pool {
+				t.Fatal("the changed Policy has the pool that it had")
+			}
+			if got, want := instances(next.pool), filled(6); got != want {
+				t.Errorf("the new pool has %d instances, want %d", got, want)
+			}
+			if got := instances(old.pool); got != 1 {
+				t.Errorf("the old pool keeps %d instances, want 1", got)
+			}
+		})
+	}
+
+	t.Run("a peak a minute ago", func(t *testing.T) {
+		h := newHarness(t)
+		serve(t, h.one(version("a", 1), buildOpts{}), 6)
+		h.clk.Advance(time.Minute)
+		if got := instances(h.one(with(version("a", 1), "2"), buildOpts{}).pool); got != 1 {
+			t.Errorf("the new pool has %d instances, want 1", got)
+		}
+	})
+
+	t.Run("a second change within the minute", func(t *testing.T) {
+		h := newHarness(t)
+		serve(t, h.one(version("a", 1), buildOpts{}), 6)
+		second := h.one(with(version("a", 1), "2"), buildOpts{})
+		h.clk.Advance(30 * time.Second)
+		serve(t, second, 2)
+		third := h.one(with(version("a", 1), "3"), buildOpts{})
+		if got, want := instances(third.pool), filled(6); got != want {
+			t.Errorf("the third pool has %d instances, want %d for the calls of the first one", got, want)
+		}
+		if got := instances(second.pool); got != 1 {
+			t.Errorf("the second pool keeps %d instances, want 1", got)
+		}
+	})
+
+	t.Run("one of two Policies leaves their pool", func(t *testing.T) {
+		h := newHarness(t)
+		a, b := version("a", 1), version("b", 1)
+		both := h.bundleOf(a, b)
+		fa, fb := h.mustBuild(both, "a", buildOpts{}), h.mustBuild(both, "b", buildOpts{})
+		if fa.pool != fb.pool {
+			t.Fatal("two Policies of one configuration have two pools")
+		}
+		serve(t, fa, 2)
+		h.clk.Advance(time.Second)
+		serve(t, fb, 6)
+		before := instances(fa.pool)
+		after := h.bundleOf(with(a, "2"), b)
+		next := h.mustBuild(after, "a", buildOpts{})
+		if got, want := instances(next.pool), filled(2); got != want {
+			t.Errorf("the pool of the one that leaves has %d instances, want %d for its own calls", got, want)
+		}
+		if got := instances(fa.pool); got != before {
+			t.Errorf("the pool of the one that stays has %d instances, want still %d", got, before)
+		}
+		if again := h.mustBuild(after, "b", buildOpts{}); again.pool != fb.pool || instances(again.pool) != before {
+			t.Errorf("the one that stays has another pool, or %d instances instead of %d", instances(again.pool), before)
+		}
+		// The other one leaves too, for the pool of the first.
+		last := h.mustBuild(h.bundleOf(with(a, "2"), with(b, "2")), "b", buildOpts{})
+		if last.pool != next.pool {
+			t.Fatal("two Policies of one configuration have two pools")
+		}
+		if got, want := instances(last.pool), filled(6); got != want {
+			t.Errorf("their new pool has %d instances, want %d: they were busy in different seconds", got, want)
+		}
+		if got := instances(fb.pool); got != 1 {
+			t.Errorf("the pool that both have left keeps %d instances, want 1", got)
+		}
+	})
+
+	t.Run("two Policies at once", func(t *testing.T) {
+		h := newHarness(t)
+		both := h.bundleOf(version("a", 1), version("b", 1))
+		fa, fb := h.mustBuild(both, "a", buildOpts{}), h.mustBuild(both, "b", buildOpts{})
+		serve(t, fa, 3)
+		serve(t, fb, 4)
+		both = h.bundleOf(version("a", 2), version("b", 2))
+		na := h.mustBuild(both, "a", buildOpts{})
+		if got := instances(fa.pool); got == 1 {
+			t.Error("the old pool gives its instances back while a Policy still has it")
+		}
+		if nb := h.mustBuild(both, "b", buildOpts{}); nb.pool != na.pool {
+			t.Fatal("two Policies of one configuration have two pools")
+		}
+		if got, want := instances(na.pool), filled(7); got != want {
+			t.Errorf("the new pool has %d instances, want %d", got, want)
+		}
+		if got := instances(fa.pool); got != 1 {
+			t.Errorf("the old pool keeps %d instances, want 1", got)
+		}
+	})
+
+	t.Run("a pool that serves another Policy", func(t *testing.T) {
+		h := newHarness(t)
+		a, b := version("a", 1), with(version("b", 1), "2")
+		bundle := h.bundleOf(a, b)
+		fa, fb := h.mustBuild(bundle, "a", buildOpts{}), h.mustBuild(bundle, "b", buildOpts{})
+		serve(t, fa, 6)
+		serve(t, fb, 1)
+		next := h.mustBuild(h.bundleOf(with(a, "2"), b), "a", buildOpts{})
+		if next.pool != fb.pool {
+			t.Fatal("two Policies of one configuration have two pools")
+		}
+		if got, want := instances(next.pool), filled(7); got != want {
+			t.Errorf("the pool has %d instances, want %d for both", got, want)
+		}
+		if got := instances(fa.pool); got != 1 {
+			t.Errorf("the old pool keeps %d instances, want 1", got)
+		}
+	})
+
+	t.Run("a filter of the proxy-wasm ABI before it", func(t *testing.T) {
+		h := newHarness(t)
+		p := routePlugin(ht.NewFilter(newest), 8)
+		old := h.filter(p, buildOpts{})
+		old.pool.mu.Lock()
+		old.pool.peaks.note(h.clk.Now(), 3, 5) // 3 calls at once, of 5 requests
+		old.pool.mu.Unlock()
+		q := version(p.policy, 1)
+		q.name = p.name
+		if got, want := instances(h.one(q, buildOpts{}).pool), filled(3); got != want {
+			t.Errorf("the pool has %d instances, want %d, one for each call", got, want)
+		}
+	})
+
+	t.Run("a filter of the proxy-wasm ABI after it", func(t *testing.T) {
+		h := newHarness(t)
+		p := routePlugin(ht.NewFilter(newest), 8)
+		q := version(p.policy, 1)
+		q.name = p.name
+		old := h.one(q, buildOpts{})
+		serve(t, old, 3)
+		kept := instances(old.pool)
+		next := h.filter(p, buildOpts{})
+		if got, want := len(inService(next)), filled(3); got != want {
+			t.Errorf("the pool has %d instances, want %d", got, want)
+		}
+		if got := instances(old.pool); got != kept {
+			t.Errorf("the old pool keeps %d instances before the new one serves, want %d", got, kept)
+		}
+		begun(t, next)
+		eventually(t, "the old pool has given its idle instances back", func() bool { return instances(old.pool) == 1 })
+	})
+}
+
+// TestGrowRefused: when the pool that a Policy changes to cannot make an instance for its
+// calls, the Revision is refused, and the pool serves on for the Policies that have it.
+func TestGrowRefused(t *testing.T) {
+	rand := &failingRand{}
+	h := newHarnessWith(t, func(o *Options) { o.Rand = rand })
+	g := ht.NewGuest("random_bytes")
+	g.Configure(ht.Check(g.Call("random_bytes", ht.I32Const(int32(ht.Scratch)), ht.I32Const(8)), 8), ht.I32Const(0))
+	g.Phase("rz_on_request_headers", nil, ht.I32Const(0))
+	a := headersPlugin(g.Encode(), v1alpha1.CapabilityRandomRead)
+	a.name, a.policy, a.config = "p", "a", map[string]any{"x": "1"}
+	b := a
+	b.policy, b.config = "b", map[string]any{"x": "2"}
+	bundle := h.bundleOf(a, b)
+	fa, fb := h.mustBuild(bundle, "a", buildOpts{}), h.mustBuild(bundle, "b", buildOpts{})
+	serve(t, fa, 6)
+	waitIdle(t, fb.pool)
+	had, before := instances(fa.pool), instances(fb.pool)
+	a.config = b.config
+	rand.fails.Store(true)
+	_, err := h.build(h.bundleOf(a, b), "a", buildOpts{})
+	wantCode(t, err, CodeConfigRejected)
+	if got := instances(fb.pool); got != before {
+		t.Errorf("the pool has %d instances after that, want still %d", got, before)
+	}
+	if got := instances(fa.pool); got != had {
+		t.Errorf("the pool of the Policy has %d instances after that, want still %d", got, had)
+	}
+	if fb.pool.builtFor("a") != 0 {
+		t.Error("the refused Build still holds the pool")
+	}
+	rand.fails.Store(false)
+	if r := handle(fb, phase.OnRequestHeaders, exchange(nil)); r.Outcome != filter.Continue {
+		t.Errorf("Handle after that = %+v, want Continue", r)
+	}
+}
+
+// failingRand is a host random source whose reads fail as long as fails is set.
+type failingRand struct{ fails atomic.Bool }
+
+func (r *failingRand) Read(p []byte) (int, error) {
+	if r.fails.Load() {
+		return 0, errors.New("no random bytes")
+	}
+	return zeroReader{}.Read(p)
 }
 
 // gatedRand is a host random source whose reads wait at a gate once it is
@@ -870,7 +1125,7 @@ func TestInstanceComesBackToAClosingPool(t *testing.T) {
 	h := newHarness(t)
 	f := h.one(headersPlugin(continueGuest()), buildOpts{})
 	p := f.pool
-	inst, err := p.acquire(t.Context())
+	inst, err := p.acquire(t.Context(), f.b.use)
 	if err != nil {
 		t.Fatal(err)
 	}

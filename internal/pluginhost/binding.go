@@ -49,9 +49,11 @@ type binding struct {
 	logger *slog.Logger
 	// tel are the Policy's Plugin metrics.
 	tel policyMetrics
-	// build numbers the Builds of filters of the proxy-wasm ABI in their order, and
-	// serves is set once a request came to that of this one.
-	build  int64
+	// build numbers the Builds of the Engine in their order, and use is what the
+	// Policy has of its pool.
+	build int64
+	use   *poolUse
+	// serves is set once a request came to this filter of the proxy-wasm ABI.
 	serves *atomic.Bool
 }
 
