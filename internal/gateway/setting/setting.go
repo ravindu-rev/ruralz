@@ -138,6 +138,21 @@ once at start:
   RURALZ_DATA_DIR                  data directory (default /var/lib/ruralz)
   RURALZ_LOG_LEVEL                 debug, info, warn or error (default info)
   RURALZ_SECRET_ROOT               root of file secrets (default /etc/ruralz)
+  RURALZ_VAULT_ADDR                https URL of the Vault that the secretRef
+                                   provider vault reads (default none)
+  RURALZ_VAULT_ALLOWED_PREFIXES    API path prefixes that a vault reference may
+                                   read, comma-separated; required with
+                                   RURALZ_VAULT_ADDR, as is the next one
+  RURALZ_VAULT_AUTH                how the Node signs in to Vault: kubernetes,
+                                   approle or token
+  RURALZ_VAULT_AUTH_PATH           mount of that method (default its name)
+  RURALZ_VAULT_ROLE                role that kubernetes signs in to
+  RURALZ_VAULT_ROLE_ID_FILE        role ID of approle, an absolute path
+  RURALZ_VAULT_SECRET_ID_FILE      secret ID of approle, an absolute path
+  RURALZ_VAULT_TOKEN_FILE          token that an agent writes, for the method
+                                   token, an absolute path
+  RURALZ_VAULT_CA_FILE             CA certificates that verify Vault, an
+                                   absolute path (default the system roots)
   RURALZ_FETCH_ALLOW               addresses and CIDRs Bundle fetches may reach
   RURALZ_STATE_STORE_URL           State Store URL when the Gateway names none
   RURALZ_STATE_STORE_MAC_KEY_FILE  State Store entry MAC key: owned by you or

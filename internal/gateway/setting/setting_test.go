@@ -23,6 +23,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
+	"github.com/ravindu-rev/ruralz/internal/secret/vault"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 )
 
@@ -984,4 +985,30 @@ func FuzzPlaceMatchesSchema(f *testing.F) {
 			}
 		}
 	})
+}
+
+// TestUsageNamesEachSetting: each setting that Load asks for, and the one that the env provider
+// reads, starts a line of the usage text.
+func TestUsageNamesEachSetting(t *testing.T) {
+	asked := map[string]bool{EnvStateStoreURL: true}
+	_, _ = Load(t.Context(), nil, func(name string) (string, bool) {
+		asked[name] = true
+		return "", false
+	})
+	for _, name := range []string{EnvConfig, EnvOCIPollInterval, EnvEnrollmentTokenFile, vault.EnvAddr, vault.EnvTokenFile} {
+		if !asked[name] {
+			t.Fatalf("Load does not ask for %s, so this test misses settings", name)
+		}
+	}
+	named := map[string]bool{}
+	for line := range strings.Lines(Usage) {
+		if f := strings.Fields(line); len(f) > 0 && strings.HasPrefix(line, "  "+f[0]+" ") {
+			named[f[0]] = true
+		}
+	}
+	for name := range asked {
+		if !named[name] {
+			t.Errorf("no line of the usage text starts with %s", name)
+		}
+	}
 }
