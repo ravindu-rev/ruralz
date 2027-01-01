@@ -105,7 +105,9 @@ func (r *Resolver) readRemote(ctx context.Context, keys []groupKey) map[groupKey
 	for _, key := range keys {
 		remote := r.remotes[key.provider]
 		if remote == nil {
+			mu.Lock()
 			out[key] = readResult{err: r.unavailable[key.provider]}
+			mu.Unlock()
 			continue
 		}
 		wg.Go(func() {

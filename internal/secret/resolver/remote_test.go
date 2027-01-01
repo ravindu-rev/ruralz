@@ -354,3 +354,18 @@ func TestRemoteRunOwnsFollowers(t *testing.T) {
 	}
 	waitName(t, h.kube.stopped, "s", "stopped by Run")
 }
+
+// TestReadsWithoutProvider checks that the secrets of a provider that the Node has and of
+// one that it has not resolve at the same time: each of the latter has its reason.
+func TestReadsWithoutProvider(t *testing.T) {
+	kube := newFakeRemote()
+	h := newHarness(t, func(c *Config) { c.Kubernetes = kube })
+	var uses []secret.Use
+	for _, name := range []string{"a", "b", "c", "d"} {
+		kube.set(name, map[string]string{"k": "v"})
+		uses = append(uses, use(kubeRef(name, "k"), secret.KindOpaque), use(vaultRef("kv/data/"+name, "k"), secret.KindOpaque))
+	}
+	if diags := h.resolveDiags(uses...); len(diags) != 4 {
+		t.Errorf("%d findings, want one for each of the 4 vault references:\n%s", len(diags), diagText(diags))
+	}
+}
