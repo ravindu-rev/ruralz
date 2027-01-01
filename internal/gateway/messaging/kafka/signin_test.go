@@ -77,7 +77,8 @@ func trusts(ca *pki.CA) func(host string) *tls.Config {
 // takes makes the cluster sign in by a mechanism that it does not have itself,
 // each time for lifetime, or for as long as the connection lasts for zero. check
 // returns what the broker answers to a message of a client, or the error that
-// refuses it with its words.
+// refuses it with its words. A client signs in again at any time, so check holds
+// r.mu, and a test reads through r.with what that wrote.
 func (r *rig) takes(mechanism string, lifetime time.Duration, check func(first string) (string, *kerr.Error)) {
 	r.cluster.ControlKey(int16(kmsg.SASLHandshake), func(req kmsg.Request) (kmsg.Response, error, bool) {
 		r.cluster.KeepControl()
@@ -91,7 +92,9 @@ func (r *rig) takes(mechanism string, lifetime time.Duration, check func(first s
 	r.cluster.ControlKey(int16(kmsg.SASLAuthenticate), func(req kmsg.Request) (kmsg.Response, error, bool) {
 		r.cluster.KeepControl()
 		resp := req.ResponseKind().(*kmsg.SASLAuthenticateResponse)
-		answer, err := check(string(req.(*kmsg.SASLAuthenticateRequest).SASLAuthBytes))
+		var answer string
+		var err *kerr.Error
+		r.with(func() { answer, err = check(string(req.(*kmsg.SASLAuthenticateRequest).SASLAuthBytes)) })
 		if err != nil {
 			resp.ErrorCode, resp.ErrorMessage = err.Code, kmsg.StringPtr(answer)
 			return resp, nil, true //nolint:nilerr // the answer says that the broker refuses.
@@ -200,7 +203,9 @@ func TestAccessToken(t *testing.T) {
 			time.Sleep(time.Minute)
 		}
 		r.wantStates("connected")
-		if n := len(used); n < minutes || n > 4*minutes {
+		var n int
+		r.with(func() { n = len(used) })
+		if n < minutes || n > 4*minutes {
 			t.Errorf("the client signed in %d times in %d minutes, want about once a minute on each of two connections", n, minutes)
 		}
 		if n := len(r.net.dialed(brokerAt(0))); n > 3 {
@@ -372,8 +377,10 @@ func TestSignsInWithAWS(t *testing.T) {
 			time.Sleep(time.Minute)
 		}
 		r.wantStates("connected")
-		if len(dates) < 5 {
-			t.Errorf("the client signed at %d times in five minutes, want once a minute", len(dates))
+		var n int
+		r.with(func() { n = len(dates) })
+		if n < 5 {
+			t.Errorf("the client signed at %d times in five minutes, want once a minute", n)
 		}
 	})
 }

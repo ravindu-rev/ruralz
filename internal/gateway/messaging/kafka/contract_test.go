@@ -65,12 +65,15 @@ func TestContract(t *testing.T) {
 				net.cut("", false)
 				// The client connects again at a pace by its clock, for which most of
 				// these tests do not care.
+				ended := make(chan struct{})
 				go func() {
+					defer close(ended)
 					for t.Context().Err() == nil {
 						time.Sleep(time.Millisecond)
 						clk.Advance(10 * time.Millisecond)
 					}
 				}()
+				t.Cleanup(func() { <-ended })
 			},
 			Mute: net.hush,
 			RefuseSignIn: func(refuse bool) {
