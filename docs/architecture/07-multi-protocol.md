@@ -842,7 +842,7 @@ Each request of a plan runs on the leg of the subgraph's Upstream like any other
 | Method and path | A `POST` to the path of the subgraph's `url` ([Supergraph](#supergraph)), without a query string. An Upstream-scoped `transform.request` sets another path, or a parameter |
 | Body | One `application/json` object with `query` and, where the plan has any, `variables`, without a content coding. A variable without a value is left out, never null. The client's body and trailers stay behind |
 | Header fields | Those of the client's request as the Policies of the Route left them, `Authorization` included, the same ones for every subgraph. Those about its body, a range or a response that it has stay behind, as for a [fixed operation](#fixed-operations), and `Accept` names both media types of a GraphQL result. A Policy of an Upstream removes what its service must not get |
-| Retries | As for any `POST`, `retryOn` retries only `connect` errors by default. The Upstream of a subgraph that serves no mutation can set it wider |
+| [Retries](09-traffic-management-and-resilience.md#retries) | By default one that only reads is repeated as a `GET` is, although it is a `POST`, and one that runs a field of a mutation only after a `connect` error |
 | [Hedging](09-traffic-management-and-resilience.md#hedging) | Every request that only reads, although it is a `POST`, those for the entities in the result of a mutation too; never one that runs a field of a mutation |
 | In-flight unit | One of its own, beside that of the client's request, from its sending until its answer is read or the operation ends. At a full ceiling the request fails with `RZ-RT-005`, and not the operation |
 | Answer | Its result and its fields for caching count ([Results](#results)). No other header field, no trailer and no 103 of it reaches the client, and none of them waits in memory for the other answers. One that a Policy of the leg makes counts as the subgraph's own, or as [no answer](#errors-in-a-result) when it carries an error code |
@@ -944,7 +944,7 @@ A fixed operation runs and answers like one step of a composition ([Composition 
 | `document` | One query or mutation, never a subscription, that declares every variable it uses. Validation parses it, applies the Route's [operation limits](#depth-complexity-and-persisted-queries) and, with a supergraph, plans it: a refusal is RZ-CFG-005, at the online stage for a supergraph `image`. The Bundle holds it, so the Route's `trustedDocuments` need not |
 | `variables` | Each entry names a variable that the document declares, and each variable of a non-null type without a default has one, else RZ-CFG-005. An entry is CEL over the Base variables, its result sent as the variable's JSON value. An entry that reads `request.body` makes the request body a gate. A runtime error is 502 `RZ-RT-015`, and so is a value that JSON does not have, such as an infinity. An expression can repeat a part of the body for each of its elements, so the values take at most 4 times `limits.maxRequestBodyBytes` together (target), else 413 `RZ-RT-003`, and are reserved from `maxBufferedBytes` as they are written, else 503 `RZ-RT-004`. With a supergraph a value has to fit the type of its variable, and the operation may cost no more with the values of the request than the Route allows, else 400 `RZ-RT-033` |
 | `target` | A dot path of [Transform Policies](03-data-plane.md#transform-policies) into the result's `data`. A segment names a field that the `document` selects in that place, by its alias if it has one. After a field, a number or `*` stands for the elements of a list. A path that names nothing the `document` selects is RZ-CFG-005. With a supergraph a path also has to fit the types of its fields, checked at the online stage for a supergraph `image`. These are RZ-CFG-005 too: a field of a list without a number or `*` before it, a number or `*` where there is no list, and anything in an `Int`, `Float`, `String`, `Boolean`, `ID` or enum. A scalar that the supergraph defines may hold any JSON value, so every path into one passes. Without a supergraph nothing says which fields are lists, nor what is in a field without a selection set, so a wrong path there answers with null |
-| Request to an Upstream | A buffered `POST` of `application/json` to `/graphql`, which accepts a GraphQL result in either of its media types. The client's query string, body and trailers go no further, whatever a Policy made of them: they are there for the variables to read. Its header fields go on as the Policies left them, without those about its body, a range or a response that it has, such as `If-None-Match`. The Policies of the Upstream see this `POST`, its path and its body, and an Upstream-scoped `transform.request` with target `path` sets another path. As for any POST, `retryOn` retries only `connect` errors by default, so a query's Upstream sets it wider. The Route's `mirrors` get this `POST` ([Mirroring](09-traffic-management-and-resilience.md#mirroring)) |
+| Request to an Upstream | A buffered `POST` of `application/json` to `/graphql`, which accepts a GraphQL result in either of its media types. The client's query string, body and trailers go no further, whatever a Policy made of them: they are there for the variables to read. Its header fields go on as the Policies left them, without those about its body, a range or a response that it has, such as `If-None-Match`. The Policies of the Upstream see this `POST`, its path and its body, and an Upstream-scoped `transform.request` with target `path` sets another path. By default a query is [repeated](09-traffic-management-and-resilience.md#retries) as a `GET` is, and a mutation only after a `connect` error. The Route's `mirrors` get this `POST` ([Mirroring](09-traffic-management-and-resilience.md#mirroring)) |
 | Run on a supergraph | The [subgraph requests](#subgraph-requests) of its plan, the fields of a mutation one after the other. What the client sent beside header fields is for the variables here too. A subgraph that fails is an entry in the `errors` of the [result](#results), and a run without a result has its code, such as 504 `RZ-UP-003` |
 | Result | 200 with the value at `target` in the result's `data`, or all of `data` without a `target`, under the header fields of a merged response ([Merge rules](03-data-plane.md#merge-rules)). With a `*` in `target` the value is one list of what the elements have there. Null or nothing there is 200 with null |
 | Caching of the result of a mutation | `Cache-Control: no-store` alone, whatever the answers of the Upstream or the subgraphs say, with no field that some caches go by in place of it. So no cache in front of the Node gives the result to the next `GET`, which would then not run the mutation |
@@ -1255,7 +1255,7 @@ sequenceDiagram
 - **Pages.** The build of the pages writes each document that they send into the map of trusted documents, so nothing else runs. A page sends the hash of its document in a `GET`, which the Response Cache can answer, or in a `POST`.
 - **REST clients.** `product-rest` runs one fixed operation on the same supergraph, so one `GET` brings a product with its newest reviews.
 - **Failures.** The composed schema lets the `reviews` of a product be null. While that service is down or slow, a page gets the product with an error for its reviews, and a REST client gets it with `ruralz-partial: true`.
-- **Retries.** The supergraph has no mutation, so `retryOn` lets a Node send every request to a subgraph again, although each is a `POST`.
+- **Retries.** The supergraph has no mutation, so a Node sends every request to a subgraph again after a `reset` error or a 503, as it [repeats](09-traffic-management-and-resilience.md#retries) each GraphQL query by default.
 
 `examples/graphql-bundle/ruralz.yaml`:
 
@@ -1377,8 +1377,6 @@ spec:
   endpoints:
     - address: "products.shop.svc:4001"
   timeout: 2s
-  retries:                              # the graph has no mutation, so every request may be sent again
-    retryOn: 'error != null ? error.kind in ["connect", "reset"] : response.status == 503'
 ---
 apiVersion: ruralz/v1beta1
 kind: Upstream
@@ -1389,8 +1387,6 @@ spec:
   endpoints:
     - address: "reviews.shop.svc:4002"
   timeout: 1s                           # a product without its reviews is worth more than a late one
-  retries:
-    retryOn: 'error != null ? error.kind in ["connect", "reset"] : response.status == 503'
 ```
 
 `examples/graphql-bundle/graphql/documents.json`, each document under its SHA-256:

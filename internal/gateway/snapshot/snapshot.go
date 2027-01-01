@@ -667,9 +667,9 @@ type Outbound struct {
 	// all in memory, and the Policies of an Upstream read them in the place of the
 	// client's (filter.Leg.Body).
 	Own bool
-	// Idempotency says whether the request may be hedged. A Forwarder of GraphQL sets
-	// it by the type of the operation, which the method does not tell. What a
-	// transcoded request was made into has its own (Sent.Idempotency).
+	// Idempotency says whether the request may be hedged, and repeated by default. A
+	// Forwarder of GraphQL sets it by the type of the operation, which the method does
+	// not tell. What a transcoded request was made into has its own (Sent.Idempotency).
 	Idempotency Idempotency
 	// Written has the parameters of the request's query string that Policies
 	// wrote (filter.Message.EditQuery), whatever the client sent, for a
@@ -843,8 +843,8 @@ type MessageMemory interface {
 	Release(n int64)
 }
 
-// Idempotency says whether an Upstream may get a request twice. A hedge asks that of
-// every request, and the default retryOn of a unary call
+// Idempotency says whether an Upstream may get a request twice. Hedging and the
+// default retryOn ask that of every request
 // (docs/architecture/09-traffic-management-and-resilience.md "Retries" and "Hedging").
 type Idempotency uint8
 

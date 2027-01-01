@@ -136,7 +136,7 @@ func (p *PassThrough) answer(ctx context.Context, o *snapshot.Outbound, t *opera
 }
 
 // settle ends the checks and makes the request what its leg sends, a subscription too. Of
-// what goes out, the Upstream may get a query twice at the same time, whatever its method.
+// what goes out, the Upstream may get a query twice, whatever its method.
 func (p *PassThrough) settle(ctx context.Context, o *snapshot.Outbound) error {
 	x := o.X
 	r, err := decoded(o)
@@ -168,8 +168,8 @@ func (p *PassThrough) settle(ctx context.Context, o *snapshot.Outbound) error {
 	return err
 }
 
-// idempotencyOf returns whether a service may get an operation of the type typ twice at
-// the same time: a query alone.
+// idempotencyOf returns whether a service may get an operation of the type typ twice, one
+// after the other or at the same time: a query alone.
 func idempotencyOf(typ syntax.OperationType) snapshot.Idempotency {
 	return snapshot.IdempotentIf(typ == syntax.Query)
 }

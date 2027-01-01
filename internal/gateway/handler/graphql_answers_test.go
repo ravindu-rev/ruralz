@@ -207,7 +207,7 @@ func TestAnswerOfAPolicyKeepsItsStatus(t *testing.T) {
 		{name: "words of its own before the service", talks: says(phase.OnRequestBody, http.StatusForbidden), status: http.StatusForbidden, body: own, contentType: "application/json"},
 		{name: "words of its own with status 200", talks: says(phase.OnRequestBody, http.StatusOK), status: http.StatusOK, body: own, contentType: "application/json"},
 		{name: "words of its own in the place of a result", talks: says(phase.OnResponse, http.StatusForbidden), status: http.StatusForbidden, body: own, contentType: "application/json"},
-		{name: "a service that nobody reaches", talks: talks{answer: func(sent) reply { return reply{err: errors.New("reset")} }}, status: http.StatusBadGateway, code: "RZ-UP-004"},
+		{name: "a service that nobody reaches", talks: talks{answer: func(sent) reply { return reply{err: errors.New("reset")} }}, status: http.StatusBadGateway, code: "RZ-UP-007"},
 		{name: "a page of the service", talks: talks{answer: func(sent) reply { return page }}, status: page.status, body: page.body, contentType: "text/html"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

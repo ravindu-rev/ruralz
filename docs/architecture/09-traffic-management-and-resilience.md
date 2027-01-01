@@ -143,7 +143,7 @@ The defaults follow. A static default is a schema default; a computed default, t
 | `Upstream.spec.timeout` | The Route's `timeout` (target) |
 | `retries.perTryTimeout` | Leg time left divided by (retries left + 1) (target) |
 | `retries.attempts` | 1 retry |
-| `retries.retryOn` | By the [method of the leg](#retries): GET, HEAD, OPTIONS, PUT, DELETE: `connect` or `reset` errors, or 503; other methods: `connect` errors. A unary gRPC call whose method [may run twice](#retries) is treated as a GET is. Of a `nats` or `mqtt` Upstream, whatever the method: `connect`, `reset`, `timeout` or `refused` errors; a `kafka` Upstream takes none, since [its client repeats](07-multi-protocol.md#attempts-and-duplicates) |
+| `retries.retryOn` | By the [method of the leg](#retries): GET, HEAD, OPTIONS, PUT, DELETE: `connect` or `reset` errors, or 503; other methods: `connect` errors. A GraphQL query and a unary gRPC call whose method may run twice [are treated](#retries) as a GET is. Of a `nats` or `mqtt` Upstream, whatever the method: `connect`, `reset`, `timeout` or `refused` errors; a `kafka` Upstream takes none, since [its client repeats](07-multi-protocol.md#attempts-and-duplicates) |
 | `retries.backoff`; `retries.budget` | `base` 25 ms, `max` 250 ms; `percent` 20, `min` 3 (target) |
 | `retries.hedgeDelay` | None, so there are no [hedges](#hedging) |
 | `circuitBreaker.failureWhen` | `error != null \|\| response.status in [502, 503, 504]` |
@@ -156,7 +156,7 @@ OQ-data-plane-10: a fixed 60 s inter-chunk idle limit is recommended (target).
 
 ### Retries
 
-`retries.attempts` counts retries: `attempts: 2` allows three attempts, a [hedge](#hedging) among them. A composition step or a [fixed GraphQL operation](07-multi-protocol.md#fixed-operations) or a [request to a subgraph](07-multi-protocol.md#subgraph-requests) may send another method than the client did. `request.method` in `retryOn` and `failureWhen` is the one that the leg sends, so a POST that a GET caused is not retried as a GET. Where a Route [transcodes](07-multi-protocol.md#httpjson-transcoding-and-reflection), the leg sends the client's request in another protocol, so the method is the client's: a GET that becomes a call is a GET there, and a call is a POST, whichever method its request has. A retry needs `retryOn` true (a runtime error means no retry) and all of:
+`retries.attempts` counts retries: `attempts: 2` allows three attempts, a [hedge](#hedging) among them. A composition step or a [fixed GraphQL operation](07-multi-protocol.md#fixed-operations) or a [request to a subgraph](07-multi-protocol.md#subgraph-requests) may send another method than the client did. `request.method` in `retryOn` and `failureWhen` is the one that the leg sends, so for an expression a POST that a GET caused is a POST. Where a Route [transcodes](07-multi-protocol.md#httpjson-transcoding-and-reflection), the leg sends the client's request in another protocol, so the method is the client's: a GET that becomes a call is a GET there, and a call is a POST, whichever method its request has. A retry needs `retryOn` true (a runtime error means no retry) and all of:
 
 1. A replayable body, empty or buffered within the `onRequestBody` cap, nothing committed.
 2. Attempts and deadline left.
@@ -173,17 +173,22 @@ retries:
     : (response.status == 503 && request.method in ["GET", "HEAD", "OPTIONS", "PUT", "DELETE"])
 ```
 
-The default does one thing more, which no expression can, since none reads descriptors. It repeats a unary gRPC call as a GET when its method may run twice: when the descriptors of the Upstream give the method the `idempotency_level` `NO_SIDE_EFFECTS` or `IDEMPOTENT`.
+The default does one thing more, which no expression can, since none reads descriptors or a GraphQL operation. It repeats what may run twice as it repeats a GET, although it is a `POST`:
+
+- A unary gRPC call when the descriptors of the Upstream give its method the `idempotency_level` `NO_SIDE_EFFECTS` or `IDEMPOTENT`.
+- A GraphQL query, also that of a [fixed operation](07-multi-protocol.md#fixed-operations) and a [request to a subgraph](07-multi-protocol.md#subgraph-requests) that runs no field of a mutation.
 
 | What the leg sends | Repeated after a `connect` error | Repeated after a `reset` error and a 503, which `UNAVAILABLE` is |
 |---|---|---|
-| A request to an `http` or `graphql` Upstream | Always | By its method: GET, HEAD, OPTIONS, PUT and DELETE |
+| A GraphQL query | Always | Always |
+| A GraphQL mutation | Always | Never |
+| Any other request to an `http` or `graphql` Upstream | Always | By its method: GET, HEAD, OPTIONS, PUT and DELETE |
 | A [unary call](07-multi-protocol.md#method-types-retries-and-balancing) | Always | If its method may run twice |
 | A call that an HTTP request became | Always | If its method may run twice, or by the HTTP method of the request |
 | A request to an `http` Upstream that a call became | Always | If the method that the client calls may run twice, whatever HTTP method its rule has; a Connect GET always |
 | A stream, and any call to an Upstream without descriptors | Always | Never |
 
-How a unary call ended decides, and not whether response headers came before that, since the client gets nothing of the call until its end. A `retryOn` that the Upstream sets decides alone, whatever the level of a method is. A repeated call counts for `attempts` and the [retry budget](#retry-budget) as every other request does.
+How a unary call ended decides, and not whether response headers came before that, since the client gets nothing of the call until its end. A `retryOn` that the Upstream sets decides alone, whatever the level of a method is and whatever a GraphQL operation does. What is repeated counts for `attempts` and the [retry budget](#retry-budget) as a GET does.
 
 Before each retry the leg waits a random time between none and a bound, or a `Retry-After` that is longer. `retries.backoff` sets the bound: `base` before the first retry, twice as much before each further one, and never more than `max`, by default 25 ms and 250 ms (target). A `base` or `max` of zero, with which no retry would wait, and a `base` above `max` are RZ-CFG-005.
 
@@ -233,7 +238,7 @@ Otherwise the first attempt goes on by itself. Each of the two has a `retries.pe
 | `onUpstreamResponseHeaders` of a Policy fails closed over an answer | 502 `RZ-RT-012` at once | Judge that attempt, by its answer | Counts the leg once, by that answer |
 | The client leaves with both running | Nothing | Judge neither | Counts nothing |
 
-By default a 503 would be repeated, so it decides nothing while the other attempt runs, for a [gRPC call](#retries) as for a GET. One to a GraphQL query sent by `POST` counts as any other answer, since the default `retryOn` repeats such a query after `connect` errors alone. An Upstream that hedges such queries SHOULD set a `retryOn` that names the answers to repeat.
+By default a 503 would be repeated for everything that is hedged, a GraphQL query sent by `POST` and a [gRPC call](#retries) as well as a GET, so it decides nothing while the other attempt runs.
 
 **The attempt that lost** is canceled at once, which resets its stream or closes its HTTP/1.1 connection. Its slot and its place at its Endpoint are free from then on, and an answer that it gets all the same is closed unread. It says nothing about its Endpoint: the breaker, ejection and stall detection pass over it, `ruralz_upstream_attempts_total` leaves it out, and its span has no error. An Endpoint that answers nobody is thus found by the attempts that no hedge beats, so an Upstream with a `hedgeDelay` below `healthCheck.stallTimeout` SHOULD have `healthCheck.active`.
 

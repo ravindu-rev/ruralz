@@ -266,7 +266,10 @@ func toUpstream(upstream string) string { return "  upstreams: [{name: " + upstr
 //     each;
 //   - /orders/ is that of two Routes with the Response Cache, one with a fixed query and,
 //     for the requests with changeField, one with a fixed mutation;
-//   - /mirrored/graphql and /mirrored-product/, with a fixed operation, have a mirror.
+//   - /mirrored/graphql and /mirrored-product/, with a fixed operation, have a mirror;
+//   - /repeated/graphql goes to an Upstream with the retries that every one has by
+//     default, and so do /repeated-query/ and /repeated-change/, with a fixed query and a
+//     fixed mutation.
 func (n *operationNode) bundle() []byte {
 	var b graphQLBundle
 	b.gateway("operations", "  policies: [{name: shallow}]\n"+n.telemetry)
@@ -326,6 +329,11 @@ func (n *operationNode) bundle() []byte {
 	const orders = `path: {template: "/orders/{id}"}`
 	b.route("orders", orders, toUpstream("graphql-h1")+runs("query Get"), "keep")
 	b.route("changed-orders", orders+", headers: [{name: "+changeField+", present: true}]", toUpstream("graphql-h1")+runs("mutation Change"), "keep")
+	// No leg counts as a failure, which would open the breaker.
+	b.upstream("repeated", "graphql", n.origin.addr(upH1), "\n  circuitBreaker: {failureWhen: 'false'}")
+	b.route("repeated", "path: {prefix: /repeated/}", toUpstream("repeated"))
+	b.route("repeated-query", `path: {template: "/repeated-query/{id}"}`, toUpstream("repeated")+runs("query Get"))
+	b.route("repeated-change", `path: {template: "/repeated-change/{id}"}`, toUpstream("repeated")+runs("mutation Change"))
 	return []byte(b.text.String())
 }
 
@@ -430,6 +438,7 @@ func TestOperations(t *testing.T) {
 		{"the Response Cache", graphQLDoc, caseCachedOperation},
 		{"fixed mutations beside the Response Cache", graphQLFixed, caseCachedMutation},
 		{"mirrors of operations", routesDoc + "#mirroring", caseMirroredOperations},
+		{"the retries of a default Upstream", routesDoc + "#retries", caseRepeatedOperations},
 		{"documents that clients leave on the Node", graphQLRules, casePersisted},
 		{"clients that leave them at once", graphQLRules, casePersistedAtOnce},
 		{"more documents than the Node keeps", graphQLRules, casePersistedOverflow},
@@ -568,6 +577,49 @@ func caseIntrospectionLists(t *testing.T, n *operationNode) {
 			}
 			if got := n.origin.requests(id); len(got) != 0 {
 				t.Errorf("the service got %+v of a %s", got, how)
+			}
+		}
+	})
+}
+
+// caseRepeatedOperations checks the retries that an Upstream has by default, which go by
+// what an operation does: a query whose first request gets a 503 is sent once more, in a
+// POST as in a GET, and that of a fixed operation as well. A mutation is not, so its client
+// gets that answer, and for a fixed one an error of the Node, though it asked with a GET.
+func caseRepeatedOperations(t *testing.T, n *operationNode) {
+	const path, answer = "/repeated/" + bGraphQL, `{"data":{"product":{"id":"7"}}}`
+	post := func(document string) request {
+		return request{Method: http.MethodPost, Target: path, Header: [][2]string{{"Content-Type", jsonType}}, Body: []byte(operationBody(document))}
+	}
+	eachProto(t, protos(), func(t *testing.T, p proto) {
+		ctx := guard(t, exchangeGuard)
+		for _, c := range []struct {
+			name          string
+			r             request
+			status, asked int
+		}{
+			{"a query in a POST", post("{me}"), http.StatusOK, 2},
+			{"a query in a GET", request{Target: path + "?query={me}"}, http.StatusOK, 2},
+			{"a mutation", post("mutation{pay}"), http.StatusServiceUnavailable, 1},
+			{"a fixed query", request{Target: "/repeated-query/7"}, http.StatusOK, 2},
+			{"a fixed mutation", request{Target: "/repeated-change/7"}, http.StatusBadGateway, 1},
+		} {
+			id := n.origin.newCase()
+			n.origin.answers(id, given{flaky: true, status: http.StatusOK, header: http.Header{"Content-Type": {resultType}}, body: answer})
+			c.r.Header = withCase(id, c.r.Header...)
+			var r *response
+			// A retry waits for its backoff on the Node clock.
+			if err := advancing(ctx, n.top, func() error { r = n.do(t, p, c.r); return nil }); err != nil {
+				t.Fatal(err)
+			}
+			got := n.origin.requests(id)
+			if r.Status != c.status || len(got) != c.asked {
+				t.Errorf("%s: response %v after %d requests to the service, want %d after %d", c.name, r, len(got), c.status, c.asked)
+			}
+			for _, s := range got {
+				if s.Method != got[0].Method || s.RequestURI != got[0].RequestURI || !bytes.Equal(s.Body, got[0].Body) {
+					t.Errorf("%s: the service got %s %s with %s, want the request %s %s with %s again", c.name, s.Method, s.RequestURI, s.Body, got[0].Method, got[0].RequestURI, got[0].Body)
+				}
 			}
 		}
 	})

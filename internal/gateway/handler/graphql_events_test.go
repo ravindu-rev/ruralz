@@ -297,7 +297,7 @@ func TestSessionEventStream(t *testing.T) {
 // TestSessionAnswers covers the one result of a query or of a mutation, which comes out
 // of the answer of its service: a result with data goes out as it is and the operation is
 // complete, one with errors alone ends it as refused, and an answer that is no result is
-// one of the Node's errors.
+// one of the Node's errors. The Upstream asks once.
 func TestSessionAnswers(t *testing.T) {
 	media := func(status int, typ, body string) reply {
 		return reply{status: status, header: http.Header{"Content-Type": {typ}}, body: body}
@@ -326,7 +326,7 @@ func TestSessionAnswers(t *testing.T) {
 	} {
 		for _, document := range []string{me, "mutation{pay}"} {
 			t.Run(tt.name+" for "+document, func(t *testing.T) {
-				n := talks{edge: smallChunks}.open(t)
+				n := talks{edge: smallChunks, upstream: "  retries: {attempts: 0}\n"}.open(t)
 				defer n.resting()()
 				g := n.meet()
 				others := g.subscribed("w")[0]
@@ -337,6 +337,52 @@ func TestSessionAnswers(t *testing.T) {
 				done()
 			})
 		}
+	}
+}
+
+// TestSessionOperationRetries covers what is sent again of the operations of a session
+// (docs/architecture/09-traffic-management-and-resilience.md "Retries"), each of which has
+// requests of its own whose first ends with a reset or a 503: a query comes again, and a
+// mutation does not.
+func TestSessionOperationRetries(t *testing.T) {
+	const pay = "mutation{pay}"
+	reset, busy := reply{err: errors.New("reset")}, reply{status: http.StatusServiceUnavailable}
+	for _, tt := range []struct {
+		name, document string
+		first          reply
+		sent           int
+		hears          []string
+	}{
+		{"a query that a reset ended", me, reset, 2, []string{gets("a", mine), ended("a")}},
+		{"a query with a 503", me, busy, 2, []string{gets("a", mine), ended("a")}},
+		{"a mutation that a reset ended", pay, reset, 1, []string{denied("a", "RZ-UP-004", "Bad Gateway")}},
+		{"a mutation with a 503", pay, busy, 1, []string{noAnswer}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			attempts := 0
+			n := talks{answer: func(sent) reply {
+				if attempts++; attempts == 1 {
+					return tt.first
+				}
+				return jsonReply(mine)
+			}}.open(t)
+			defer n.resting()()
+			g := n.meet()
+			n.ups.take()
+			g.tells(begins("a", tt.document))
+			g.hears(tt.hears...)
+			got := n.ups.take()
+			if len(got) != tt.sent {
+				t.Fatalf("the service got %d requests, want %d", len(got), tt.sent)
+			}
+			for _, s := range got {
+				if s.method != http.MethodPost || s.body != got[0].body {
+					t.Errorf("an attempt sent %s %s, want the POST of %s", s.method, s.body, got[0].body)
+				}
+			}
+			g.leaves()
+			g.wantRecord(1000, "")
+		})
 	}
 }
 
@@ -380,7 +426,7 @@ func TestSessionOperationLog(t *testing.T) {
 	}.open(t)
 	g := n.meet()
 	for _, tt := range []struct{ document, hears string }{
-		{"{gone}", denied("a", "RZ-UP-004", "Bad Gateway")},
+		{"{gone}", denied("a", "RZ-UP-007", "Bad Gateway")},
 		{"{page}", denied("a", "RZ-UP-011", "the service answered with an error status and no result")},
 		{"{none}", messageOf("error", "a", `[{"message":"`+secret+`"}]`)},
 		{"{a:me{id}}", messageOf("error", "a", "["+errorAt("the operation has 1 alias, over the limit of 0", 1)+"]")},
@@ -402,7 +448,7 @@ func TestSessionOperationLog(t *testing.T) {
 	services[1].left()
 	g.leaves()
 	check(n, lines("graphql",
-		"upstream=shop error=RZ-UP-004: upstream reset error: reset",
+		"upstream=shop error=RZ-UP-007: upstream reset error: reset",
 		"upstream=shop error=RZ-UP-011: the service answered with an error status and no result: "+
 			"RZ-RT-015: the answer to the operation is not strict JSON",
 		"error=RZ-RT-033: graphql: a Policy has refused the operation",

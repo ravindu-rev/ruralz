@@ -1,0 +1,8 @@
+{
+  "level": 4,
+  "digests": {
+    "-": "sha256:f003febf6e7c055b1795d3f92d7b3431b2516fdf7703f74c68985cd6674afeb9",
+    "prod": "sha256:f003febf6e7c055b1795d3f92d7b3431b2516fdf7703f74c68985cd6674afeb9",
+    "staging": "sha256:f003febf6e7c055b1795d3f92d7b3431b2516fdf7703f74c68985cd6674afeb9"
+  }
+}

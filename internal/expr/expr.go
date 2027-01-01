@@ -603,7 +603,8 @@ type Compiler interface {
 // circuitBreaker.failureWhen when the field is absent (runtime rule,
 // docs/architecture/09-traffic-management-and-resilience.md "Retries" and
 // "Circuit breakers"). Without the field a unary call is also repeated by the
-// idempotency level of its method, which no expression can read.
+// idempotency level of its method, and a GraphQL query whatever its method, which no
+// expression can read.
 const (
 	DefaultRetryOn     = `error != null ? (error.kind == "connect" || (error.kind == "reset" && request.method in ["GET", "HEAD", "OPTIONS", "PUT", "DELETE"])) : (response.status == 503 && request.method in ["GET", "HEAD", "OPTIONS", "PUT", "DELETE"])`
 	DefaultFailureWhen = `error != null || response.status in [502, 503, 504]`

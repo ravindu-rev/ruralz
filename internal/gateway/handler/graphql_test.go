@@ -215,7 +215,7 @@ func TestGraphQLProtocol(t *testing.T) {
 		{"an operation over HTTP/2", overVersion(ask("/graphql", query), 2, 0), jsonReply(`{"data":{}}`), http.StatusOK, "", emit.ProtoGraphQL, emit.OriginUpstream, `h3=":443"`},
 		{"an operation over HTTP/3", overVersion(ask("/graphql", query), 3, 0), jsonReply(`{"data":{}}`), http.StatusOK, "", emit.ProtoGraphQL, emit.OriginUpstream, ""},
 		{"an operation that the checks refuse", ask("/graphql", operation("{me{", "")), reply{}, http.StatusBadRequest, "RZ-RT-033", emit.ProtoGraphQL, emit.OriginNode, `h3=":443"`},
-		{"an Upstream that fails", ask("/graphql", query), reply{err: errors.New("reset")}, http.StatusBadGateway, "RZ-UP-004", emit.ProtoGraphQL, emit.OriginDependency, `h3=":443"`},
+		{"an Upstream that fails", ask("/graphql", query), reply{err: errors.New("reset")}, http.StatusBadGateway, "RZ-UP-007", emit.ProtoGraphQL, emit.OriginDependency, `h3=":443"`},
 		{"a handshake without a key", upgrade("/graphql", ""), reply{}, http.StatusBadRequest, "RZ-RT-017", emit.ProtoGraphQL, emit.OriginNode, `h3=":443"`},
 		{
 			"a result that is an event stream", overVersion(ask("/graphql", query), 3, 0),
@@ -325,25 +325,32 @@ func TestGraphQLRequestForms(t *testing.T) {
 
 // TestGraphQLRetries covers what the leg of an operation sends again
 // (docs/architecture/09-traffic-management-and-resilience.md "Retries"): by default
-// a GET that a reset or a 503 ended, since it changes nothing, and a POST that no
-// Upstream received, whatever its operation is; with a retryOn of the Upstream
-// what that says. Every attempt sends the same request.
+// a query that a reset or a 503 ended, by GET and by POST, since it changes nothing, and
+// what no Upstream received, whatever its operation is; with a retryOn of the Upstream
+// what that says alone. Every attempt sends the same request.
 func TestGraphQLRetries(t *testing.T) {
+	const query, mutation = "{ me { id } }", "mutation { pay { id } }"
+	texts := map[string]string{query: "query{me{id}}", mutation: "mutation{pay{id}}"}
 	reset, unreached := reply{err: errors.New("reset")}, reply{err: &net.OpError{Op: "dial", Err: errors.New("refused")}}
 	busy := reply{status: http.StatusServiceUnavailable}
 	for _, tt := range []struct {
-		name, method string
-		first        reply
-		upstream     string
-		sent, status int
+		name, method, document string
+		first                  reply
+		upstream               string
+		sent, status           int
 	}{
-		{"a GET that a reset ended", "GET", reset, "", 2, http.StatusOK},
-		{"a GET with a 503", "GET", busy, "", 2, http.StatusOK},
-		{"a POST that no Upstream received", "POST", unreached, "", 2, http.StatusOK},
-		{"a POST that a reset ended", "POST", reset, "", 1, http.StatusBadGateway},
-		{"a POST with a 503", "POST", busy, "", 1, http.StatusServiceUnavailable},
-		{"a POST with a 503 that the Upstream retries on", "POST", busy, "  retries:\n    retryOn: response.status == 503\n", 2, http.StatusOK},
-		{"a GET that the Upstream never retries", "GET", busy, "  retries:\n    attempts: 0\n", 1, http.StatusServiceUnavailable},
+		{"a query by GET that a reset ended", "GET", query, reset, "", 2, http.StatusOK},
+		{"a query by GET with a 503", "GET", query, busy, "", 2, http.StatusOK},
+		{"a query by POST that a reset ended", "POST", query, reset, "", 2, http.StatusOK},
+		{"a query by POST with a 503", "POST", query, busy, "", 2, http.StatusOK},
+		{"a query by POST that no Upstream received", "POST", query, unreached, "", 2, http.StatusOK},
+		{"a mutation that a reset ended", "POST", mutation, reset, "", 1, http.StatusBadGateway},
+		{"a mutation with a 503", "POST", mutation, busy, "", 1, http.StatusServiceUnavailable},
+		{"a mutation that no Upstream received", "POST", mutation, unreached, "", 2, http.StatusOK},
+		{"a mutation with a 503 that the Upstream retries on", "POST", mutation, busy, "  retries:\n    retryOn: response.status == 503\n", 2, http.StatusOK},
+		{"a query by POST at an Upstream that retries a GET alone", "POST", query, busy, "  retries:\n    retryOn: response.status == 503 && request.method == 'GET'\n", 1, http.StatusServiceUnavailable},
+		{"a query by GET that the Upstream never retries", "GET", query, busy, "  retries:\n    attempts: 0\n", 1, http.StatusServiceUnavailable},
+		{"a query by POST that the Upstream never retries", "POST", query, busy, "  retries:\n    attempts: 0\n", 1, http.StatusServiceUnavailable},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			attempts := 0
@@ -354,11 +361,11 @@ func TestGraphQLRetries(t *testing.T) {
 				return jsonReply(`{"data":{}}`)
 			})
 			n.apply(nil, edge(""), graphUpstream("shop", tt.upstream), graphRoute("graphql", ""))
-			ask := n.request("POST", "/graphql", operation("{ me { id } }", ""), "Content-Type", "application/json")
-			want := sent{method: "POST", uri: "/graphql", body: operation("query{me{id}}", "")}
+			ask := n.request("POST", "/graphql", operation(tt.document, ""), "Content-Type", "application/json")
+			want := sent{method: "POST", uri: "/graphql", body: operation(texts[tt.document], "")}
 			if tt.method == "GET" {
-				ask = n.request("GET", "/graphql?query="+url.QueryEscape("{ me { id } }"), "")
-				want = sent{method: "GET", uri: "/graphql?query=" + url.QueryEscape("query{me{id}}")}
+				ask = n.request("GET", "/graphql?query="+url.QueryEscape(tt.document), "")
+				want = sent{method: "GET", uri: "/graphql?query=" + url.QueryEscape(texts[tt.document])}
 			}
 			res := n.do(ask)
 			got := n.ups.take()

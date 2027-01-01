@@ -279,7 +279,7 @@ type Retries struct {
 	Attempts *int32 `json:"attempts,omitempty"`
 	// PerTryTimeout is the deadline of each attempt; default the leg time left divided by the retries left plus one.
 	PerTryTimeout *Duration `json:"perTryTimeout,omitempty"`
-	// RetryOn decides whether an attempt is retried; default a method-dependent rule over connect and reset errors and status 503, under which a unary call to a grpc method that the descriptors call idempotent counts as a GET.
+	// RetryOn decides whether an attempt is retried; default a method-dependent rule over connect and reset errors and status 503, under which a GraphQL query and a unary call to a grpc method that the descriptors call idempotent count as a GET.
 	// +ruralz:cel=request,response,error,attempt,upstream:bool
 	RetryOn string `json:"retryOn,omitempty"`
 	// Backoff bounds the wait before each retry, a random time up to its bound.

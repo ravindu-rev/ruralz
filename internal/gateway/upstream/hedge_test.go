@@ -668,11 +668,11 @@ func TestHedgeOutcomes(t *testing.T) {
 			want: ledger{answer: `202 "{b}" from ` + epB, attempts: 2, counted: []string{"503", "200"}, retries: 1, won: 1, legs: 1, errors: []int{1, 0}},
 		},
 		{
-			name: "a 503 to a GraphQL query by POST decides",
+			name: "a GraphQL query by POST gets 503 while the hedge runs",
 			edit: protocol(v1alpha1.UpstreamProtocolGraphQL),
 			out:  queried(http.MethodPost, snapshot.Idempotent),
-			ends: []end{{first, unavailable("a")}},
-			want: ledger{answer: `503 "a" from ` + epA, attempts: 2, counted: []string{"503"}, retries: 1, lost: 1, legs: 1, failed: 1, errors: []int{1, 0}},
+			ends: []end{{first, unavailable("a")}, {hedge, ok("b")}},
+			want: ledger{answer: `200 "b" from ` + epB, attempts: 2, counted: []string{"503", "200"}, retries: 1, won: 1, legs: 1, errors: []int{1, 0}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

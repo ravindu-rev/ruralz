@@ -259,7 +259,7 @@ func TestSessionOperationReasons(t *testing.T) {
 		}, want: "refused=1"},
 
 		{name: "a Policy of the Upstream", talks: atService, play: asks(denied("a", "RZ-PLG-002", "Forbidden")), want: "failed=1 query=[0]"},
-		{name: "a service out of reach", talks: talks{answer: func(sent) reply { return reply{err: errors.New("reset")} }}, play: asks(denied("a", "RZ-UP-004", "Bad Gateway")), want: "failed=1 query=[0]"},
+		{name: "a service out of reach", talks: talks{answer: func(sent) reply { return reply{err: errors.New("reset")} }}, play: asks(denied("a", "RZ-UP-007", "Bad Gateway")), want: "failed=1 query=[0]"},
 		{name: "a service without a result", talks: talks{answer: func(sent) reply { return jsonReply(`{}`) }}, play: asks(denied("a", "RZ-RT-015", "the answer to the operation is no GraphQL result: it has neither data nor errors")), want: "failed=1 query=[0]"},
 		{name: "a Policy that ends the operation with a code", talks: chunked("", func(c filter.Chunk) filter.Result { c.End(stop); return filter.Next() }), play: asks(gets("a", mine), denied("a", stop, "Too Many Requests")), want: "failed=1 query=[0]"},
 		{name: "a Policy that cannot decide", talks: chunked("", func(filter.Chunk) filter.Result { return filter.Undecided("", errors.New("no decision")) }), play: asks(denied("a", "RZ-PLG-001", "Bad Gateway")), want: "failed=1 query=[0]"},
@@ -359,7 +359,7 @@ func TestSessionOperationCountsAtItsEnd(t *testing.T) {
 	ops.want(t, "completed=1 refused=1 subscription=[3]")
 	n.ups.answer = func(sent) reply { return reply{err: errors.New("reset")} }
 	g.tells(begins("a", me))
-	g.hears(denied("a", "RZ-UP-004", "Bad Gateway"))
+	g.hears(denied("a", "RZ-UP-007", "Bad Gateway"))
 	const all = "completed=1 refused=1 failed=1 query=[0] subscription=[3]"
 	ops.want(t, all)
 	g.leaves()

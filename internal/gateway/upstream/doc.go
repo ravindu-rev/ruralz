@@ -136,7 +136,7 @@
 // and failureWhen run natively (TestNativeDefaultsEqualCEL holds them equal
 // to their CEL sources), and the default retryOn also repeats a unary call
 // that the Upstream may get twice by its descriptors, which no CEL source
-// can say (legState.retryCall). onUpstreamResponseHeaders runs for every attempt
+// can say (legState.retryAsGet). onUpstreamResponseHeaders runs for every attempt
 // that was sent: with the response, or without one (filter.Leg.Response
 // nil, filter.Leg.ErrorKind set) on the leg's context, so a Filter can ask
 // for a retry or a Provider Fallback on a failed attempt too. After it,

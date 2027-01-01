@@ -629,8 +629,8 @@ func TestSessionQuota(t *testing.T) {
 	answer := n.ups.answer
 	n.ups.answer = func(sent) reply { return reply{err: errors.New("reset")} }
 	g.tells(begins("a", me))
-	g.hears(denied("a", "RZ-UP-004", "Bad Gateway"))
-	settled("a query without an answer", filter.Final{Status: http.StatusBadGateway, Code: "RZ-UP-004", Committed: true, UpstreamReached: true})
+	g.hears(denied("a", "RZ-UP-007", "Bad Gateway"))
+	settled("a query without an answer", filter.Final{Status: http.StatusBadGateway, Code: "RZ-UP-007", Committed: true, UpstreamReached: true})
 	g.leaves()
 	settled("the session", filter.Final{Status: http.StatusSwitchingProtocols, Committed: true, UpstreamReached: true})
 

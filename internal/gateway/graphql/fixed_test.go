@@ -128,8 +128,8 @@ func TestFixedLeg(t *testing.T) {
 	}
 }
 
-// TestFixedIdempotency covers which fixed operations an Upstream may get twice at the
-// same time, all of them by POST: the queries.
+// TestFixedIdempotency covers which fixed operations an Upstream may get twice, all of
+// them by POST: the queries.
 func TestFixedIdempotency(t *testing.T) {
 	for document, want := range map[string]snapshot.Idempotency{"{a}": snapshot.Idempotent, "query Q{a}": snapshot.Idempotent, "mutation{a}": snapshot.NotIdempotent} {
 		op, err := gql.ParseFixed(document)

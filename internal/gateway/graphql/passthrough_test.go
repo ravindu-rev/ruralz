@@ -322,10 +322,10 @@ func TestChangedRequest(t *testing.T) {
 	})
 }
 
-// TestIdempotentOperations checks which operations an Upstream may get twice at the same
-// time: a query, by POST as well, and never a mutation. That is the type of the operation
-// that goes out, whatever the client had sent before a Policy changed it
-// (docs/architecture/09-traffic-management-and-resilience.md "Hedging").
+// TestIdempotentOperations checks which operations an Upstream may get twice: a query, by
+// POST as well, and never a mutation. That is the type of the operation that goes out,
+// whatever the client had sent before a Policy changed it
+// (docs/architecture/09-traffic-management-and-resilience.md "Retries" and "Hedging").
 func TestIdempotentOperations(t *testing.T) {
 	const query, mutation = `{"query":"{a}"}`, `{"query":"mutation{a}"}`
 	body := func(b string) func(filter.Exchange) error {

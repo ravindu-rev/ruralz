@@ -273,8 +273,8 @@ func TestSubgraphLeg(t *testing.T) {
 	}
 }
 
-// TestSubgraphIdempotency covers which requests to subgraphs may come there twice at the
-// same time: every query, be it for what a mutation returns, and never the mutation.
+// TestSubgraphIdempotency covers which requests to subgraphs may come there twice: every
+// query, be it for what a mutation returns, and never the mutation.
 func TestSubgraphIdempotency(t *testing.T) {
 	sdl, err := os.ReadFile(filepath.Join("..", "..", "graphql", "supergraph", "testdata", "v2-three.graphql"))
 	if err != nil {

@@ -76,9 +76,10 @@ func (res legResult) attempts(t *testing.T) int {
 
 // TestDefaultRetryOn: by default every request goes out again after an error of kind
 // connect, and those that the Upstream may get twice after one of kind reset and a 503 as
-// well: by the method of the client's request, or, for a unary call, by the idempotency
-// level that its method has at the Upstream. The expression that stands for the default
-// knows the method alone when an Upstream has it as its own.
+// well: by the method of the client's request, for a unary call by the idempotency level
+// that its method has at the Upstream, and a GraphQL query whatever its method. The
+// expression that stands for the default knows the method alone when an Upstream has it
+// as its own.
 func TestDefaultRetryOn(t *testing.T) {
 	graphql := protocol(v1alpha1.UpstreamProtocolGraphQL)
 	const never, twice, always = 0, 1, 2
@@ -115,7 +116,7 @@ func TestDefaultRetryOn(t *testing.T) {
 		{name: "POST", out: requested(http.MethodPost)},
 		{name: "PATCH", out: requested(http.MethodPatch)},
 		{name: "a GraphQL query by GET", edit: graphql, out: queried(http.MethodGet, snapshot.Idempotent), twice: true, method: true},
-		{name: "a GraphQL query by POST", edit: graphql, out: queried(http.MethodPost, snapshot.Idempotent)},
+		{name: "a GraphQL query by POST", edit: graphql, out: queried(http.MethodPost, snapshot.Idempotent), twice: true},
 		{name: "a GraphQL mutation", edit: graphql, out: queried(http.MethodPost, snapshot.NotIdempotent)},
 		{name: "a call whose method has a level", edit: described(procedure), out: called, twice: true},
 		{name: "a call whose method has none", edit: described(other), out: called},
@@ -202,7 +203,8 @@ func TestOwnRetryOnOfCalls(t *testing.T) {
 }
 
 // TestRepeatedCallCounts: a call that is repeated by its level takes of attempts and of
-// the retry budget what a GET takes, and so does one that becomes another request.
+// the retry budget what a GET takes, and so do one that becomes another request and a
+// GraphQL query that is a POST.
 func TestRepeatedCallCounts(t *testing.T) {
 	// made is how the client gets the answer that was made of a transcoded request.
 	plain := func(status int, text string) string { return fmt.Sprintf("%d %q", status, text) }
@@ -220,6 +222,7 @@ func TestRepeatedCallCounts(t *testing.T) {
 		{"a call", described(procedure), called, plain},
 		{"a POST that became a call", described(procedure), remade(http.MethodPost, http.MethodPost, snapshot.IdempotentByMethod), made},
 		{"a call that became a POST", nil, remade(http.MethodPost, http.MethodPost, snapshot.Idempotent), made},
+		{"a GraphQL query by POST", protocol(v1alpha1.UpstreamProtocolGraphQL), queried(http.MethodPost, snapshot.Idempotent), plain},
 	} {
 		for _, tc := range []struct {
 			name    string

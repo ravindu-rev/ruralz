@@ -60,7 +60,7 @@ type Config struct {
 	// RetryOn is the compiled retries.retryOn; nil runs the native form of
 	// expr.DefaultRetryOn (resilience.DefaultRetryOn), which
 	// TestNativeDefaultsEqualCEL holds equal to the compiled default, and repeats a
-	// unary call that the Upstream may get twice as well (legState.retryCall).
+	// unary call that the Upstream may get twice as well (legState.retryAsGet).
 	RetryOn expr.Program
 	// FailureWhen is the compiled circuitBreaker.failureWhen; nil runs the
 	// native form of expr.DefaultFailureWhen, held equal the same way.

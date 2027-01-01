@@ -2697,7 +2697,7 @@ spec:
                       pattern: "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
                       type: string
                     retryOn:
-                      description: "RetryOn decides whether an attempt is retried; default a method-dependent rule over connect and reset errors and status 503, under which a unary call to a grpc method that the descriptors call idempotent counts as a GET."
+                      description: "RetryOn decides whether an attempt is retried; default a method-dependent rule over connect and reset errors and status 503, under which a GraphQL query and a unary call to a grpc method that the descriptors call idempotent count as a GET."
                       minLength: 1
                       type: string
                   type: object
@@ -3706,7 +3706,7 @@ spec:
                       pattern: "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
                       type: string
                     retryOn:
-                      description: "RetryOn decides whether an attempt is retried; default a method-dependent rule over connect and reset errors and status 503, under which a unary call to a grpc method that the descriptors call idempotent counts as a GET."
+                      description: "RetryOn decides whether an attempt is retried; default a method-dependent rule over connect and reset errors and status 503, under which a GraphQL query and a unary call to a grpc method that the descriptors call idempotent count as a GET."
                       minLength: 1
                       type: string
                   type: object

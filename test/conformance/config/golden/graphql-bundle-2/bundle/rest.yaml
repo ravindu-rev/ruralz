@@ -1,0 +1,34 @@
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata:
+  name: product-rest
+spec:
+  match:
+    hosts: ["api.shop.example"]
+    path: {template: "/v1/products/{productId}"}
+    methods: [GET]
+  policies:
+    - name: shop-cache
+  graphql:
+    supergraph:
+      file: graphql/shop.supergraph.graphql
+      digest: "sha256:50a505380a3db675bf6f639b74c94c2b74896e4dc20547f798818a041e6409ce"
+    subgraphs:
+      - name: products
+        upstream: products
+      - name: reviews
+        upstream: reviews
+    operation:                          # the client sends no GraphQL
+      document: >-
+        query GetProduct($id: ID!) { product(id: $id) { id name price reviews(first: 3) { stars text } } }
+      variables:
+        id: request.pathParams.productId
+      target: product                   # the answer is the product alone
+  timeout: 3s
+---
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata: {name: shop-cache}
+spec:
+  type: cache
+  config: {}                            # an answer is kept as long as the services of its parts allow
