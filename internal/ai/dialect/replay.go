@@ -57,7 +57,7 @@ func (f Format) Replay(doc []byte, o ReplayOptions, m Memory) ([]byte, error) {
 		r.chat()
 	case APIResponses:
 		r.responses()
-	case APIMessages:
+	case APIMessages, APIInvoke:
 		r.messages()
 	case APIGemini:
 		r.gemini()
@@ -101,9 +101,7 @@ func (r *replay) event(name string, fill func(w *writer)) {
 	before, start := r.cost, len(r.out)
 	text, err := r.written(func(w *writer) { w.object(func() { fill(w) }) })
 	if err == nil && r.framing == FramingEvents {
-		if err = r.take(taken(int64(len(text) + lateHeaders))); err == nil {
-			text, err = eventMessage(name, text)
-		}
+		text, err = r.f.API.message(name, text, &r.budget)
 	}
 	if err != nil {
 		r.err = err

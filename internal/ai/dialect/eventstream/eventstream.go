@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package eventstream reads and writes the messages of an AWS event stream,
-// the framing of Bedrock's ConverseStream
+// the framing of Bedrock's ConverseStream and InvokeModelWithResponseStream
 // (docs/architecture/06-ai-llm-gateway.md "Streaming"). A message is, in
 // big-endian order, its whole length, the length of its headers and the
 // CRC-32 of these two (the prelude), then its headers, its payload and the

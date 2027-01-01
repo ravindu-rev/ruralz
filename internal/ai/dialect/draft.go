@@ -56,7 +56,7 @@ func operations(d v1alpha1.AIDialect) []Endpoint {
 	case v1alpha1.AIDialectGemini:
 		return []Endpoint{of(APIGemini, OpGenerate), of(APIGemini, OpEmbed)}
 	case v1alpha1.AIDialectBedrock:
-		return []Endpoint{of(APIConverse, OpGenerate)}
+		return []Endpoint{of(APIConverse, OpGenerate), of(APIInvoke, OpGenerate)}
 	case v1alpha1.AIDialectOllama:
 		return []Endpoint{of(APIOllama, OpGenerate), of(APIOllama, OpEmbed)}
 	default:

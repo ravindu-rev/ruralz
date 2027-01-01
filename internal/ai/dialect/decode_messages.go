@@ -25,85 +25,91 @@ const (
 
 // messages reads the body of an Anthropic Messages request.
 func (d *decoder) messages() {
-	r := d.r
-	r.cap = d.topField("max_tokens")
+	d.r.cap = d.topField("max_tokens")
 	for k, v := range d.members(0) {
-		switch name := d.name(k, messagesFields); name {
-		case "model":
-			d.model(v)
-		case "fallbacks":
-			d.forbid(v, otherModels)
-		case "max_tokens":
-			d.outputCap(0, k, v, false, false)
-		case "messages":
-			d.eachMessage(v, d.messagesMessage)
-		case "system":
-			d.role = RoleSystem
-			d.content(v, d.messagesBlock)
-			d.sweep(v)
-			d.role = RoleNone
-		case "tools":
-			d.messagesTools(v)
-		case "tool_choice":
-			// What is left of it is the name of a tool.
-			d.shape(v, "name", "type")
-		case "mcp_servers":
-			if d.array(v) {
-				for _, s := range d.elements(v) {
-					d.mcpServer(name, s)
-				}
+		d.messagesField(d.name(k, messagesFields), k, v)
+	}
+}
+
+// messagesField reads the member of the body with the name at k and the value v, which is
+// the field name of the API, or none that it has.
+func (d *decoder) messagesField(name string, k, v jsonval.Pos) {
+	r := d.r
+	switch name {
+	case "model":
+		d.model(v)
+	case "fallbacks":
+		d.forbid(v, otherModels)
+	case "max_tokens":
+		d.outputCap(0, k, v, false, false)
+	case "messages":
+		d.eachMessage(v, d.messagesMessage)
+	case "system":
+		d.role = RoleSystem
+		d.content(v, d.messagesBlock)
+		d.sweep(v)
+		d.role = RoleNone
+	case "tools":
+		d.messagesTools(v)
+	case "tool_choice":
+		// What is left of it is the name of a tool.
+		d.shape(v, "name", "type")
+	case "mcp_servers":
+		if d.array(v) {
+			for _, s := range d.elements(v) {
+				d.mcpServer(name, s)
 			}
-		case "stream":
-			r.Stream = d.bool(v)
-		case "n":
-			d.choices(v)
-		case "thinking":
-			d.shape(v, "", "type display")
-		case "cache_control":
-			d.memberMarker(0, name)
-		case "container":
-			d.messagesContainer(v)
-		case "output_config":
-			if d.object(v) {
-				d.fields(v, "effort format task_budget")
-				d.setting(d.get(v, "effort"))
-				d.shape(d.get(v, "task_budget"), "", "type")
-				d.messagesFormat(d.get(v, "format"))
-			}
-		case "output_format":
-			d.messagesFormat(v)
-		case "context_management", "compaction":
-			// What is left are names of tools and instructions for a summary.
-			d.shape(v, "edits trigger clear_at_least exclude_tools clear_tool_inputs instructions", "type value keep")
-		case "diagnostics":
-			if d.object(v) {
-				id := d.get(v, "previous_message_id")
-				d.stored(name, id, id, true)
-			}
-		case "thread":
-			// A thread that goes on holds the messages before this one, under
-			// the ID of the last answer.
-			if d.object(v) {
-				d.typeOf(v)
-				id := d.get(v, "previous_message_id")
-				d.stored(name, id, id, true)
-			}
-		case "resumption":
-			// The token of a turn that paused stands for what it had written.
-			if d.object(v) {
-				d.typeOf(v)
-				d.uninspected(KindReference, name, d.get(v, "token"))
-			}
-		case "user_profile_id":
-			d.stored(name, v, v, false)
-		case "billing_policy":
-			d.billing(v)
-		case "inference_geo":
-			d.geo(v)
-		default:
-			if has(messagesSettings, name) {
-				d.setting(v)
-			}
+		}
+	case "stream":
+		r.Stream = d.bool(v)
+	case "n":
+		d.choices(v)
+	case "thinking":
+		d.shape(v, "", "type display")
+	case "cache_control":
+		d.memberMarker(0, name)
+	case "container":
+		d.messagesContainer(v)
+	case "output_config":
+		if d.object(v) {
+			d.fields(v, "effort format task_budget")
+			d.setting(d.get(v, "effort"))
+			d.shape(d.get(v, "task_budget"), "", "type")
+			d.messagesFormat(d.get(v, "format"))
+		}
+	case "output_format":
+		d.messagesFormat(v)
+	case "context_management", "compaction":
+		// What is left are names of tools and instructions for a summary.
+		d.shape(v, "edits trigger clear_at_least exclude_tools clear_tool_inputs instructions", "type value keep")
+	case "diagnostics":
+		if d.object(v) {
+			id := d.get(v, "previous_message_id")
+			d.stored(name, id, id, true)
+		}
+	case "thread":
+		// A thread that goes on holds the messages before this one, under
+		// the ID of the last answer.
+		if d.object(v) {
+			d.typeOf(v)
+			id := d.get(v, "previous_message_id")
+			d.stored(name, id, id, true)
+		}
+	case "resumption":
+		// The token of a turn that paused stands for what it had written.
+		if d.object(v) {
+			d.typeOf(v)
+			d.uninspected(KindReference, name, d.get(v, "token"))
+		}
+	case "user_profile_id":
+		d.stored(name, v, v, false)
+	case "billing_policy":
+		d.billing(v)
+	case "inference_geo":
+		d.geo(v)
+	default:
+		if has(messagesSettings, name) {
+			d.setting(v)
 		}
 	}
 }

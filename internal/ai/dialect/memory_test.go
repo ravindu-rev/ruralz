@@ -469,6 +469,9 @@ func TestReadTakesWhatItSays(t *testing.T) {
 	const n = 1 << 20
 	chat, converse := streamOf(v1alpha1.AIDialectOpenAI, APIChat), streamOf(v1alpha1.AIDialectBedrock, APIConverse)
 	long := strings.Repeat("a \xff\\u00e9", n/9)
+	delta := func(text string) string {
+		return `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"` + text + `"}}`
+	}
 	var many []string
 	for i := range 2000 {
 		many = append(many, "h"+strconv.Itoa(i), "v")
@@ -491,6 +494,12 @@ func TestReadTakesWhatItSays(t *testing.T) {
 		frame{"many paths of arguments", streamOf(v1alpha1.AIDialectGemini, APIGemini), FramingSSE, []byte(`data: {"candidates":[{"content":{"parts":[{"functionCall":{"partialArgs":[` + numbered(n/40, func(i string) string { return `{"jsonPath":"$.a` + i + `","stringValue":"b"},` }) + `{}]}}]}}]}` + "\n\n")},
 		frame{"many pieces of arguments in a document", Format{Dialect: v1alpha1.AIDialectGemini, API: APIGemini, Operation: OpGenerate}, FramingNone, []byte(`{"candidates":[{"content":{"parts":[{"functionCall":{"partialArgs":[` + numbered(n/40, func(i string) string { return `{"jsonPath":"$.a` + i + `","stringValue":"b"},` }) + `{}]}}]}}]}`)},
 		frame{"many headers", converse, FramingEvents, []byte(awsMessage(t, `{"message":"slow down"}`, append(many, ":message-type", "exception", ":exception-type", "throttlingException")...))},
+		frame{"a long chunk", invokeStream(), FramingEvents, frameOf(t, FramingEvents, chunkOf(delta(strings.Repeat("a b ", n/4))))},
+		frame{"a chunk with broken characters", invokeStream(), FramingEvents, frameOf(t, FramingEvents, chunkOf(delta(long)))},
+		frame{"a chunk whose text has escapes", invokeStream(), FramingEvents, frameOf(t, FramingEvents, strings.ReplaceAll(chunkOf(delta(strings.Repeat("?~", n/2))), "/", `\/`))},
+		frame{"a chunk with stored IDs", invokeStream(), FramingEvents, frameOf(t, FramingEvents, chunkOf(`{"type":"message_start","message":{"id":"m","container":{"id":"c"},"content":[{"type":"text","text":"`+strings.Repeat("a b ", n/4)+`"}]}}`))},
+		frame{"a chunk with much padding", invokeStream(), FramingEvents, frameOf(t, FramingEvents, `chunk {"p":"`+strings.Repeat("abc", n/3)+`","bytes":"eyJ0eXBlIjoicGluZyJ9"}`)},
+		frame{"a chunk with many members", invokeStream(), FramingEvents, frameOf(t, FramingEvents, `chunk {"a":[`+strings.Repeat("1,", n/2)+`1],"bytes":"eyJ0eXBlIjoicGluZyJ9"}`)},
 		frame{"a long error in a header", converse, FramingEvents, []byte(awsMessage(t, long, ":message-type", "error", ":error-code", "x", ":error-message", strings.Repeat("a\xff", 1<<14)))},
 	)
 	for _, c := range all {
@@ -870,6 +879,7 @@ func TestRedactionOfAnAnswerTakesWhatItSays(t *testing.T) {
 		{"a line of NDJSON", streamOf(v1alpha1.AIDialectOllama, APIOllama), FramingLines, `{"response":"` + strings.Repeat(`a\n`, n/3) + "secret\"}\n", "secret", n},
 		{"an element of an array", streamOf(v1alpha1.AIDialectGemini, APIGemini), FramingArray, `,{"candidates":[{"content":{"parts":[{"text":"` + strings.Repeat("a b ", n/4) + `secret"}]}}]}`, "secret", 0},
 		{"a message of AWS", converse, FramingEvents, awsMessage(t, `{"contentBlockIndex":0,"delta":{"text":"`+strings.Repeat("a b ", n/4)+`secret"}}`, ":message-type", "event", ":event-type", "contentBlockDelta"), "secret", 0},
+		{"a chunk of InvokeModel", invokeStream(), FramingEvents, awsMessage(t, string(chunkPayload("abc", []byte(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"`+strings.Repeat("a b ", n/4)+`secret"}}`))), ":message-type", "event", ":event-type", "chunk"), "secret", n},
 		{"a sentence in a header", converse, FramingEvents, exception(`{"message":"`+strings.Repeat("a b ", n/4)+`secret"}`, strings.Repeat("secret ", 9000)), "secret", 1 << 18},
 		{"an error that is no JSON", chat, FramingSSE, "event: error\ndata: " + strings.Repeat("a \\ b ", n/6) + "secret\n\n", "secret", 4 * n},
 		{"all of a piece of arguments", chat, FramingSSE, "data: " + calls(`[`+strings.Repeat("12,", n/3)+`1`) + "\n\n", "", n + perValue*n/3},

@@ -199,6 +199,7 @@ In Ruralz, LLM providers are Upstreams governed by the same Policies, Consumers 
 |---|---|---|---|
 | Unified OpenAI-compatible API | 0.3.0 | `AIProvider`, `AIModel` and an `Upstream` with `protocol: ai` and `ai.surface: openai`, translating to each provider dialect | [AI/LLM gateway: Unified API](../architecture/06-ai-llm-gateway.md#unified-api) |
 | Native provider passthrough | 0.3.0 | `ai.surface` set to a provider's native API; request and response formats pass unchanged while Policies still apply, and `AIProvider` `allowedBetas` lets the beta features an operator lists through | [AI/LLM gateway: Native passthrough](../architecture/06-ai-llm-gateway.md#native-passthrough) |
+| Bedrock InvokeModel passthrough | 0.6.0 | `ai.surface: native` on `POST /model/{modelId}/invoke` and `/invoke-with-response-stream`, with the bodies and the streams of Claude models and the guardrail, latency and tier that a client names in its header | [AI/LLM gateway: InvokeModel](../architecture/06-ai-llm-gateway.md#invokemodel) |
 | OpenAI provider | 0.3.0 | `AIProvider` `dialect: openai` | [AI/LLM gateway: AIProvider, AIModel and dialect translation matrix](../architecture/06-ai-llm-gateway.md#aiprovider-aimodel-and-dialect-translation-matrix) |
 | Anthropic provider | 0.3.0 | `AIProvider` `dialect: anthropic` | [AI/LLM gateway: AIProvider, AIModel and dialect translation matrix](../architecture/06-ai-llm-gateway.md#aiprovider-aimodel-and-dialect-translation-matrix) |
 | Google Gemini provider | 0.3.0 | `AIProvider` `dialect: gemini`, with an API key or, for Vertex AI, `credentials.oauth2`, whose `metadata-server` and `token-exchange` grants need no key; native passthrough keeps the model path segment | [AI/LLM gateway: AIProvider, AIModel and dialect translation matrix](../architecture/06-ai-llm-gateway.md#aiprovider-aimodel-and-dialect-translation-matrix) |
@@ -338,19 +339,19 @@ These features are deliberately outside M0 to M5.
 
 Counts of catalog rows per category and status, a release or a milestone still planned; each row sums across to its Total, and the category rows sum to the Total row. Not planned features are counted separately below.
 
-| Category | 0.1.0 | 0.2.0 | 0.3.0 | 0.4.0 | 0.5.0 | M4 | M5 | Total |
-|---|---|---|---|---|---|---|---|---|
-| CI/CD, GitOps and development tools | 12 | 15 | 1 | 1 | 0 | 0 | 2 | 31 |
-| Request and response transformation | 16 | 3 | 0 | 0 | 0 | 1 | 3 | 23 |
-| Security | 10 | 3 | 0 | 0 | 0 | 0 | 1 | 14 |
-| Routing | 9 | 2 | 0 | 0 | 0 | 0 | 0 | 11 |
-| Authentication and authorization | 9 | 6 | 0 | 0 | 0 | 1 | 0 | 16 |
-| AI gateway | 0 | 0 | 25 | 0 | 0 | 0 | 1 | 26 |
-| Services connectivity | 2 | 1 | 1 | 9 | 2 | 7 | 3 | 25 |
-| Traffic management | 14 | 1 | 0 | 0 | 0 | 2 | 0 | 17 |
-| Observability | 10 | 1 | 2 | 0 | 0 | 0 | 3 | 16 |
-| API governance and monetization | 3 | 0 | 0 | 0 | 0 | 0 | 1 | 4 |
-| Total | 85 | 32 | 29 | 10 | 2 | 11 | 14 | 183 |
+| Category | 0.1.0 | 0.2.0 | 0.3.0 | 0.4.0 | 0.5.0 | 0.6.0 | M4 | M5 | Total |
+|---|---|---|---|---|---|---|---|---|---|
+| CI/CD, GitOps and development tools | 12 | 15 | 1 | 1 | 0 | 0 | 0 | 2 | 31 |
+| Request and response transformation | 16 | 3 | 0 | 0 | 0 | 0 | 1 | 3 | 23 |
+| Security | 10 | 3 | 0 | 0 | 0 | 0 | 0 | 1 | 14 |
+| Routing | 9 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 11 |
+| Authentication and authorization | 9 | 6 | 0 | 0 | 0 | 1 | 0 | 0 | 16 |
+| AI gateway | 0 | 0 | 25 | 0 | 0 | 1 | 0 | 1 | 27 |
+| Services connectivity | 2 | 1 | 1 | 9 | 2 | 0 | 7 | 3 | 25 |
+| Traffic management | 14 | 1 | 0 | 0 | 0 | 0 | 2 | 0 | 17 |
+| Observability | 10 | 1 | 2 | 0 | 0 | 0 | 0 | 3 | 16 |
+| API governance and monetization | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 4 |
+| Total | 85 | 32 | 29 | 10 | 2 | 2 | 10 | 14 | 184 |
 
 Not planned: 13 features, listed in [Not planned](#not-planned).
 
@@ -358,12 +359,13 @@ Not planned: 13 features, listed in [Not planned](#not-planned).
 
 ```mermaid
 flowchart LR
-    C["183 features, all free"] --> R1["0.1.0: 85"]
+    C["184 features, all free"] --> R1["0.1.0: 85"]
     C --> R2["0.2.0: 32"]
     C --> R3["0.3.0: 29"]
     C --> R4["0.4.0: 10"]
     C --> R5["0.5.0: 2"]
-    C --> M4["Planned (M4): 11"]
+    C --> R6["0.6.0: 2"]
+    C --> M4["Planned (M4): 10"]
     C --> M5["Planned (M5): 14"]
 ```
 

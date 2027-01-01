@@ -70,14 +70,14 @@ func TestStreamFailsBehindContent(t *testing.T) {
 				}
 				g.enqueue("acme", answer)
 				s := g.send(r, o.q)
-				got := s.got.String()
+				got := readable(s.got.String())
 				if s.status() != http.StatusOK || s.code() != "RZ-AI-009" {
 					t.Fatalf("answered %d, ended with %s (%v)", s.status(), s.code(), s.over)
 				}
 				if !strings.Contains(got, "one ") || !strings.Contains(got, "two ") || strings.Contains(got, "three") {
 					t.Errorf("the client reads %s, want all that came before the fault", got)
 				}
-				frames := framed(t, o, s.u.Header.Get("Content-Type"), got)
+				frames := framed(t, o, s.u.Header.Get("Content-Type"), s.got.String())
 				if last := frames[len(frames)-1]; o.name == "streamGenerateContent as an array" {
 					var all []json.RawMessage
 					if err := json.Unmarshal([]byte(got), &all); err != nil || !bytes.Contains(all[len(all)-1], []byte("RZ-AI-009")) {
@@ -91,7 +91,7 @@ func TestStreamFailsBehindContent(t *testing.T) {
 					t.Errorf("the record holds %+v, want one attempt that broke off", a)
 				}
 				want := ai.Usage{}
-				if o.dialect == v1alpha1.AIDialectAnthropic {
+				if o.messages() {
 					want = ai.Usage{Input: 2, Output: 1} // what message_start says
 				}
 				if a[0].Usage != want {
@@ -176,7 +176,7 @@ func TestStreamFailsBeforeContent(t *testing.T) {
 				if got := s.attempts(); !slices.Equal(got, []string{"acme interrupted", "second reported"}) || s.code() != "" {
 					t.Errorf("ended with %q after %v, want an answer of the second", s.code(), got)
 				}
-				if got := s.got.String(); strings.Contains(got, "one ") || !strings.Contains(got, "Hello") || strings.Contains(got, "acme-model") {
+				if got := readable(s.got.String()); strings.Contains(got, "one ") || !strings.Contains(got, "Hello") || strings.Contains(got, "acme") {
 					t.Errorf("the client reads %s, want nothing of the first candidate", got)
 				}
 			})
@@ -236,9 +236,15 @@ func TestUsage(t *testing.T) {
 			places = append(places, mockai.UsageEvery)
 		case o.dialect == v1alpha1.AIDialectMistral && o.stream:
 			places = append(places, mockai.UsageAfter)
+		case o.invokes() && o.stream:
+			places = append(places, mockai.UsageEvery)
+		}
+		surfaces := []bool{true, false}
+		if o.invokes() {
+			surfaces = surfaces[:1] // the façade asks for Converse
 		}
 		for _, at := range places {
-			for _, native := range []bool{true, false} {
+			for _, native := range surfaces {
 				t.Run(fmt.Sprintf("%s, usage %q, native %v", o.name, at, native), func(t *testing.T) {
 					g := newRig(t)
 					g.provider("acme", o.dialect)
@@ -366,11 +372,11 @@ func TestStreamingGuard(t *testing.T) {
 				r := g.route(q)
 				text := append(words(43), " last") // the 44 tokens that 40 allow
 				g.enqueue("acme", mockai.Answer{Text: text}, mockai.Answer{Text: append(slices.Clone(text), " more", " evermore")})
-				if s := g.send(r, send); s.code() != "" || !strings.Contains(s.got.String(), " last") || !slices.Equal(s.attempts(), []string{"acme reported"}) {
+				if s := g.send(r, send); s.code() != "" || !strings.Contains(readable(s.got.String()), " last") || !slices.Equal(s.attempts(), []string{"acme reported"}) {
 					t.Errorf("44 tokens: ended with %q after %v", s.code(), s.attempts())
 				}
 				s := g.send(r, send)
-				got := s.got.String()
+				got := readable(s.got.String())
 				if s.status() != http.StatusOK || s.code() != "RZ-AI-008" || !strings.Contains(got, "RZ-AI-008") {
 					t.Fatalf("45 tokens: answered %d, ended with %q: %s", s.status(), s.code(), got)
 				}
@@ -443,22 +449,44 @@ func calls(n int, first string) string {
 // (docs/architecture/03-data-plane.md "Streaming").
 func TestTooMuchForAStream(t *testing.T) {
 	const content = `data: {"choices":[{"index":0,"delta":{"content":"one "}}]}` + "\n\n"
+	begun := []string{invokeStart, invokeBlock, invokeText}
+	facade := operation{dialect: v1alpha1.AIDialectOpenAI, q: request{body: chat(`"stream":true`)}}
 	for _, tc := range []struct {
 		name, body string
-		options    Options
-		status     int
+		// native is the operation of a native API, and the façade is the surface without one.
+		native  *operation
+		options Options
+		status  int
 	}{
 		{name: "a long frame behind content", body: content + "data: {" + strings.Repeat(" ", 70<<10) + "}\n\n", status: 200},
 		{name: "a frame without an end", body: content + "data: {" + strings.Repeat(" ", 200<<10), status: 200},
 		{name: "too many calls at once", body: calls(1100, "one "), options: Options{Chunks: true}, status: 200},
+		{
+			name: "a long chunk behind content", native: ptr(invocation(true)), status: 200,
+			body: chunksOf(t, append(begun, `{"type":"ping","x":"`+strings.Repeat("a", 70<<10)+`"}`)...),
+		},
+		{
+			name: "a chunk without an end", native: ptr(invocation(true)), status: 200,
+			body: chunksOf(t, begun...) + chunksOf(t, `{"type":"ping","x":"`+strings.Repeat("a", 200<<10)+`"}`)[:190<<10],
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newRig(t)
-			g.provider("acme", v1alpha1.AIDialectOpenAI)
+			ask, native := facade, v1alpha1.AIDialect("")
+			if tc.native != nil {
+				ask, native = *tc.native, tc.native.dialect
+			}
+			g.provider("acme", ask.dialect)
 			g.enqueue("acme", raw(tc.body))
-			r := g.route(setup{options: tc.options, models: []*modelcall.Model{g.model("chat", v1alpha1.AIModelSpec{}, "acme")}})
-			s := g.send(r, request{body: chat(`"stream":true`), chunk: func(filter.Chunk) {}})
-			if s.status() != tc.status || s.code() != "RZ-RT-013" || !strings.Contains(s.got.String(), "one ") || !strings.HasSuffix(s.got.String(), "\n\n") {
+			r := g.route(setup{native: native, options: tc.options, models: []*modelcall.Model{g.model("chat", v1alpha1.AIModelSpec{}, "acme")}})
+			ask.q.chunk = func(filter.Chunk) {}
+			s := g.send(r, ask.q)
+			got := readable(s.got.String())
+			ended := strings.HasSuffix(got, "\n\n")
+			if tc.native != nil {
+				ended = strings.Contains(got[strings.LastIndex(got, ":message-type"):], "exception")
+			}
+			if s.status() != tc.status || s.code() != "RZ-RT-013" || !strings.Contains(got, "one ") || !ended {
 				t.Errorf("answered %d, ended with %q (%v)", s.status(), s.code(), s.over)
 			}
 			if got := s.attempts(); !slices.Equal(got, []string{"acme interrupted"}) {
@@ -757,7 +785,7 @@ func TestChunkPolicies(t *testing.T) {
 				if want := []string{"a", " secret", " word"}; !slices.Equal(read, want) {
 					t.Errorf("native %v: the Policy reads %q, want %q", native, read, want)
 				}
-				got := s.got.String()
+				got := readable(s.got.String())
 				if s.code() != "" || !strings.Contains(got, " [redacted]") {
 					t.Errorf("native %v: ended with %q: %s, want the text of the Policy", native, s.code(), got)
 				}
@@ -766,7 +794,7 @@ func TestChunkPolicies(t *testing.T) {
 					t.Errorf("native %v: the client reads the secret in %s", native, got)
 				}
 				if native {
-					framed(t, o, s.u.Header.Get("Content-Type"), got)
+					framed(t, o, s.u.Header.Get("Content-Type"), s.got.String())
 				}
 
 				// One that takes the first event out, and one that ends the stream.
@@ -779,7 +807,7 @@ func TestChunkPolicies(t *testing.T) {
 				}
 				g.enqueue("acme", mockai.Answer{Text: []string{"a", " b", " c"}})
 				s = g.send(r, send)
-				if s.code() != "" || !strings.Contains(s.got.String(), " c") {
+				if s.code() != "" || !strings.Contains(readable(s.got.String()), " c") {
 					t.Errorf("native %v: without its first event the stream ends with %q: %s", native, s.code(), s.got.String())
 				}
 				if native {
@@ -796,14 +824,14 @@ func TestChunkPolicies(t *testing.T) {
 				ended := send.chunk
 				send.chunk = func(c filter.Chunk) {
 					ended(c)
-					if bytes.Contains(c.Data(), []byte(" secret")) {
+					if strings.Contains(readable(string(c.Data())), " secret") {
 						c.End("RZ-AI-010")
 					}
 				}
 				g.enqueue("acme", mockai.Answer{Text: []string{"a", " secret", " word"}})
 				s = g.send(r, send)
-				if s.code() != "RZ-AI-010" || !strings.Contains(s.got.String(), "RZ-AI-010") || strings.Contains(s.got.String(), " word") {
-					t.Errorf("native %v: a Policy ends the stream with %q: %s", native, s.code(), s.got.String())
+				if got := readable(s.got.String()); s.code() != "RZ-AI-010" || !strings.Contains(got, "RZ-AI-010") || strings.Contains(got, " word") {
+					t.Errorf("native %v: a Policy ends the stream with %q: %s", native, s.code(), got)
 				}
 				if got := s.attempts(); !slices.Equal(got, []string{"acme interrupted"}) {
 					t.Errorf("native %v: the attempts are %v, want one that a Policy has ended", native, got)

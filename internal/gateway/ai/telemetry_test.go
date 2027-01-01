@@ -312,6 +312,7 @@ func (g *rig) texts() []string {
 // (docs/architecture/10-observability.md "`gen_ai` attributes and stability").
 func TestSpansOfAttempts(t *testing.T) {
 	const openai, anthropic, gemini = v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectAnthropic, v1alpha1.AIDialectGemini
+	const bedrock = v1alpha1.AIDialectBedrock
 	// asks are the attributes of an attempt at the candidate name, and more those that
 	// only some have.
 	asks := func(name, provider, operation string, more ...string) map[string]string {
@@ -327,6 +328,7 @@ func TestSpansOfAttempts(t *testing.T) {
 	const (
 		streamed, finish = catalog.AttrGenAIRequestStream, catalog.AttrGenAIFinishReasons
 		input, output    = catalog.AttrGenAIUsageInput, catalog.AttrGenAIUsageOutput
+		model            = catalog.AttrGenAIRequestModel
 	)
 	broken := mockai.Answer{Text: []string{"one ", "two"}, Fault: &mockai.Fault{At: mockai.AfterPiece(1), Kind: mockai.Cut}}
 	stream := request{body: chat(`"stream":true`)}
@@ -350,6 +352,20 @@ func TestSpansOfAttempts(t *testing.T) {
 			name: "the native API of another operation", native: gemini, acme: gemini,
 			q:    request{path: "/v1beta/models/chat:generateContent", body: `{"contents":[{"parts":[{"text":"Say hello."}]}]}`},
 			want: []map[string]string{asks("acme", "gcp.gen_ai", "generate_content", finish, "[stop]", input, "2", output, "4")},
+		},
+		{
+			name: "a stream of InvokeModel", native: bedrock, acme: bedrock, q: invocation(true).q,
+			want: []map[string]string{asks("acme", "aws.bedrock", "chat", model, "anthropic.claude-acme", streamed, "true", finish, "[stop]", input, "2", output, "4")},
+		},
+		{
+			name: "an answer of InvokeModel that a guardrail has ended", native: bedrock, acme: bedrock, q: invocation(false).q,
+			answers: []mockai.Answer{{Text: []string{hello}, Stop: mockai.StopGuardrail, Usage: &ai.Usage{Input: 7, Output: 30}}},
+			want:    []map[string]string{asks("acme", "aws.bedrock", "chat", model, "anthropic.claude-acme", finish, "[content_filter]", input, "7", output, "30")},
+		},
+		{
+			name: "InvokeModel and a first candidate that is no Claude model", native: bedrock, acme: bedrock, second: bedrock, q: invocation(false).q,
+			change: func(_ *rig, r *Route) { r.up.Models[0].Candidates[0].Model = "amazon.nova-pro-v1:0" },
+			want:   []map[string]string{{}, asks("second", "aws.bedrock", "chat", model, "anthropic.claude-second", finish, "[stop]", input, "2", output, "4")},
 		},
 		{
 			name: "every count", acme: anthropic,

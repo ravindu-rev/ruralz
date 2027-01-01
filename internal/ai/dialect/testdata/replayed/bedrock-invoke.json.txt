@@ -1,0 +1,15 @@
+chunk - {"type":"message_start","message":{"id":"msg_bdrk_06","type":"message","role":"assistant","model":"claude-opus-5-6","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":60,"cache_creation_input_tokens":120,"cache_read_input_tokens":40,"cache_creation":{"ephemeral_5m_input_tokens":120,"ephemeral_1h_input_tokens":0},"output_tokens":0}},"amazon-bedrock-guardrailAction":"NONE"}
+chunk - {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""},"amazon-bedrock-guardrailAction":"NONE"}
+chunk - {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Which lamp?"},"amazon-bedrock-guardrailAction":"NONE"}
+chunk - {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"EqQBCgIYAhIM1gbcDa9GJwZA2b3h"},"amazon-bedrock-guardrailAction":"NONE"}
+chunk - {"type":"content_block_stop","index":0,"amazon-bedrock-guardrailAction":"NONE"}
+chunk - {"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"EmwKAhgBEgy3va3pzix_LafPsn4"},"amazon-bedrock-guardrailAction":"NONE"}
+chunk - {"type":"content_block_stop","index":1,"amazon-bedrock-guardrailAction":"NONE"}
+chunk - {"type":"content_block_start","index":2,"content_block":{"type":"text","text":""},"amazon-bedrock-guardrailAction":"NONE"}
+chunk - {"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"The amber\tlamp"},"amazon-bedrock-guardrailAction":"NONE"}
+chunk - {"type":"content_block_stop","index":2,"amazon-bedrock-guardrailAction":"NONE"}
+chunk - {"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"toolu_bdrk_02","name":"find_port","input":{}},"amazon-bedrock-guardrailAction":"NONE"}
+chunk - {"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"{\"city\":\"amber\",\"deep\":[true,null,4111]}"},"amazon-bedrock-guardrailAction":"NONE"}
+chunk - {"type":"content_block_stop","index":3,"amazon-bedrock-guardrailAction":"NONE"}
+chunk - {"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"input_tokens":60,"cache_creation_input_tokens":120,"cache_read_input_tokens":40,"cache_creation":{"ephemeral_5m_input_tokens":120,"ephemeral_1h_input_tokens":0},"output_tokens":77},"amazon-bedrock-guardrailAction":"NONE"}
+chunk - {"type":"message_stop","amazon-bedrock-trace":{"guardrail":{"input":{"gr1abc2def3g":{"sensitiveInformationPolicy":{"piiEntities":[{"type":"ADDRESS","match":"11 Amber Lane","action":"NONE"}],"regexes":[{"name":"lamp number","regex":"lamp-[0-9]{4}","match":"lamp-4711","action":"NONE"}]},"invocationMetrics":{"guardrailProcessingLatency":186,"usage":{"topicPolicyUnits":0,"contentPolicyUnits":0,"wordPolicyUnits":0,"sensitiveInformationPolicyUnits":1,"sensitiveInformationPolicyFreeUnits":1,"contextualGroundingPolicyUnits":0},"guardrailCoverage":{"textCharacters":{"guarded":42,"total":42}}}}}}},"amazon-bedrock-guardrailAction":"NONE"}

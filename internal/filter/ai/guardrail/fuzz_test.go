@@ -158,7 +158,7 @@ func fuzzed(action v1alpha1.GuardrailAction) *v1alpha1.AIGuardrailConfig {
 // arguments does under redact, as whoever parses or repairs them reads it, or puts the
 // pieces of their strings together by the places that the paths say.
 func FuzzStream(f *testing.F) {
-	apis := append(surfaces(), thinkingSurface())
+	apis := append(surfaces(), thinkingSurface("Messages"), thinkingSurface("InvokeModel"))
 	for i, seed := range []struct{ text, args, at string }{
 		{"\x00\x01", "\x00\x01", "\x01\x02\x03"},
 		{"\x03\x02\x04\x0d\x07\x08\x08\x08", "\x02\x1f\x06\x01", "\x04\x04\x04\x04\x04\x04\x04\x04\x04\x04"},

@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net"
@@ -245,7 +246,7 @@ func (g *rig) model(name string, spec v1alpha1.AIModelSpec, providers ...string)
 		spec.CaptureContent = ptr(true)
 	}
 	for _, p := range providers {
-		spec.Candidates = append(spec.Candidates, v1alpha1.AIModelCandidate{Name: p, Provider: p, Model: p + "-model"})
+		spec.Candidates = append(spec.Candidates, v1alpha1.AIModelCandidate{Name: p, Provider: p, Model: g.modelAt(p)})
 	}
 	return modelcalltest.Model(g.t, name, spec, slices.Collect(func(yield func(*modelcall.Provider) bool) {
 		for _, p := range g.providers {
@@ -254,6 +255,15 @@ func (g *rig) model(name string, spec v1alpha1.AIModelSpec, providers ...string)
 			}
 		}
 	}))
+}
+
+// modelAt returns the model that a candidate asks the provider called name for: at Bedrock
+// one of Claude, the only ones that InvokeModel goes with.
+func (g *rig) modelAt(name string) string {
+	if p := g.providers[name]; p != nil && p.Spec.Dialect == v1alpha1.AIDialectBedrock {
+		return "anthropic.claude-" + name
+	}
+	return name + "-model"
 }
 
 // setup is a Route with one ai Upstream.
@@ -831,6 +841,35 @@ func chat(more string) string {
 		more = "," + more
 	}
 	return `{"model":"chat","messages":[{"role":"user","content":"Say hello."}]` + more + `}`
+}
+
+// inChunks returns b, a stream of InvokeModel, with what f makes of the event in each chunk
+// in the place of its base64, and everything else as it is.
+func inChunks(b []byte, f func(event []byte) []byte) []byte {
+	const text = `"bytes":"`
+	var out []byte
+	for {
+		i := bytes.Index(b, []byte(text))
+		if i < 0 {
+			return append(out, b...)
+		}
+		i += len(text)
+		n := bytes.IndexByte(b[i:], '"')
+		if n < 0 {
+			return append(out, b...)
+		}
+		event, err := base64.StdEncoding.AppendDecode(nil, b[i:i+n])
+		if err != nil {
+			event = b[i : i+n]
+		}
+		out, b = append(append(out, b[:i]...), f(event)...), b[i+n:]
+	}
+}
+
+// readable returns got as a client reads it: a stream of InvokeModel has the words of the
+// model in base64.
+func readable(got string) string {
+	return string(inChunks([]byte(got), func(event []byte) []byte { return event }))
 }
 
 // data returns the JSON documents of the events in an event stream.

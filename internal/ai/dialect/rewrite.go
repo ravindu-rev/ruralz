@@ -46,7 +46,8 @@ func (c *Content) RewriteWith(rs []Rewrite, maxCost int64, m Memory) ([]byte, er
 // of them is what their contents make together.
 //
 // maxCost bounds the memory that this takes, the new frame included: beside what
-// is said of Content.Rewrite, one needs the size of the frame a second time.
+// is said of Content.Rewrite, one needs the size of the frame a second time, and
+// for a chunk of InvokeModel a third time.
 func (e *Event) Rewrite(rs []Rewrite, maxCost int64) ([]byte, error) {
 	return e.RewriteWith(rs, maxCost, nil)
 }

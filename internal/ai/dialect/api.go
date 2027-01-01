@@ -31,6 +31,9 @@ const (
 	APIConverse
 	// APIOllama is the native API of ollama.
 	APIOllama
+	// APIInvoke is Bedrock InvokeModel with the body of a Claude model, which is that of
+	// Anthropic Messages with the version of that API in it, as the answer is.
+	APIInvoke
 )
 
 // String returns the name the design gives the API.
@@ -48,16 +51,26 @@ func (a API) String() string {
 		return "Bedrock Converse"
 	case APIOllama:
 		return "Ollama"
+	case APIInvoke:
+		return "Bedrock InvokeModel"
 	default:
 		return "unknown"
 	}
 }
 
+// messages reports whether the answers of the API are those of Anthropic Messages:
+// the document, and the events of a stream whatever they come in.
+func (a API) messages() bool { return a == APIMessages || a == APIInvoke }
+
+// aws reports whether the API is one of AWS, with the event streams and the errors of
+// that.
+func (a API) aws() bool { return a == APIConverse || a == APIInvoke }
+
 // SignsReasoning reports whether the provider signs the text of its reasoning and refuses
 // that with another text when it comes back, but takes it with none. Anthropic documents
 // both (https://platform.claude.com/docs/en/build-with-claude/thinking/reference/blocks).
 // Of the other APIs that have such a signature none says what becomes of an empty text.
-func (a API) SignsReasoning() bool { return a == APIMessages }
+func (a API) SignsReasoning() bool { return a.messages() }
 
 // Operation is what a request asks a provider for.
 type Operation uint8
@@ -140,7 +153,7 @@ func Match(d v1alpha1.AIDialect, method, path string) (Endpoint, error) {
 		want = e.matchGemini(path)
 	case v1alpha1.AIDialectBedrock:
 		e.API = APIConverse
-		e.matchConverse(path)
+		e.matchBedrock(path)
 	case v1alpha1.AIDialectOllama:
 		e.API = APIOllama
 		switch path {
@@ -201,8 +214,9 @@ func (e *Endpoint) matchGemini(path string) string {
 	return http.MethodPost
 }
 
-// matchConverse reads /model/{modelId}/converse and /converse-stream.
-func (e *Endpoint) matchConverse(path string) {
+// matchBedrock reads /model/{modelId}/converse and /converse-stream, and
+// /model/{modelId}/invoke and /invoke-with-response-stream.
+func (e *Endpoint) matchBedrock(path string) {
 	rest, ok := strings.CutPrefix(path, "/model/")
 	if !ok {
 		return
@@ -217,6 +231,10 @@ func (e *Endpoint) matchConverse(path string) {
 		e.Operation = OpGenerate
 	case "converse-stream":
 		e.Operation, e.Stream = OpGenerate, true
+	case "invoke":
+		e.API, e.Operation = APIInvoke, OpGenerate
+	case "invoke-with-response-stream":
+		e.API, e.Operation, e.Stream = APIInvoke, OpGenerate, true
 	default:
 		return
 	}
@@ -266,6 +284,11 @@ func (e Endpoint) Path(model string) string {
 			return "/model/" + escapeSegment(model) + "/converse-stream"
 		}
 		return "/model/" + escapeSegment(model) + "/converse"
+	case APIInvoke:
+		if e.Stream {
+			return "/model/" + escapeSegment(model) + "/invoke-with-response-stream"
+		}
+		return "/model/" + escapeSegment(model) + "/invoke"
 	case APIOllama:
 		switch e.Operation {
 		case OpEmbed:

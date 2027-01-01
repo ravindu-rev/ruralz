@@ -178,7 +178,7 @@ func (a *Assembly) split(p []byte) {
 // is off the budget again when it returns.
 func (a *Assembly) frame(frame []byte) {
 	before := a.b.cost
-	f, err := openFrame(a.framing, frame, &a.b)
+	f, err := a.format.API.openFrame(a.framing, frame, &a.b)
 	switch {
 	case err != nil:
 		a.fail(err)
@@ -311,7 +311,7 @@ func (f Format) whole(x *jsonval.Index) bool {
 	case APIResponses:
 		status := x.Get(0, "status")
 		return x.Kind(x.Get(0, "output")) == jsonval.KindArrayStart && (x.Is(status, "completed") || x.Is(status, "incomplete"))
-	case APIMessages:
+	case APIMessages, APIInvoke:
 		return x.Is(x.Get(0, "type"), "message") && x.Kind(x.Get(0, "content")) == jsonval.KindArrayStart && worded(x, x.Get(0, "stop_reason"))
 	case APIGemini:
 		n := 0

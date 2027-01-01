@@ -48,11 +48,18 @@ func thinking(events, text, args []string) []string {
 	return out
 }
 
-// thinkingSurface returns Messages as an API whose streams have their text as a thinking
-// with a signature.
-func thinkingSurface() surface {
-	s := named("Messages")
-	s.name = "Messages, thinking"
+// signing runs a test for each API whose provider is Anthropic's model with its signatures.
+func signing(t *testing.T, test func(t *testing.T, s surface)) {
+	for _, name := range []string{"Messages", "InvokeModel"} {
+		t.Run(name, func(t *testing.T) { test(t, named(name)) })
+	}
+}
+
+// thinkingSurface returns the one of signing with the name as an API whose streams have
+// their text as a thinking with a signature.
+func thinkingSurface(name string) surface {
+	s := named(name)
+	s.name += ", thinking"
 	s.stream = func(text, args []string) []string {
 		if len(text) == 0 {
 			return messagesStream(nil, args)
@@ -75,8 +82,9 @@ func left(template string, n int, marked string) string {
 // takes one without a text. So under redact a thinking waits for its end, and goes on as it
 // is in front of its signature, or where something is found in it not at all. Under block
 // and flag it goes on as every other text does.
-func TestStreamThinking(t *testing.T) {
-	s := named("Messages")
+func TestStreamThinking(t *testing.T) { signing(t, streamThinking) }
+
+func streamThinking(t *testing.T, s surface) {
 	for _, c := range []struct {
 		name   string
 		pieces []string
@@ -114,7 +122,7 @@ func TestStreamThinking(t *testing.T) {
 							want = append(want, thought(text))
 						}
 						want = thinking(append(want, events[len(c.pieces):]...), []string{"fine"}, nil)
-						if want := s.frame(t, want); f.code != "" || sent != want {
+						if sent, want := s.opened(t, sent), s.opened(t, s.frame(t, want)); f.code != "" || sent != want {
 							t.Errorf("the client gets the code %q and\n%s\nwant\n%s", f.code, sent, want)
 						}
 					case action == flag:
@@ -129,6 +137,7 @@ func TestStreamThinking(t *testing.T) {
 						if want := s.read(t, x.Format(), provided, true); f.code != "" || !slices.Equal(f.runs, want.runs) {
 							t.Errorf("the client reads %q and the code %q, want %q", f.runs, f.code, want.runs)
 						}
+						sent := s.opened(t, sent)
 						if at := strings.Index(sent, "signature_delta"); at >= 0 && strings.LastIndex(sent, "thinking_delta") > at {
 							t.Errorf("the client gets\n%s\nwant no text behind the signature", sent)
 						}
@@ -150,8 +159,9 @@ func TestStreamThinking(t *testing.T) {
 // found in it says nothing of the others or of the answer, which has a marker in the place
 // of each match. All of it is one decision, with the name of every detector that finds
 // something, also in a thinking of which nothing goes on any more.
-func TestStreamThinkingBesideTheAnswer(t *testing.T) {
-	s := named("Messages")
+func TestStreamThinkingBesideTheAnswer(t *testing.T) { signing(t, streamThinkingBesideTheAnswer) }
+
+func streamThinkingBesideTheAnswer(t *testing.T, s surface) {
 	second := func(events ...string) []string {
 		for i, e := range events {
 			events[i] = strings.Replace(e, `"index":0`, `"index":2`, 1)
@@ -195,7 +205,7 @@ func TestStreamThinkingBesideTheAnswer(t *testing.T) {
 			if f.code != "" || !slices.Equal(f.runs, c.want) {
 				t.Errorf("the client reads %q and the code %q, want %q", f.runs, f.code, c.want)
 			}
-			if got, sent := strings.Count(strings.Join(f.sent, ""), `"signature":"c2ln"`), strings.Count(strings.Join(c.frames, ""), `"signature":"c2ln"`); got != sent {
+			if got, sent := strings.Count(s.opened(t, strings.Join(f.sent, "")), `"signature":"c2ln"`), strings.Count(strings.Join(c.frames, ""), `"signature":"c2ln"`); got != sent {
 				t.Errorf("the client gets %d signatures, want all %d", got, sent)
 			}
 			if got := decisions(x); !slices.Equal(got, decided(phase.OnChunk, redact)) || p.counts["onChunk redact"] != 1 {
@@ -215,9 +225,15 @@ func TestStreamThinkingBesideTheAnswer(t *testing.T) {
 // a JSON string, so that it goes on in one chunk with a long signature. A longer one goes on
 // from there as every other text does, with a marker in the place of a match. One in which
 // something is found before stays empty, however long it gets.
-func TestStreamLongThinking(t *testing.T) {
+func TestStreamLongThinking(t *testing.T) { signing(t, streamLongThinking) }
+
+func streamLongThinking(t *testing.T, s surface) {
 	const limit, most, piece = 64 << 10, 16 << 10, 1000
-	s := named("Messages")
+	// The signature takes the rest of the chunk, which a chunk of InvokeModel has in base64.
+	rest := limit - most
+	if s.chunked() {
+		rest = limit/4*3 - most
+	}
 	long := strings.Repeat("so ", most/3) + "."
 	if len(long) != most {
 		t.Fatalf("the text has %d bytes, want %d", len(long), most)
@@ -244,7 +260,7 @@ func TestStreamLongThinking(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			events := thoughts(c.pieces...)
-			events[len(c.pieces)] = strings.Replace(signature, "c2ln", strings.Repeat("c2ln", (limit-most)/4-100), 1)
+			events[len(c.pieces)] = strings.Replace(signature, "c2ln", strings.Repeat("c2ln", rest/4-100), 1)
 			r := s.streaming()
 			r.Options.Limits = modelcalltest.Limits()
 			r.Options.Limits.Chunk = limit
@@ -273,9 +289,10 @@ func (f noting) Handle(_ context.Context, _ phase.Phase, x filter.Exchange) filt
 
 // TestStreamThinkingGivesBack: the room in which a thinking has waited goes back with the
 // next event, both at its end and once it is too long to wait any longer.
-func TestStreamThinkingGivesBack(t *testing.T) {
+func TestStreamThinkingGivesBack(t *testing.T) { signing(t, streamThinkingGivesBack) }
+
+func streamThinkingGivesBack(t *testing.T, s surface) {
 	const piece = 4 << 10
-	s := named("Messages")
 	for _, c := range []struct {
 		name string
 		// pieces are those of the thinking, of which waiting do before the event over which
@@ -301,14 +318,15 @@ func TestStreamThinkingGivesBack(t *testing.T) {
 // TestStreamThinkingOfTwoPolicies: the guardrail of the Gateway reads the thinking that the
 // one of the Route has held back, in the event in which that goes on, and may still empty it
 // or end the stream there. Of a thinking that the first has emptied it has nothing to read.
-func TestStreamThinkingOfTwoPolicies(t *testing.T) {
+func TestStreamThinkingOfTwoPolicies(t *testing.T) { signing(t, streamThinkingOfTwoPolicies) }
+
+func streamThinkingOfTwoPolicies(t *testing.T, s surface) {
 	phrase := func(action v1alpha1.GuardrailAction, text string) *v1alpha1.AIGuardrailConfig {
 		return &v1alpha1.AIGuardrailConfig{Action: &action, Detectors: []v1alpha1.GuardrailDetector{{Name: "words", DenyList: []string{text}}}}
 	}
 	guard := func(policy string, action v1alpha1.GuardrailAction) deed {
 		return deed{policy, phase.OnChunk, action}
 	}
-	s := named("Messages")
 	for _, c := range []struct {
 		name           string
 		gateway, route *v1alpha1.AIGuardrailConfig
@@ -378,8 +396,9 @@ func TestStreamOtherReasoning(t *testing.T) {
 // TestAnswerThinking: a thinking that the Node has whole goes on as it is or without a text
 // as well, and all else in the answer stays: in a stream that the Node holds, however the
 // provider cuts it. TestAnswer has the same for a document.
-func TestAnswerThinking(t *testing.T) {
-	s := named("Messages")
+func TestAnswerThinking(t *testing.T) { signing(t, answerThinking) }
+
+func answerThinking(t *testing.T, s surface) {
 	for _, c := range []struct {
 		name   string
 		pieces []string
@@ -423,11 +442,15 @@ func TestAnswerThinking(t *testing.T) {
 // TestRequestThinking: Anthropic gets a thinking back as it has signed it, or without its
 // text. Blocks of it side by side are one text, of which every block is emptied that has
 // something of a match, and none else.
-func TestRequestThinking(t *testing.T) {
-	const ask1 = `{"model":"chat","max_tokens":5,"messages":[{"role":"user","content":"hello"},{"role":"assistant","content":[` +
+func TestRequestThinking(t *testing.T) { signing(t, requestThinking) }
+
+func requestThinking(t *testing.T, s surface) {
+	ask1 := `{"model":"chat","max_tokens":5,"messages":[{"role":"user","content":"hello"},{"role":"assistant","content":[` +
 		`{"type":"thinking","thinking":"@","signature":"c2lnMQ=="},{"type":"thinking","thinking":"@","signature":"c2lnMg=="},` +
 		`{"type":"thinking","thinking":"@","signature":"c2lnMw=="},{"type":"text","text":"fine"}]},{"role":"user","content":"go on"}]}`
-	s := named("Messages")
+	if s.chunked() {
+		ask1 = versioned(ask1)
+	}
 	for _, c := range []struct {
 		name string
 		// in are the texts of the blocks, and out what a redaction leaves of them.

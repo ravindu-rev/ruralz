@@ -42,6 +42,12 @@ func (s *Server) respond(q *request, a *Answer, mint, store func(prefix string) 
 	}
 	r := &response{status: http.StatusOK, header: http.Header{"Content-Type": {contentType(q)}}}
 	r.header = merge(r.header, requestID(d, mint))
+	if q.wire == wireInvoke {
+		r.header = merge(r.header, q.served)
+		if q.stream {
+			r.header.Set(fieldContent, "application/json")
+		}
+	}
 	var events []event
 	var report []byte
 	halved := false
@@ -64,6 +70,9 @@ func (s *Server) respond(q *request, a *Answer, mint, store func(prefix string) 
 			}
 		}
 		halved = !q.stream
+		if q.wire == wireInvoke && !q.stream {
+			r.header = merge(r.header, e.counted())
+		}
 	case q.batch && a.Usage != nil:
 		return nil, errors.New("batchEmbedContents of gemini: the API has no Usage")
 	default:
@@ -165,7 +174,7 @@ func contentType(q *request) string {
 	switch {
 	case !q.stream || q.array:
 		return "application/json"
-	case q.wire == wireConverse:
+	case q.wire == wireConverse, q.wire == wireInvoke:
 		return eventStreamType
 	case q.wire == wireOllama:
 		return "application/x-ndjson"
@@ -182,7 +191,7 @@ func (e *encoder) encode() ([]event, error) {
 		switch e.q.wire {
 		case wireResponses:
 			doc = e.response(e.store("resp_"), e.items(), false)
-		case wireMessages:
+		case wireMessages, wireInvoke:
 			doc = e.messagesDocument()
 		case wireGemini:
 			doc = e.geminiDocument()
@@ -199,7 +208,7 @@ func (e *encoder) encode() ([]event, error) {
 	switch e.q.wire {
 	case wireResponses:
 		e.responsesStream()
-	case wireMessages:
+	case wireMessages, wireInvoke:
 		e.messagesStream()
 	case wireGemini:
 		e.geminiStream()
@@ -277,10 +286,10 @@ func (e *encoder) report(f *Fault) ([]byte, error) {
 		default:
 			out = append(append([]byte(",\r\n"), data...), ']')
 		}
-	case wireConverse:
-		name, ok := x.exception()
+	case wireConverse, wireInvoke:
+		name, ok := x.exception(e.q.wire)
 		if !ok {
-			return nil, fmt.Errorf("the event stream of bedrock has no exception for the failure %q", failure)
+			return nil, fmt.Errorf("the event stream of %s has no exception for the failure %q", e.q.wire, failure)
 		}
 		out = exceptionOf(name, e.json(object{{"message", x.message}}))
 	case wireOllama:

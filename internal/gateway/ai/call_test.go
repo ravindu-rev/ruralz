@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -42,9 +43,18 @@ type operation struct {
 	target, body string
 }
 
+// messages reports whether the answers of o are those of Anthropic Messages.
+func (o operation) messages() bool {
+	return o.dialect == v1alpha1.AIDialectAnthropic || o.invokes()
+}
+
+// invokes reports whether o is one of Bedrock InvokeModel.
+func (o operation) invokes() bool { return strings.Contains(o.target, "/invoke") }
+
 // operations are those that generate, streamed and not, of every native API.
 func operations() []operation {
 	version := http.Header{"Anthropic-Version": {"2023-06-01"}}
+	const ofBedrock = `"anthropic_version":"bedrock-2023-05-31"`
 	const chatPath, contents = "/v1/chat/completions", `"contents":[{"parts":[{"text":"Say hello."}]}]`
 	const messages, blocks = `"messages":[{"role":"user","content":"Say hello."}]`, `"messages":[{"role":"user","content":[{"text":"Say hello."}]}]`
 	return []operation{
@@ -108,12 +118,22 @@ func operations() []operation {
 		{
 			name: "converse", dialect: v1alpha1.AIDialectBedrock,
 			q:      request{path: "/model/chat/converse", body: `{` + blocks + `}`},
-			target: "/model/acme-model/converse", body: `{` + blocks + `,"inferenceConfig":{"maxTokens":40}}`,
+			target: "/model/anthropic.claude-acme/converse", body: `{` + blocks + `,"inferenceConfig":{"maxTokens":40}}`,
 		},
 		{
 			name: "converse-stream", dialect: v1alpha1.AIDialectBedrock, stream: true,
 			q:      request{path: "/model/chat/converse-stream", body: `{` + blocks + `}`},
-			target: "/model/acme-model/converse-stream", body: `{` + blocks + `,"inferenceConfig":{"maxTokens":40}}`,
+			target: "/model/anthropic.claude-acme/converse-stream", body: `{` + blocks + `,"inferenceConfig":{"maxTokens":40}}`,
+		},
+		{
+			name: "invoke", dialect: v1alpha1.AIDialectBedrock,
+			q:      request{path: "/model/chat/invoke", body: `{` + ofBedrock + `, "max_tokens":50,` + messages + ` }`},
+			target: "/model/anthropic.claude-acme/invoke", body: `{` + ofBedrock + `, "max_tokens":40,` + messages + ` }`,
+		},
+		{
+			name: "invoke-with-response-stream", dialect: v1alpha1.AIDialectBedrock, stream: true,
+			q:      request{path: "/model/chat/invoke-with-response-stream", body: `{` + ofBedrock + `,"max_tokens":50,` + messages + `}`},
+			target: "/model/anthropic.claude-acme/invoke-with-response-stream", body: `{` + ofBedrock + `,"max_tokens":40,` + messages + `}`,
 		},
 		{
 			name: "chat of mistral", dialect: v1alpha1.AIDialectMistral,
@@ -136,6 +156,12 @@ func operations() []operation {
 			target: "/api/chat", body: `{"model":"acme-model",` + messages + `,"options":{"num_predict":40}}`,
 		},
 	}
+}
+
+// named returns the operation called name.
+func named(name string) operation {
+	all := operations()
+	return all[slices.IndexFunc(all, func(o operation) bool { return o.name == name })]
 }
 
 // capped is the spec of a model that answers with 40 tokens at most.
@@ -278,7 +304,7 @@ func TestFacadeCalls(t *testing.T) {
 		v1alpha1.AIDialectOpenAI:    {"/v1/chat/completions", "/v1/chat/completions"},
 		v1alpha1.AIDialectAnthropic: {"/v1/messages", "/v1/messages"},
 		v1alpha1.AIDialectGemini:    {"/v1beta/models/acme-model:generateContent", "/v1beta/models/acme-model:streamGenerateContent?alt=sse"},
-		v1alpha1.AIDialectBedrock:   {"/model/acme-model/converse", "/model/acme-model/converse-stream"},
+		v1alpha1.AIDialectBedrock:   {"/model/anthropic.claude-acme/converse", "/model/anthropic.claude-acme/converse-stream"},
 		v1alpha1.AIDialectMistral:   {"/v1/chat/completions", "/v1/chat/completions"},
 		v1alpha1.AIDialectOllama:    {"/v1/chat/completions", "/v1/chat/completions"},
 	}
@@ -322,7 +348,7 @@ func TestFacadeCalls(t *testing.T) {
 				if want := targets[d][map[bool]int{false: 0, true: 1}[tc.stream]]; c.URI != want {
 					t.Errorf("the provider is called at %s, want %s", c.URI, want)
 				}
-				if c.Model != "acme-model" || c.Auth != mockai.AuthKey {
+				if c.Model != g.modelAt("acme") || c.Auth != mockai.AuthKey {
 					t.Errorf("the provider is asked for %q by %q, want its own model and the key of the account", c.Model, c.Auth)
 				}
 			})
@@ -378,8 +404,16 @@ func TestNothingOfTheClientReachesAProvider(t *testing.T) {
 			g.provider("acme", o.dialect, allow)
 			q := o.q
 			q.header = sent(q.header)
-			if o.dialect == v1alpha1.AIDialectBedrock {
-				q.body = strings.TrimSuffix(q.body, "}") + `,"additionalModelRequestFields":{"anthropic_beta":["secret-beta","allowed-beta"]}}`
+			// The betas of a model of Bedrock are in the body.
+			sentBetas, allowed := "", ""
+			switch {
+			case o.invokes():
+				sentBetas, allowed = `"anthropic_beta":["secret-beta","allowed-beta"]`, `"anthropic_beta":["allowed-beta"]`
+			case o.dialect == v1alpha1.AIDialectBedrock:
+				sentBetas, allowed = `"additionalModelRequestFields":{"anthropic_beta":["secret-beta","allowed-beta"]}`, `"additionalModelRequestFields":{"anthropic_beta":["allowed-beta"]}`
+			}
+			if sentBetas != "" {
+				q.body = strings.TrimSuffix(q.body, "}") + "," + sentBetas + "}"
 			}
 			r := g.route(setup{native: o.dialect, models: []*modelcall.Model{g.model("chat", capped(), "acme")}})
 			if s := g.send(r, q); s.status() != http.StatusOK {
@@ -389,8 +423,8 @@ func TestNothingOfTheClientReachesAProvider(t *testing.T) {
 			check(t, c)
 			beta := map[v1alpha1.AIDialect]string{v1alpha1.AIDialectOpenAI: "Openai-Beta", v1alpha1.AIDialectAnthropic: "Anthropic-Beta"}[o.dialect]
 			switch {
-			case o.dialect == v1alpha1.AIDialectBedrock:
-				if !strings.Contains(string(c.Body), `{"anthropic_beta":["allowed-beta"]}`) {
+			case allowed != "":
+				if !strings.Contains(string(c.Body), allowed) {
 					t.Errorf("the provider reads %s, want the beta that the operator allows", c.Body)
 				}
 			case beta != "":
@@ -572,6 +606,7 @@ func TestPromptCacheMarkers(t *testing.T) {
 	disabled.Cache = &v1alpha1.AIModelCache{Prompt: &v1alpha1.PromptCache{Mode: ptr(v1alpha1.PromptCacheModeDisabled)}}
 	const anthropicBody = `{"model":"%m","max_tokens":%c,"system":[{"type":"text","text":"Be brief."%k}],"messages":[{"role":"user","content":[{"type":"text","text":"Say hello."%k}]}]}`
 	const bedrockBody = `{"system":[{"text":"Be brief."}%k],"messages":[{"role":"user","content":[{"text":"Say hello."}%k]}]%c}`
+	const invokeBody = `{"anthropic_version":"bedrock-2023-05-31","max_tokens":%c,"system":[{"type":"text","text":"Be brief."%k}],"messages":[{"role":"user","content":[{"type":"text","text":"Say hello."%k}]}]}`
 	fill := func(s, model, limit, marker string) string {
 		return strings.NewReplacer("%m", model, "%c", limit, "%k", marker).Replace(s)
 	}
@@ -602,6 +637,16 @@ func TestPromptCacheMarkers(t *testing.T) {
 			"bedrock, disabled", v1alpha1.AIDialectBedrock, "/model/chat/converse", disabled,
 			fill(bedrockBody, "", "", `,{"cachePoint":{"type":"default"}}`),
 			fill(bedrockBody, "", `,"inferenceConfig":{"maxTokens":40}`, ""),
+		},
+		{
+			"bedrock, InvokeModel", v1alpha1.AIDialectBedrock, "/model/chat/invoke", capped(),
+			fill(invokeBody, "", "50", `, "cache_control": {"ttl":"1h","type":"ephemeral"}`),
+			fill(invokeBody, "", "40", `, "cache_control": {"ttl":"1h","type":"ephemeral"}`),
+		},
+		{
+			"bedrock, InvokeModel, disabled", v1alpha1.AIDialectBedrock, "/model/chat/invoke", disabled,
+			fill(invokeBody, "", "50", `, "cache_control": {"ttl":"1h","type":"ephemeral"}`),
+			fill(invokeBody, "", "40", ""),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -751,10 +796,33 @@ func TestStoredState(t *testing.T) {
 }
 
 // TestSignedCall: a call of bedrock is signed as the last thing that is done to it,
-// over the body that the provider gets.
+// over the path, the header fields and the body that the provider gets.
 func TestSignedCall(t *testing.T) {
+	const model, inPath = "eu.anthropic.claude-sonnet-4-5-20250929-v1:0", "/model/eu.anthropic.claude-sonnet-4-5-20250929-v1:0/"
 	keys := awssig.Keys{AccessKeyID: "AKIDEXAMPLE", SecretAccessKey: "secret-of-the-account"}
-	for _, native := range []v1alpha1.AIDialect{"", v1alpha1.AIDialectBedrock} {
+	for _, tc := range []struct {
+		name   string
+		native v1alpha1.AIDialect
+		q      request
+		target string
+		signed []string
+	}{
+		{"façade", "", request{body: chat("")}, inPath + "converse", nil},
+		{
+			"converse", v1alpha1.AIDialectBedrock,
+			request{path: "/model/chat/converse", body: `{"messages":[{"role":"user","content":[{"text":"Say hello."}]}]}`},
+			inPath + "converse", nil,
+		},
+		{
+			"invoke", v1alpha1.AIDialectBedrock,
+			request{
+				path: "/model/chat/invoke", header: http.Header{"X-Amzn-Bedrock-Guardrailidentifier": {"abc"}, "X-Amzn-Bedrock-Guardrailversion": {"1"}},
+				body: `{"anthropic_version":"bedrock-2023-05-31","max_tokens":50,"messages":[{"role":"user","content":"Say hello."}]}`,
+			},
+			inPath + "invoke",
+			[]string{"x-amzn-bedrock-guardrailidentifier", "x-amzn-bedrock-guardrailversion"},
+		},
+	} {
 		g := newRig(t)
 		g.secrets[secret.RefOf(secretOf("AWS").SecretRef)] = secret.NewValue([]byte(keys.SecretAccessKey))
 		m := g.provider("acme", v1alpha1.AIDialectBedrock, func(s *v1alpha1.AIProviderSpec) {
@@ -765,16 +833,28 @@ func TestSignedCall(t *testing.T) {
 		if err := m.SetCredentials(mockai.Credentials{AWS: keys, Region: "eu-west-1"}); err != nil {
 			t.Fatal(err)
 		}
-		q := request{body: chat(""), header: http.Header{"Authorization": {"AWS4-HMAC-SHA256 of the client"}, "X-Amz-Date": {"20260101T000000Z"}}}
-		if native != "" {
-			q.path, q.body = "/model/chat/converse", `{"messages":[{"role":"user","content":[{"text":"Say hello."}]}]}`
+		q := tc.q
+		if q.header == nil {
+			q.header = http.Header{}
 		}
-		s := g.send(g.route(setup{native: native, models: []*modelcall.Model{g.model("chat", capped(), "acme")}}), q)
+		q.header["Authorization"], q.header["X-Amz-Date"] = []string{"AWS4-HMAC-SHA256 of the client"}, []string{"20260101T000000Z"}
+		spec := capped()
+		spec.Candidates = []v1alpha1.AIModelCandidate{{Name: "acme", Provider: "acme", Model: model}}
+		s := g.send(g.route(setup{native: tc.native, models: []*modelcall.Model{g.model("chat", spec)}}), q)
 		if s.status() != http.StatusOK {
-			t.Fatalf("answered %d %s: %s", s.status(), s.code(), s.got.String())
+			t.Fatalf("%s: answered %d %s: %s", tc.name, s.status(), s.code(), s.got.String())
 		}
-		if c := g.call("acme", 0); c.Auth != mockai.AuthSignature || c.Signature.Time != "20261001T120000Z" {
-			t.Errorf("the call is authenticated by %q of %s, want a signature of the Node's time", c.Auth, c.Signature.Time)
+		c := g.call("acme", 0)
+		if c.Auth != mockai.AuthSignature || c.Signature.Time != "20261001T120000Z" {
+			t.Errorf("%s: the call is authenticated by %q of %s, want a signature of the Node's time", tc.name, c.Auth, c.Signature.Time)
+		}
+		if uri, err := url.PathUnescape(c.URI); err != nil || uri != tc.target {
+			t.Errorf("%s: the provider is called at %s (%v), want %s", tc.name, c.URI, err, tc.target)
+		}
+		for _, field := range tc.signed {
+			if !slices.Contains(c.Signature.Headers, field) {
+				t.Errorf("%s: the signature is over the fields %q, want %s among them", tc.name, c.Signature.Headers, field)
+			}
 		}
 	}
 }

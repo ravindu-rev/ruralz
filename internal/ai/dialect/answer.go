@@ -68,7 +68,7 @@ func (f Format) Framing(contentType string) Framing {
 		return FramingArray
 	case jsonval.IsJSONMediaType(contentType):
 		return FramingNone
-	case f.API == APIConverse:
+	case f.API.aws():
 		return FramingEvents
 	case f.API == APIOllama:
 		return FramingLines
@@ -281,7 +281,7 @@ func (e *Event) Bytes() ([]byte, error) { return e.edited(nil, new(budget)) }
 //
 // maxCost bounds the memory that this takes, the new frame included, as that
 // of Content.Redact does: beside what is said there one needs the size of the
-// frame a second time.
+// frame a second time, and for a chunk of InvokeModel a third time.
 //
 // The error is that of a replacement which is no UTF-8 or does not fit its
 // text, of a redaction that needs more than maxCost, or of a frame with no room
@@ -325,7 +325,11 @@ func (e *Event) tagging() int64 {
 	for _, t := range e.tags {
 		size += len(t.with)
 	}
-	return taken(int64(max(len(e.tags), 2))*editSize) + taken(int64(size)) + taken(int64(e.framed.around(size)))
+	cost := taken(int64(max(len(e.tags), 2))*editSize) + taken(int64(size)) + taken(int64(e.framed.around(size)))
+	if e.framed.chunk {
+		cost += taken(int64(e.framed.wrapped(size)))
+	}
+	return cost
 }
 
 // Output yields what the model itself wrote in this frame, for the
@@ -379,6 +383,8 @@ type Reader struct {
 	// has ended.
 	flow, before flow
 	closed       bool
+	// guarded is set once an answer of InvokeModel has said that a guardrail stepped in.
+	guarded bool
 	// follows is AnswerOptions.Runs. runs are the runs of text that have begun and
 	// not ended, began counts all that have begun, and head are the members that
 	// each chunk of the answer repeats.
@@ -518,7 +524,7 @@ func (r *Reader) Kept() int64 {
 
 // next is Read with what it takes on the budget b.
 func (r *Reader) next(frame []byte, b *budget) (*Event, error) {
-	f, err := openFrame(r.framing, frame, b)
+	f, err := r.format.API.openFrame(r.framing, frame, b)
 	if err != nil {
 		return nil, err
 	}
@@ -800,7 +806,8 @@ type answer struct {
 	signed int
 }
 
-// generated reads the payload as the API of the answer writes it.
+// generated reads the payload as the API of the answer writes it. Nobody can say what is
+// in one of an API without a reader of its own, so none of it goes to the client.
 func (a *answer) generated() {
 	switch a.r.API {
 	case APIChat:
@@ -815,7 +822,23 @@ func (a *answer) generated() {
 		a.converseAnswer()
 	case APIOllama:
 		a.ollamaAnswer()
+	case APIInvoke:
+		a.invokeAnswer()
+	default:
+		a.foreign()
 	}
+}
+
+// foreign ends an answer of an API that the Node cannot read.
+func (a *answer) foreign() {
+	if a.err == nil {
+		a.err = errForeign(a.r.API)
+	}
+}
+
+// errForeign returns the error of an answer whose API the Node cannot read.
+func errForeign(a API) error {
+	return fmt.Errorf("%w: the Node reads no answers of the API %q", ErrMalformed, a)
 }
 
 // embeddings reads the usage of an answer to OpEmbed, and returns the error
@@ -823,12 +846,15 @@ func (a *answer) generated() {
 func (a *answer) embeddings() jsonval.Pos {
 	r := &a.out.report
 	switch a.r.API {
+	case APIChat:
+		a.usage(a.get(0, "usage"), r.chatUsage)
 	case APIGemini:
 		a.usage(a.get(0, "usageMetadata"), r.geminiUsage)
 	case APIOllama:
 		a.usage(0, r.ollamaUsage)
 	default:
-		a.usage(a.get(0, "usage"), r.chatUsage)
+		// The others have no embeddings.
+		a.foreign()
 	}
 	failure := a.get(0, "error")
 	a.failed(failure)
@@ -846,13 +872,13 @@ func (a *answer) usage(p jsonval.Pos, read func(*jsonval.Index, jsonval.Pos)) {
 	}
 }
 
-// failed records the error at p, if there is one. AWS names it in a header,
-// and beside that only its sentence is in the payload.
+// failed records the error at p, if there is one. AWS names an exception in a
+// header, and beside that only its sentence is in the payload.
 func (a *answer) failed(p jsonval.Pos) {
 	if a.present(p) {
 		w := new(errorWords)
 		w.read(a.x, 0, 0)
-		if a.e.framed.framing == FramingEvents {
+		if a.e.framed.framing == FramingEvents && a.e.framed.failure {
 			w.word([]byte(a.e.framed.name))
 		}
 		a.out.fail(a.e, w)
@@ -992,7 +1018,7 @@ func (a *answer) finish() {
 	// Messages says what the input was at the start only, or once more at
 	// the end: without either the counts are not whole.
 	if a.counted && (a.last || r.Stop != StopNone) && r.report.any() &&
-		(r.format.API != APIMessages || r.report.known[countInput]) {
+		(!r.format.API.messages() || r.report.known[countInput]) {
 		r.final = true
 	}
 }

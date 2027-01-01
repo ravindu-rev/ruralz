@@ -19,6 +19,7 @@ Every fixture is written by hand from the documentation of its provider. None is
 | `anthropic-messages` | <https://github.com/anthropics/anthropic-sdk-python/tree/main/src/anthropic/types>, <https://platform.claude.com/docs/en/api/messages/create> |
 | `gemini-generate`, `gemini-embed` | <https://github.com/googleapis/googleapis/tree/master/google/ai/generativelanguage/v1beta>, <https://ai.google.dev/api/generate-content>, <https://ai.google.dev/api/embeddings>, <https://docs.cloud.google.com/vertex-ai/generative-ai/docs/reference/rest/v1/Content>, <https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/rest/Shared.Types/GeminiExample>, <https://github.com/googleapis/python-genai/blob/main/google/genai/types.py> |
 | `bedrock-converse` | <https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html> |
+| `bedrock-invoke` | <https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-anthropic-claude-messages-request-response.html>, <https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-tagging.html>, <https://platform.claude.com/docs/en/build-with-claude/claude-on-amazon-bedrock-legacy> |
 | `mistral-chat`, `mistral-embeddings` | <https://docs.mistral.ai/openapi.yaml> |
 | `ollama-chat`, `ollama-embed` | <https://docs.ollama.com/api/chat>, <https://docs.ollama.com/api/embed>, <https://github.com/ollama/ollama/blob/main/api/types.go> |
 
@@ -32,7 +33,7 @@ Every fixture is written by hand from the documentation of its provider. None is
 | `.sse` | Server-sent events |
 | `.ndjson` | One JSON document per line, as Ollama streams |
 | `.array` | One JSON array, as Gemini streams without `alt=sse` |
-| `.events` | An AWS event stream as lines of text, which the tests turn into messages with their checksums: `event <event type> <payload>`, `exception <exception type> <payload>` or `error <error code> <error message>` |
+| `.events` | An AWS event stream as lines of text, which the tests turn into messages with their checksums: `event <event type> <payload>`, `exception <exception type> <payload>` or `error <error code> <error message>`. A chunk of InvokeModel is `chunk <padding> <event>` with the event that is in it, and has `-` where it has no padding |
 
 | File | Content |
 |---|---|
@@ -47,6 +48,7 @@ Every fixture is written by hand from the documentation of its provider. None is
 | `anthropic-messages*` | <https://github.com/anthropics/anthropic-sdk-python/tree/main/src/anthropic/types>, <https://platform.claude.com/docs/en/build-with-claude/streaming>, <https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons>, <https://platform.claude.com/docs/en/api/errors> |
 | `gemini-*` | <https://github.com/googleapis/googleapis/tree/master/google/ai/generativelanguage/v1beta>, <https://ai.google.dev/api/generate-content>, <https://ai.google.dev/api/embeddings>, <https://aistudio.google.com/docs/api-errors>, <https://docs.cloud.google.com/vertex-ai/generative-ai/docs/multimodal/function-calling> |
 | `bedrock-converse*` | <https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html>, <https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStream.html> |
+| `bedrock-invoke*` | <https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-anthropic-claude-messages-request-response.html>, <https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ResponseStream.html>, <https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_PayloadPart.html>, <https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-test.html>, <https://github.com/anthropics/anthropic-sdk-python/tree/main/src/anthropic/_cloud_clients/bedrock>, <https://platform.claude.com/docs/en/build-with-claude/streaming> |
 | `mistral-*` | <https://docs.mistral.ai/openapi.yaml> |
 | `ollama-chat*`, `ollama-embed` | <https://docs.ollama.com/api/chat>, <https://docs.ollama.com/api/embed>, <https://github.com/ollama/ollama/blob/main/api/types.go> |
 | `ollama-facade-chat*` | <https://docs.ollama.com/api/openai-compatibility>, <https://github.com/ollama/ollama/blob/main/openai/openai.go> |

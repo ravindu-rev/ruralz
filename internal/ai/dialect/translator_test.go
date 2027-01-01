@@ -24,9 +24,9 @@ import (
 func facadeAnswers() []answerFixture {
 	var out []answerFixture
 	for _, f := range answerFixtures() {
-		// The façade speaks neither Responses nor the native API of Ollama, and
-		// asks Gemini for server-sent events, with whole arguments of the calls.
-		if f.api != APIResponses && f.api != APIOllama && f.framing() != FramingArray && !strings.Contains(f.file, "-partial.") {
+		// The façade speaks neither Responses, InvokeModel nor the native API of Ollama,
+		// and asks Gemini for server-sent events, with whole arguments of the calls.
+		if f.api != APIResponses && f.api != APIInvoke && f.api != APIOllama && f.framing() != FramingArray && !strings.Contains(f.file, "-partial.") {
 			out = append(out, f)
 		}
 	}

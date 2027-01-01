@@ -533,7 +533,7 @@ func strange(s surface, text string) (answer string, events []string) {
 	case s.path == "/v1/responses":
 		answer = `{"id":"r1","object":"response","status":"completed","model":"m","output":[{"type":"poem","verses":[{"line":` + text + `}]}]}`
 		event = `{"type":"response.poem.added","sequence_number":1,"output_index":0,"poem":{"line":` + text + `}}`
-	case s.dialect == v1alpha1.AIDialectAnthropic:
+	case s.dialect == v1alpha1.AIDialectAnthropic, s.chunked():
 		answer = `{"id":"m1","type":"message","role":"assistant","model":"m","content":[{"type":"poem","verses":[` + text + `]}],"stop_reason":"end_turn"}`
 		event = `{"type":"content_block_start","index":5,"content_block":{"type":"poem","verses":[` + text + `]}}`
 	case s.dialect == v1alpha1.AIDialectGemini:
@@ -569,7 +569,7 @@ func TestAnswerOfAnotherShape(t *testing.T) {
 
 				x = modelcalltest.New(t, s.streaming())
 				f := flow(t.Context(), t, x, s, events, newPolicy(t, "guard", closed, detectors(action)))
-				if got := strings.Join(f.sent, ""); strings.Contains(got, secret) || action == block && f.code != CodeBlocked || action == redact && !strings.Contains(got, "a "+mark+" b") {
+				if got := s.opened(t, strings.Join(f.sent, "")); strings.Contains(got, secret) || action == block && f.code != CodeBlocked || action == redact && !strings.Contains(got, "a "+mark+" b") {
 					t.Errorf("%s: the client gets %q and the code %q", action, got, f.code)
 				}
 			}

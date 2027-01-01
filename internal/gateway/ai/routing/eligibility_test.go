@@ -243,3 +243,42 @@ func TestUnfit(t *testing.T) {
 		})
 	}
 }
+
+// TestUnfitModel: InvokeModel goes with a Claude model alone, so a candidate that has
+// another one is passed over like one whose dialect cannot express the request.
+func TestUnfitModel(t *testing.T) {
+	const (
+		nova   = "amazon.nova-pro-v1:0"
+		llama  = "arn:aws:bedrock:us-east-1:111122223333:inference-profile/us.meta.llama4-maverick-17b-instruct-v1:0"
+		claude = "eu.anthropic.claude-sonnet-4-5-20250929-v1:0"
+	)
+	for _, c := range []struct {
+		name, a, b    string
+		asked, client string
+		unfit         []string
+	}{
+		{"the first one", nova, claude, "b", "b", []string{"a"}},
+		{"none", nova, llama, "", "400 RZ-AI-002", []string{"a", "b"}},
+		{"one behind the candidate that answers", claude, llama, "a", "a", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			n := newNode(aimodel(t, v1alpha1.AIModelSpec{Strategy: fallback},
+				candidate{name: "a", dialect: bedrock, model: c.a}, candidate{name: "b", dialect: bedrock, model: c.b}))
+			out := n.send(t, modelcalltest.Request{
+				Dialect: bedrock, Path: "/model/chat/invoke",
+				Body: `{"anthropic_version":"bedrock-2023-05-31","max_tokens":100,"messages":[{"role":"user","content":"hello"}]}`,
+			}, nil)
+			out.check(t, c.asked, c.client)
+			var unfit []string
+			for _, line := range out.told {
+				name, why, _ := strings.Cut(strings.TrimPrefix(line, "unfit "), ": ")
+				if unfit = append(unfit, name); !strings.Contains(why, "a Claude model alone") {
+					t.Errorf("%s was passed over for %q, want its model", name, why)
+				}
+			}
+			if !slices.Equal(unfit, c.unfit) {
+				t.Errorf("heard that %q do not fit, want %q", unfit, c.unfit)
+			}
+		})
+	}
+}

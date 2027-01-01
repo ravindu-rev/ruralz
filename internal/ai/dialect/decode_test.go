@@ -195,7 +195,7 @@ func refusals() []refused {
 		ollama    = v1alpha1.AIDialectOllama
 	)
 	deep := strings.Repeat(`{"a":`, 64) + "1" + strings.Repeat("}", 64)
-	return append(operators(), []refused{
+	return append(slices.Concat(operators(), invokeRefusals()), []refused{
 		{"no JSON", openai, chatPath, `model=m`, ""},
 		{"no object", openai, chatPath, `[{"model":"m"}]`, ""},
 		{"two documents", openai, chatPath, `{"model":"m"}{}`, ""},
@@ -440,7 +440,7 @@ func TestDecodeRefusesBeforeTheBody(t *testing.T) {
 		{"unknown path", v1alpha1.AIDialectOpenAI, "POST", "/v1/files", "", "", "path"},
 		{"path of another dialect", v1alpha1.AIDialectAnthropic, "POST", chatPath, "", "", "path"},
 		{"Responses of mistral", v1alpha1.AIDialectMistral, "POST", responsesPath, "", "", "path"},
-		{"InvokeModel", v1alpha1.AIDialectBedrock, "POST", "/model/m/invoke", "", "", "path"},
+		{"an operation of Bedrock that the Node does not have", v1alpha1.AIDialectBedrock, "POST", "/model/m/invoke-with-bidirectional-stream", "", "", "path"},
 		{"Gemini version", v1alpha1.AIDialectGemini, "POST", "/v2/models/m:generateContent", "", "", "path"},
 		{"Gemini verb", v1alpha1.AIDialectGemini, "POST", "/v1beta/models/m:countTokens", "", "", "path"},
 		{"Gemini without a model", v1alpha1.AIDialectGemini, "POST", "/v1beta/models/:generateContent", "", "", "path"},

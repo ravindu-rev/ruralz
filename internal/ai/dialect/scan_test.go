@@ -136,27 +136,24 @@ func TestScannerPassesTheBody(t *testing.T) {
 	}
 }
 
-// longAnswers returns an answer of every API with n parts of some length
-// before its end, and what a Scanner is to say of it.
-func longAnswers(n int) []struct {
+// longAnswer is an answer with many parts, and what a Scanner is to say of it.
+type longAnswer struct {
 	name   string
 	format Format
 	body   []byte
 	stop   Stop
 	usage  ai.Usage
-} {
+}
+
+// longAnswers returns an answer of every API with n parts of some length
+// before its end.
+func longAnswers(n int) []longAnswer {
 	whole := func(d v1alpha1.AIDialect, a API, op Operation) Format {
 		return Format{Dialect: d, API: a, Operation: op}
 	}
 	many := func(part string) string { return strings.Repeat(part+",", n-1) + part }
 	const long = `a text that is longer than any word of an API, so that nobody takes it for one, with \"quotes\" and other escapes \ud83d\ude00\n`
-	return []struct {
-		name   string
-		format Format
-		body   []byte
-		stop   Stop
-		usage  ai.Usage
-	}{
+	return []longAnswer{
 		{
 			"Chat", whole(v1alpha1.AIDialectOpenAI, APIChat, OpGenerate),
 			[]byte(`{"choices":[{"index":0,"logprobs":{"content":[` + many(`{"token":"a","logprob":-1}`) + `]},"message":{"content":"` + long +
@@ -188,7 +185,7 @@ func longAnswers(n int) []struct {
 		},
 		{
 			"Converse", whole(v1alpha1.AIDialectBedrock, APIConverse, OpGenerate),
-			[]byte(`{"output":{"message":{"content":[` + many(`{"toolUse":{"toolUseId":"a","name":"f","input":{"a":[1,2,3],"b":"`+long+`"}}}`) +
+			[]byte(`{"trace":{"guardrail":{"modelOutput":[` + many(`"`+long+`"`) + `]}},"output":{"message":{"content":[` + many(`{"toolUse":{"toolUseId":"a","name":"f","input":{"a":[1,2,3],"b":"`+long+`"}}}`) +
 				`]}},"stopReason":"tool_use","usage":{"inputTokens":7,"outputTokens":5}}`),
 			StopTool,
 			ai.Usage{Input: 7, Output: 5},
@@ -205,6 +202,14 @@ func longAnswers(n int) []struct {
 			[]byte(`{"data":[` + many(`{"index":0,"embedding":[`+strings.Repeat("-0.017,", 30)+`1]}`) + `],"usage":{"prompt_tokens":7}}`),
 			StopNone,
 			ai.Usage{Input: 7},
+		},
+		{
+			"InvokeModel", whole(v1alpha1.AIDialectBedrock, APIInvoke, OpGenerate),
+			[]byte(`{"amazon-bedrock-trace":{"guardrail":{"outputs":[` + many(`{"g":{"wordPolicy":{"customWords":[{"match":"`+long+`","action":"BLOCKED"}]}}}`) +
+				`]}},"content":[` + many(`{"type":"text","text":"`+long+`"}`) +
+				`],"stop_reason":"end_turn","usage":{"input_tokens":7,"output_tokens":5},"amazon-bedrock-guardrailAction":"INTERVENED"}`),
+			StopGuardrail,
+			ai.Usage{Input: 7, Output: 5},
 		},
 	}
 }

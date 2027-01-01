@@ -69,6 +69,8 @@ func TestQuestionText(t *testing.T) {
 			`{"guardContent":{"text":{"text":"G","qualifiers":["grounding_source"]}}},` +
 			`{"guardContent":{"text":{"text":"A","qualifiers":["query"]}}},{"text":"B"}]}]}`, "A\nB"},
 		{"Ollama", "ollama-chat", `{"model":"m","messages":[{"role":"user","content":"A"},{"role":"assistant","content":"B"},{"role":"USER","content":"C"}]}`, "C"},
+		{"InvokeModel, beside a document", "bedrock-invoke", `{"anthropic_version":"v","system":"S","messages":[{"role":"user","content":[` +
+			`{"type":"document","title":"T","source":{"type":"text","media_type":"text/plain","data":"D"}},{"type":"text","text":"A"}]},{"role":"assistant","content":"{"}]}`, "A"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got := question(t, asks(t, c.fixture, c.body), nil).Text; got != c.want {
@@ -104,6 +106,7 @@ func TestQuestionBypass(t *testing.T) {
 		{"Gemini, cached content", "gemini-generate", `{"cachedContent":"cachedContents/1","contents":[{"parts":[{"text":"A"}]}]}`, BypassUninspected},
 		{"Gemini, a file", "gemini-generate", `{"contents":[{"parts":[{"text":"A"},{"fileData":{"fileUri":"gs://b/o"}}]}]}`, BypassUninspected},
 		{"Converse, a video", "bedrock-converse", `{"messages":[{"role":"user","content":[{"text":"A"},{"video":{"format":"mp4","source":{"bytes":"AAAA"}}}]}]}`, BypassUninspected},
+		{"InvokeModel, an image", "bedrock-invoke", `{"anthropic_version":"v","messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}},{"type":"text","text":"A"}]}]}`, BypassUninspected},
 		{"Ollama, an image", "ollama-chat", `{"model":"m","messages":[{"role":"user","content":"A","images":["AAAA"]}]}`, BypassUninspected},
 
 		{"Chat, what a tool answered", "openai-chat", `{"model":"m","messages":[{"role":"user","content":"A"},{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]},{"role":"tool","tool_call_id":"c","content":"21 degrees"}]}`, BypassToolResult},
@@ -112,6 +115,7 @@ func TestQuestionBypass(t *testing.T) {
 		{"Messages, a tool without an answer", "anthropic-messages", `{"model":"m","messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"f","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t"}]}]}`, BypassToolResult},
 		{"Gemini, what a tool answered", "gemini-generate", `{"contents":[{"role":"user","parts":[{"text":"A"}]},{"role":"model","parts":[{"functionCall":{"name":"f","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"name":"f","response":{"a":1}}}]}]}`, BypassToolResult},
 		{"Converse, what a tool answered", "bedrock-converse", `{"messages":[{"role":"user","content":[{"toolResult":{"toolUseId":"t","content":[{"json":{"a":1}}]}},{"text":"A"}]}]}`, BypassToolResult},
+		{"InvokeModel, what a tool answered", "bedrock-invoke", `{"anthropic_version":"v","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"21 degrees"},{"type":"text","text":"A"}]}]}`, BypassToolResult},
 		{"Ollama, what a tool answered", "ollama-chat", `{"model":"m","messages":[{"role":"user","content":"A"},{"role":"tool","tool_name":"f","content":"21 degrees"}]}`, BypassToolResult},
 
 		{"Chat, no message", "openai-chat", `{"model":"m","messages":[]}`, BypassNoText},
@@ -130,6 +134,7 @@ func TestQuestionBypass(t *testing.T) {
 		{"Gemini, topP", "gemini-generate", `{"generationConfig":{"topP":0.123},"contents":[{"parts":[{"text":"A"}]}]}`, BypassOffGrid},
 		{"Gemini, a place", "gemini-generate", `{"toolConfig":{"retrievalConfig":{"latLng":{"latitude":6.9271,"longitude":79.8612}}},"contents":[{"parts":[{"text":"A"}]}]}`, BypassOffGrid},
 		{"Converse, a parameter of the model", "bedrock-converse", `{"additionalModelRequestFields":{"top_k":0.123},"messages":[{"role":"user","content":[{"text":"A"}]}]}`, BypassOffGrid},
+		{"InvokeModel, temperature", "bedrock-invoke", `{"anthropic_version":"v","temperature":0.123,"messages":[{"role":"user","content":"A"}]}`, BypassOffGrid},
 		{"Ollama, min_p", "ollama-chat", `{"model":"m","options":{"min_p":0.005},"messages":[{"role":"user","content":"A"}]}`, BypassOffGrid},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -180,6 +185,10 @@ func TestQuestionRestIsTheSame(t *testing.T) {
 			"Converse, caps, markers and what goes to the logs", "bedrock-converse", `{"inferenceConfig":{"topP":0.5},"system":[{"text":"S"}],"additionalModelRequestFields":{"top_k":5},"messages":[{"role":"user","content":[{"text":"A"}]}]}`,
 			`{"requestMetadata":{"a":"b"},"inferenceConfig":{"maxTokens":7,"topP":0.5},"system":[{"text":"S"},{"cachePoint":{"type":"default"}}],"additionalModelRequestFields":{"max_tokens":9,"top_k":5},"messages":[{"role":"user","content":[{"cachePoint":{"type":"default"}},{"text":"B"}]}]}`,
 		},
+		{
+			"InvokeModel, the cap and markers", "bedrock-invoke", `{"anthropic_version":"v","system":[{"type":"text","text":"S"}],"messages":[{"role":"user","content":"A"}]}`,
+			`{"anthropic_version":"v","max_tokens":7,"cache_control":{"type":"ephemeral"},"system":[{"type":"text","text":"S","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"B"}]}`,
+		},
 		{"Ollama, a stream, the cap and how long the model stays", "ollama-chat", `{"model":"m","options":{"top_k":3},"messages":[{"role":"user","content":"A"}]}`, `{"model":"m","stream":false,"keep_alive":"5m","options":{"num_predict":7,"top_k":3},"messages":[{"role":"user","content":"B"}]}`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -200,6 +209,7 @@ func TestQuestionRestDiffers(t *testing.T) {
 		response = `{"model":"m","input":"A"}`
 		gemini   = `{"contents":[{"parts":[{"text":"A"}]}]}`
 		converse = `{"messages":[{"role":"user","content":[{"text":"A"}]}]}`
+		invoke   = `{"anthropic_version":"v","messages":[{"role":"user","content":"A"}]}`
 		ollama   = `{"model":"m","messages":[{"role":"user","content":"A"}]}`
 	)
 	// with returns the body with more in front.
@@ -280,6 +290,11 @@ func TestQuestionRestDiffers(t *testing.T) {
 			converse, with(converse, `"guardrailConfig":{"guardrailIdentifier":"g"}`), with(converse, `"additionalModelRequestFields":{"anthropic_beta":["b"]}`),
 			with(converse, `"performanceConfig":{"latency":"optimized"}`), strings.Replace(converse, `{"text":"A"}`, `{"guardContent":{"text":{"text":"A"}}}`, 1),
 		}},
+		{"InvokeModel", "bedrock-invoke", []string{
+			invoke, strings.Replace(invoke, `"v"`, `"w"`, 1), with(invoke, `"anthropic_beta":["b"]`), with(invoke, `"anthropic_beta":["c"]`), with(invoke, `"system":"S"`),
+			with(invoke, `"amazon-bedrock-guardrailConfig":{"tagSuffix":"s"}`), with(invoke, `"amazon-bedrock-guardrailConfig":{"tagSuffix":"t"}`),
+			with(invoke, `"thinking":{"type":"adaptive"}`), with(invoke, `"metadata":{"user_id":"ann"}`),
+		}},
 		{"Ollama", "ollama-chat", []string{
 			ollama, with(ollama, `"think":true`), with(ollama, `"format":"json"`), with(ollama, `"format":{"minimum":0.125}`), with(ollama, `"options":{"seed":1}`),
 		}},
@@ -337,6 +352,44 @@ func TestQuestionRestOfTheCall(t *testing.T) {
 	}
 	if gemini("/v1beta/models/m:generateContent") == gemini("/v1/models/m:generateContent") {
 		t.Error("two versions of the API have one rest")
+	}
+}
+
+// TestQuestionRestOfInvokeModel: a setting that InvokeModel has in its header parts two
+// requests as the field of Converse does, and a stream, the type of its chunks and labels
+// for the logs do not.
+func TestQuestionRestOfInvokeModel(t *testing.T) {
+	const body = `{"anthropic_version":"v","messages":[{"role":"user","content":"A"}]}`
+	rest := func(op string, in http.Header) [32]byte {
+		r, err := Decode(v1alpha1.AIDialectBedrock, Input{Method: http.MethodPost, Path: "/model/m/" + op, Header: in, Body: []byte(body)}, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return question(t, r, in).Rest
+	}
+	plain := rest("invoke", nil)
+	seen := map[[32]byte]string{plain: "a request without a setting"}
+	for _, c := range [][2]string{
+		{"X-Amzn-Bedrock-Trace", "ENABLED"},
+		{"X-Amzn-Bedrock-Trace", "ENABLED_FULL"},
+		{"X-Amzn-Bedrock-Guardrailidentifier", "g1"},
+		{"X-Amzn-Bedrock-Guardrailidentifier", "g2"},
+		{"X-Amzn-Bedrock-Guardrailversion", "1"},
+		{"X-Amzn-Bedrock-Performanceconfig-Latency", "optimized"},
+		{"X-Amzn-Bedrock-Service-Tier", "flex"},
+	} {
+		name := c[0] + ": " + c[1]
+		got := rest("invoke", http.Header{c[0]: {c[1]}})
+		if other, ok := seen[got]; ok {
+			t.Errorf("%s is %s", name, other)
+		}
+		seen[got] = name
+	}
+	if rest("invoke-with-response-stream", http.Header{"X-Amzn-Bedrock-Accept": {"application/json"}}) != plain {
+		t.Error("a stream of InvokeModel has a rest of its own")
+	}
+	if rest("invoke", http.Header{"Accept": {"application/json"}, "X-Amzn-Bedrock-Request-Metadata": {`{"team":"red"}`}}) != plain {
+		t.Error("labels for the logs of the account part two requests")
 	}
 }
 

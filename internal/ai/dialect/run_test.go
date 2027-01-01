@@ -110,6 +110,17 @@ func streamings() []streaming {
 			[]string{"1 text 0/2 text"},
 			`event contentBlockDelta {"contentBlockIndex":2,"delta":{"text":"x\"y"}}` + "\n",
 		},
+		{
+			"InvokeModel", streamOf(bedrock, APIInvoke),
+			chunksOf(
+				`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"a"}}`,
+				`{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{"}}`,
+				`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"c2ln"}}`,
+				`{"type":"content_block_stop","index":1,"amazon-bedrock-guardrailAction":"NONE"}`,
+			),
+			[]string{"2 reasoning 0/0 thinking", "3 tool call 0/1 input_json JSON"},
+			`chunk - {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"x\"y"}}` + "\n",
+		},
 	}
 }
 

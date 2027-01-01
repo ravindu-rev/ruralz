@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -82,7 +83,29 @@ func messages(tb testing.TB) []message {
 		{"a stream of many runs", stream, sse, runs.String()},
 		{"a stream of strings with paths", calling, sse, pathed(strewn...).body(tb)},
 		{"a stream with texts that are no pieces", stream, sse, strings.Repeat(`data: {"choices":[],"added":["`+escaped+`",`+strings.Repeat(" ", 1<<10)+"\ndata: 1]}\n\n", 150)},
+		{"a stream of InvokeModel", invoked().request, events, invoked(slices.Repeat([]string{long}, 150)...).body(tb)},
+		{"a stream of InvokeModel with one long piece", invoked().request, events, invoked(strings.Repeat(escaped, 10<<10)).body(tb)},
 	}
+}
+
+// invoked is a streamed answer of InvokeModel, whose text comes in the pieces, which are
+// the insides of JSON strings.
+func invoked(pieces ...string) streamed {
+	s := streams()[len(streams())-1]
+	payloads := []string{
+		`{"type":"message_start","message":{"id":"m1","type":"message","role":"assistant","model":"m","content":[],"stop_reason":null,"usage":{"input_tokens":1,"output_tokens":1}}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+	}
+	for _, piece := range pieces {
+		payloads = append(payloads, `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"`+piece+`"}}`)
+	}
+	s.frames = chunks(append(
+		payloads,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":9}}`,
+		`{"type":"message_stop"}`,
+	))
+	return s
 }
 
 // exchange returns the Exchange with the message, all of whose body is on the budget.

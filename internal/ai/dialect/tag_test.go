@@ -194,6 +194,8 @@ func TestTags(t *testing.T) {
 			`messageStop {"stopReason":"end_turn","additionalModelResponseFields":CLAIMS}`,
 			`metadata {"usage":{"inputTokens":1},"trace":CLAIMS,"extra":CLAIMS}`,
 		}},
+		{"InvokeModel", whole(bedrock, APIInvoke), []string{strings.TrimSuffix(answer(strings.Join(blocks, ",")), "}") + `,"amazon-bedrock-trace":CLAIMS}`}},
+		{"InvokeModel, a stream", streamOf(bedrock, APIInvoke), append(slices.Clip(messages), `{"type":"message_stop","amazon-bedrock-trace":CLAIMS,"extra":CLAIMS}`)},
 		{"Ollama", whole(ollama, APIOllama), []string{
 			`{"message":{"role":"assistant","content":QUOTED,"tool_calls":[{"id":"canary","function":{"name":"f","arguments":CLAIMS}}],"extra":CLAIMS},"done":true,"extra":CLAIMS}`,
 		}},
@@ -212,6 +214,12 @@ func TestTags(t *testing.T) {
 				}
 			}
 			tag := func(string) string { return "~TAG" }
+			frame := func(payload string) []byte {
+				if c.format.API == APIInvoke && framing == FramingEvents {
+					payload = chunkOf(payload)
+				}
+				return frameOf(t, framing, payload)
+			}
 			// The request had none of the IDs, all of them with their tags, and
 			// all but one.
 			for _, checked := range [][]string{nil, ids, ids[:len(ids)-1]} {
@@ -224,7 +232,7 @@ func TestTags(t *testing.T) {
 						}
 						return `"` + id + `"`
 					})
-					e, err := r.Read(frameOf(t, framing, payload))
+					e, err := r.Read(frame(payload))
 					if err != nil {
 						t.Fatalf("%s: %v", payload, err)
 					}
@@ -232,7 +240,7 @@ func TestTags(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if !bytes.Equal(got, frameOf(t, framing, want)) {
+					if !bytes.Equal(got, frame(want)) {
 						t.Errorf("with the tags of %v:\ngot  %s\nwant %s", checked, got, want)
 					}
 					if framing != FramingNone {

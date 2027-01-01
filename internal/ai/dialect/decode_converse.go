@@ -85,7 +85,7 @@ func (d *decoder) converse() {
 		case "performanceConfig", "serviceTier":
 			d.shape(v, "", "latency type")
 		case "projectIdentifier":
-			d.forbid(v, "names a project, which is up to the operator")
+			d.forbid(v, otherProject)
 		default:
 		}
 	}

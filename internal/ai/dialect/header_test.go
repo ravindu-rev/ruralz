@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // TestClientHeader: of the fields that each API documents for its answers the client
@@ -43,8 +45,13 @@ func TestClientHeader(t *testing.T) {
 		},
 		{
 			"bedrock",
-			[]string{"content-type", "x-amzn-requestid", "x-amzn-errortype"},
-			[]string{"x-amzn-trace-id", "x-amz-apigw-id"},
+			[]string{
+				"content-type", "x-amzn-requestid", "x-amzn-errortype",
+				"x-amzn-bedrock-content-type", "x-amzn-bedrock-performanceconfig-latency", "x-amzn-bedrock-service-tier",
+				"x-amzn-bedrock-input-token-count", "x-amzn-bedrock-output-token-count", "x-amzn-bedrock-invocation-latency",
+				"x-amzn-bedrock-cache-read-input-token-count", "x-amzn-bedrock-cache-write-input-token-count",
+			},
+			[]string{"x-amzn-trace-id", "x-amz-apigw-id", "x-amzn-bedrock-of-the-account"},
 		},
 		{
 			"gemini",
@@ -76,6 +83,43 @@ func TestClientHeader(t *testing.T) {
 			}
 			if v := in.Get("Content-Type"); v != "a value of content-type" {
 				t.Errorf("the client's header shares the values of the provider's, which now holds %q", v)
+			}
+		})
+	}
+}
+
+// TestHeaderOfAnAnswer: an answer that the Node writes says how to read it, as one of the
+// provider does, and a stream of InvokeModel also what its chunks hold.
+func TestHeaderOfAnAnswer(t *testing.T) {
+	const (
+		document = "application/json"
+		sse      = "text/event-stream"
+		events   = "application/vnd.amazon.eventstream"
+	)
+	for _, tc := range []struct {
+		name string
+		f    Format
+		want http.Header
+	}{
+		{"Chat Completions", Format{Dialect: v1alpha1.AIDialectOpenAI, API: APIChat}, http.Header{"Content-Type": {document}}},
+		{"a stream of Chat Completions", Format{Dialect: v1alpha1.AIDialectOpenAI, API: APIChat, Stream: true}, http.Header{"Content-Type": {sse}}},
+		{"a stream of Responses", Format{Dialect: v1alpha1.AIDialectOpenAI, API: APIResponses, Stream: true}, http.Header{"Content-Type": {sse}}},
+		{"a stream of Messages", Format{Dialect: v1alpha1.AIDialectAnthropic, API: APIMessages, Stream: true}, http.Header{"Content-Type": {sse}}},
+		{"a stream of Gemini", Format{Dialect: v1alpha1.AIDialectGemini, API: APIGemini, Stream: true}, http.Header{"Content-Type": {sse}}},
+		{"a stream of Gemini as an array", Format{Dialect: v1alpha1.AIDialectGemini, API: APIGemini, Stream: true, Array: true}, http.Header{"Content-Type": {document}}},
+		{"a stream of Ollama", Format{Dialect: v1alpha1.AIDialectOllama, API: APIOllama, Stream: true}, http.Header{"Content-Type": {"application/x-ndjson"}}},
+		{"Converse", Format{Dialect: v1alpha1.AIDialectBedrock, API: APIConverse}, http.Header{"Content-Type": {document}}},
+		{"ConverseStream", Format{Dialect: v1alpha1.AIDialectBedrock, API: APIConverse, Stream: true}, http.Header{"Content-Type": {events}}},
+		{"InvokeModel", Format{Dialect: v1alpha1.AIDialectBedrock, API: APIInvoke}, http.Header{"Content-Type": {document}}},
+		{
+			"InvokeModelWithResponseStream",
+			Format{Dialect: v1alpha1.AIDialectBedrock, API: APIInvoke, Stream: true},
+			http.Header{"Content-Type": {events}, "X-Amzn-Bedrock-Content-Type": {document}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.f.Header(); !maps.EqualFunc(got, tc.want, slices.Equal[[]string]) {
+				t.Errorf("Header() = %v, want %v", got, tc.want)
 			}
 		})
 	}

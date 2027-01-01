@@ -64,7 +64,7 @@ func (f *form) converseRequest(w *writer) {
 
 // claude reports whether the model is one of Anthropic, which the ID of a
 // model or of an inference profile across Regions says.
-func (f *form) claude() bool { return strings.Contains(f.target, "anthropic.claude") }
+func (f *form) claude() bool { return strings.Contains(f.target, claude) }
 
 // lastSpeaker returns the position of the last turn that says anything, and -1
 // if none does.

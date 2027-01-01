@@ -1,0 +1,47 @@
+frame 0 chunk
+	tag behind "msg_bdrk_01" at message.id
+frame 1 chunk
+0.0 assistant reasoning thinking at content_block.thinking
+	text ""
+	output "", end false
+frame 2 chunk, commits
+0.0 assistant reasoning thinking_delta at delta.thinking
+	text "The amber lamp first.\n"
+	output "The amber lamp first.\n", end false
+frame 3 chunk, commits
+frame 4 chunk
+frame 5 chunk
+0.1 assistant reference (by-reference) redacted_thinking at content_block.data
+frame 6 chunk
+frame 7 chunk
+0.2 assistant text text at content_block.text
+	text ""
+	output "", end false
+frame 8 chunk, commits
+0.2 assistant text text_delta at delta.text
+	text "The amber "
+	output "The amber ", end false
+frame 9 chunk
+frame 10 chunk, commits
+0.2 assistant text text_delta at delta.text
+	text "lamp «is» on"
+	output "lamp «is» on", end false
+frame 11 chunk
+frame 12 chunk
+0.3 assistant tool call tool_use, id "toolu_bdrk_01", name "find_port"
+	text "find_port"
+	output "find_port", end true
+frame 13 chunk, commits
+0.3 assistant tool call input_json_delta at delta.partial_json
+	partial JSON "{\"city\": \"amb"
+	output "{\"city\": \"amb", end false
+frame 14 chunk, commits
+0.3 assistant tool call input_json_delta at delta.partial_json
+	partial JSON "er\", \"n\": 4111}"
+	output "er\", \"n\": 4111}", end false
+frame 15 chunk
+frame 16 chunk
+frame 17 chunk
+content true, ended true, complete true, refused false
+stop tool "tool_use"
+usage final: {Input:25 CacheRead:2000 CacheWrite:300 ExtendedCacheWrite:600 Output:89 Reasoning:0 WebSearches:0 WebFetches:0}

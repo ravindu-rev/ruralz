@@ -26,8 +26,9 @@ var errRun = errors.New("dialect: the run does not end with this event")
 // sequence_number of e, since the numbers of the events around it are the provider's.
 //
 // maxCost bounds the memory that this takes: twice the length of the text and of
-// the path as JSON strings, and less than 8 KiB beside them. The error is that of a
-// text which is no UTF-8 or needs more.
+// the path as JSON strings, and less than 8 KiB beside them. A chunk of InvokeModel
+// takes five times that length. The error is that of a text which is no UTF-8 or needs
+// more.
 func (e *Event) Late(r Run, text []byte, maxCost int64) (*Event, error) {
 	return e.LateWith(r, text, maxCost, nil)
 }
@@ -48,15 +49,15 @@ func (e *Event) LateWith(r Run, text []byte, maxCost int64, m Memory) (*Event, e
 	if err != nil {
 		return nil, err
 	}
+	if l.at.End == 0 {
+		return nil, errForeign(e.api)
+	}
 	if e.framed.framing == FramingEvents {
-		if err = b.take(taken(int64(len(frame) + lateHeaders))); err != nil {
-			return nil, err
-		}
-		if frame, err = eventMessage("contentBlockDelta", frame); err != nil {
+		if frame, err = e.api.message("contentBlockDelta", frame, b); err != nil {
 			return nil, err
 		}
 	}
-	f, err := openFrame(e.framed.framing, frame, b)
+	f, err := e.api.openFrame(e.framed.framing, frame, b)
 	if err != nil {
 		return nil, err
 	}
@@ -212,7 +213,7 @@ func (l *lateEvent) payload(w *writer) {
 		if l.run.Kind == KindText && l.run.Type == "output_text" {
 			w.field("logprobs").array(func() {})
 		}
-	case APIMessages:
+	case APIMessages, APIInvoke:
 		w.field("type").string("content_block_delta")
 		w.field("index").int(int64(l.run.Block))
 		w.field("delta").object(func() {
@@ -248,7 +249,7 @@ func (l *lateEvent) payload(w *writer) {
 	case APIConverse:
 		w.field("contentBlockIndex").int(int64(l.run.Block))
 		w.field("delta").object(func() { l.converse(w) })
-	default:
+	case APIOllama:
 		members(w, l.e.head)
 		w.field("message").object(func() {
 			w.field("role").string("assistant")
@@ -258,6 +259,8 @@ func (l *lateEvent) payload(w *writer) {
 			l.piece(w.field(l.run.Type))
 		})
 		w.field("done").bool(false)
+	default:
+		// LateWith says that no text has been written.
 	}
 }
 

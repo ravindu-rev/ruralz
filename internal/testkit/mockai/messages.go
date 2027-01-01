@@ -61,19 +61,24 @@ func (e *encoder) refusal() any {
 	})
 }
 
-// message is a Message with the content and the end given.
-func (e *encoder) message(content []object, container, reason, details, usage any) object {
+// message is a Message with the content and the end given. In one of bedrock the ID and
+// the model have forms of their own.
+func (e *encoder) message(content []object, container, reason, details any, usage object) object {
+	id, model := "msg_", e.q.model
+	if e.q.wire == wireInvoke {
+		id, model = "msg_bdrk_", claudeName(model)
+	}
 	return object{
-		{"id", e.mint("msg_")},
+		{"id", e.mint(id)},
 		{"type", "message"},
 		{"role", "assistant"},
-		{"model", e.q.model},
+		{"model", model},
 		{"content", content},
 		{"stop_reason", reason},
 		{"stop_sequence", nil},
 		{"stop_details", details},
 		{"container", container},
-		{"usage", usage},
+		{"usage", where(e.reported(), usage)},
 	}
 }
 
@@ -115,17 +120,20 @@ func messagesOutput(u ai.Usage) object {
 	}
 }
 
-// messagesStream encodes a stream of Messages.
+// messagesStream encodes a stream of Messages, of anthropic or of bedrock.
 func (e *encoder) messagesStream() {
 	event := func(kind string, members ...member) []byte {
-		return e.sse(kind, append(object{{"type", kind}}, members...))
+		return e.messagesEvent(kind, append(object{{"type", kind}}, members...))
 	}
 	container := e.container()
 	// message_start has the whole input and the first output token.
 	begun := e.use
 	begun.Output, begun.Reasoning, begun.WebSearches, begun.WebFetches = min(1, e.use.Output), 0, 0, 0
 	e.opening(event("message_start", member{"message", e.message([]object{}, container, nil, nil, messagesUsage(begun))}))
-	pings := 1 + e.a.Preamble
+	pings := e.a.Preamble
+	if e.q.wire == wireMessages {
+		pings++
+	}
 	ping := func() {
 		for ; pings > 0; pings-- {
 			e.opening(event("ping"))
@@ -171,7 +179,7 @@ func (e *encoder) messagesStream() {
 				{"stop_details", where(details != nil, details)},
 				{"container", where(container != nil, container)},
 			}},
-			member{"usage", messagesDelta(u, e.a.UsageAt == UsageEvery || u.WebSearches+u.WebFetches > 0)})
+			member{"usage", where(e.reported(), messagesDelta(u, e.a.UsageAt == UsageEvery || u.WebSearches+u.WebFetches > 0))})
 	}
 	if e.a.UsageAt == UsageEvery {
 		steps := max(e.total, 2)
@@ -200,5 +208,5 @@ func (e *encoder) messagesDocument() object {
 			content = append(content, object{{"type", "text"}, {"text", strings.Join(e.a.Text, "")}, {"citations", nil}})
 		}
 	}
-	return e.message(content, e.container(), e.can.reason(e.a), e.refusal(), messagesUsage(e.use))
+	return append(e.message(content, e.container(), e.can.reason(e.a), e.refusal(), messagesUsage(e.use)), e.guarded(true)...)
 }

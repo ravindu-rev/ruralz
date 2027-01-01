@@ -6,6 +6,7 @@
 package protocol
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/http"
 	"reflect"
@@ -27,6 +28,8 @@ type markedRequest struct {
 
 // markedAPI is a native API whose requests have markers of the Prompt Cache.
 type markedAPI struct {
+	// name is that of the cases, and "" where the dialect names them.
+	name    string
 	dialect v1alpha1.AIDialect
 	// path is where the request goes, and streamed where one goes whose answer streams,
 	// with streams as the member that asks for it.
@@ -85,6 +88,17 @@ func markedAPIs() []markedAPI {
 			{"four places at once", `{"model":"%m","max_tokens":9,"tools":[{"name":"one",` + object + `,%k}],"system":[{"type":"text","text":"Be brief.",%k}],"messages":[{"role":"user","content":[{"type":"text","text":"One.",%k},{"type":"text","text":"Two.",%k}]}]}`},
 		},
 	}
+	// InvokeModel has the body and the markers of anthropic, but for the tools that Anthropic
+	// runs itself, which bedrock does not have.
+	invoke := anthropic
+	invoke.name, invoke.dialect = "invoke", v1alpha1.AIDialectBedrock
+	invoke.path, invoke.streamed, invoke.streams = "/model/%m/invoke", "/model/%m/invoke-with-response-stream", ""
+	invoke.requests = nil
+	for _, r := range anthropic.requests {
+		if !strings.Contains(r.body, "web_search") {
+			invoke.requests = append(invoke.requests, markedRequest{r.place, strings.Replace(r.body, `"model":"%m"`, `"anthropic_version":"bedrock-2023-05-31"`, 1)})
+		}
+	}
 	// https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html
 	const few = `,"inferenceConfig":{"maxTokens":9}`
 	bedrock := markedAPI{
@@ -122,7 +136,7 @@ func markedAPIs() []markedAPI {
 			{"a text of Responses", `{"model":"%m","max_output_tokens":9,"input":[{"role":"user","content":[{"type":"input_text","text":"One.",%k},{"type":"input_text","text":"Two."}]}]}`},
 		},
 	}
-	return []markedAPI{anthropic, bedrock, chat, responses}
+	return []markedAPI{anthropic, bedrock, invoke, chat, responses}
 }
 
 // request returns the request r of a for the AIModel model at host, whose answer streams or
@@ -172,7 +186,7 @@ func TestPromptCacheMarkers(t *testing.T) {
 			return string(n.called(t, a.dialect).Body)
 		}
 		for _, r := range a.requests {
-			t.Run(own+", "+r.place, func(t *testing.T) {
+			t.Run(cmp.Or(a.name, own)+", "+r.place, func(t *testing.T) {
 				eachProto(t, servedProtos(), func(t *testing.T, p proto) {
 					for i, marker := range a.markers {
 						stream := i%2 == 1

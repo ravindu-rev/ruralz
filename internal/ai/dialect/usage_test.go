@@ -146,6 +146,11 @@ func TestUsagePlacement(t *testing.T) {
 		{"Converse, a write that is not split for longer", extended(whole(converse)), []string{`{"stopReason":"end_turn","usage":{"inputTokens":1,"outputTokens":2,"cacheWriteInputTokens":6}}`}, UsageFinal, ai.Usage{Input: 1, ExtendedCacheWrite: 6, Output: 2}},
 		{"Converse, a split write", whole(converse), []string{`{"stopReason":"end_turn","usage":{"inputTokens":1,"outputTokens":2,"cacheWriteInputTokens":6,"cacheDetails":[{"ttl":"1h","inputTokens":4},{"ttl":"5m","inputTokens":2}]}}`}, UsageFinal, ai.Usage{Input: 1, CacheWrite: 2, ExtendedCacheWrite: 4, Output: 2}},
 
+		{"InvokeModel, the counts of the output at the end", invokeStream(), chunksOf(messagesStart, messagesText, `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":9}}`, messagesEnd), UsageFinal, messagesUsage},
+		{"InvokeModel, cut off", invokeStream(), chunksOf(messagesStart, messagesText), UsagePartial, ai.Usage{Input: 10, CacheRead: 4, CacheWrite: 2, ExtendedCacheWrite: 4, Output: 1}},
+		{"InvokeModel, what Bedrock counts alone", invokeStream(), chunksOf(`{"type":"message_start","message":{"id":"m","content":[]}}`, messagesText, `{"type":"message_delta","delta":{"stop_reason":"end_turn"}}`, `{"type":"message_stop","amazon-bedrock-invocationMetrics":{"inputTokenCount":10,"outputTokenCount":9}}`), UsageNone, ai.Usage{}},
+		{"InvokeModel, whole, a write that is not split for longer", extended(whole(invokeStream())), []string{`{"stop_reason":"end_turn","usage":{"input_tokens":1,"cache_creation_input_tokens":6,"output_tokens":2}}`}, UsageFinal, ai.Usage{Input: 1, ExtendedCacheWrite: 6, Output: 2}},
+
 		{"Ollama, the last object", ollama, []string{`{"message":{"content":"a"},"done":false}`, `{"message":{"content":""},"done":true,"done_reason":"stop","prompt_eval_count":10,"prompt_eval_cached_count":4,"eval_count":5}`}, UsageFinal, chatUsage},
 		{"Ollama, cut off", ollama, []string{`{"message":{"content":"a"},"done":false}`}, UsageNone, ai.Usage{}},
 		{"Ollama, nothing counted", ollama, []string{`{"message":{"content":""},"done":true,"done_reason":"load"}`}, UsageNone, ai.Usage{}},

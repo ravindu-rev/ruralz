@@ -41,6 +41,8 @@ func (a *Assembly) add(raw []byte, name string) {
 		p.converse(name)
 	case APIOllama:
 		p.ollama()
+	case APIInvoke:
+		p.invoke(name)
 	default:
 		a.unknown("its API is none that the Node knows")
 	}
@@ -439,7 +441,7 @@ func (p *arrival) messages() {
 	case x.Is(typ, "message_delta"):
 		for k, v := range x.Members(0) {
 			switch {
-			case x.Is(k, "type"):
+			case x.Is(k, "type"), x.Is(k, invokeMetrics):
 			case x.Is(k, "delta"):
 				for k, v := range p.members(v) {
 					p.last(p.doc, k, v)

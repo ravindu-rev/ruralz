@@ -5,6 +5,7 @@ package genai
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -128,6 +129,7 @@ func prompts(tb testing.TB) map[string]generation {
 		"anthropic-messages": {dialect: v1alpha1.AIDialectAnthropic, path: "/v1/messages"},
 		"gemini-generate":    {dialect: v1alpha1.AIDialectGemini, path: "/v1beta/models/assistant:generateContent"},
 		"bedrock-converse":   {dialect: v1alpha1.AIDialectBedrock, path: "/model/assistant/converse"},
+		"bedrock-invoke":     {dialect: v1alpha1.AIDialectBedrock, path: "/model/assistant/invoke"},
 		"mistral-chat":       {dialect: v1alpha1.AIDialectMistral, path: "/v1/chat/completions"},
 		"ollama-chat":        {dialect: v1alpha1.AIDialectOllama, path: "/api/chat"},
 		"facade-chat":        {dialect: v1alpha1.AIDialectOpenAI, facade: true, path: "/v1/chat/completions"},
@@ -166,6 +168,7 @@ func asked(tb testing.TB, file string) (generation, dialect.Framing, []byte) {
 		messages = `"messages":[{"role":"user","content":"Hi"}]`
 		contents = `{"contents":[{"role":"user","parts":[{"text":"Hi"}]}]}`
 		converse = `{"messages":[{"role":"user","content":[{"text":"Hi"}]}]}`
+		invoke   = `{"anthropic_version":"bedrock-2023-05-31","max_tokens":9,` + messages + `}`
 	)
 	data := dialectFile(tb, "answers", file)
 	framing := map[string]dialect.Framing{
@@ -202,6 +205,11 @@ func asked(tb testing.TB, file string) (generation, dialect.Framing, []byte) {
 		if framing == dialect.FramingSSE {
 			g.query = "alt=sse"
 		}
+	case strings.HasPrefix(file, "bedrock-invoke"):
+		g = generation{dialect: v1alpha1.AIDialectBedrock, path: "/model/m/invoke", body: invoke}
+		if streams {
+			g.path += "-with-response-stream"
+		}
 	case strings.HasPrefix(file, "bedrock-"):
 		g = generation{dialect: v1alpha1.AIDialectBedrock, path: "/model/m/converse", body: converse}
 		if streams {
@@ -227,13 +235,17 @@ func dialectFile(tb testing.TB, path ...string) []byte {
 }
 
 // encodeEvents turns the lines of a fixture into an AWS event stream: each has the
-// type, the name and the payload of a message.
+// type, the name and the payload of a message, or the word chunk, the padding, - for
+// none, and the event that a chunk of InvokeModel holds.
 func encodeEvents(tb testing.TB, lines []byte) []byte {
 	tb.Helper()
 	var out []byte
 	for line := range bytes.Lines(lines) {
 		typ, rest, _ := strings.Cut(strings.TrimSuffix(string(line), "\n"), " ")
 		name, payload, _ := strings.Cut(rest, " ")
+		if typ == "chunk" {
+			typ, name, payload = "event", typ, `{"bytes":"`+base64.StdEncoding.EncodeToString([]byte(payload))+`","p":"`+strings.Trim(name, "-")+`"}`
+		}
 		header := [][2]string{{eventstream.HeaderMessageType, typ}}
 		switch typ {
 		case "event":

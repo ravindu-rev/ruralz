@@ -23,6 +23,9 @@ func attempt(r *Request) Attempt {
 		PromptCacheKey: strings.Repeat("K", 43), DisablePromptCache: true,
 		StoredIDs: []string{},
 	}
+	if r.API == APIInvoke {
+		a.Model = claudeModel
+	}
 	for _, id := range r.StoredIDs {
 		a.StoredIDs = append(a.StoredIDs, "own-"+id.ID)
 	}

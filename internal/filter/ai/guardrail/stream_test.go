@@ -98,6 +98,20 @@ func TestStreamBlocksAfterContent(t *testing.T) {
 // one goes on with that one, and no match goes from one into another.
 func TestStreamSideBySide(t *testing.T) {
 	responses, messages, converse := named("Responses"), named("Messages"), named("Converse")
+	blocks := slices.Concat(
+		messages.stream(nil, nil)[:1],
+		[]string{
+			`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}`,
+			`{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"a night"}}`,
+			`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"jar night"}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"jar"}}`,
+			`{"type":"content_block_stop","index":0}`,
+			`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"jar"}}`,
+			`{"type":"content_block_stop","index":1}`,
+		},
+		messages.stream(nil, nil)[1:],
+	)
 	call := func(index int, first bool, args string) string {
 		id := ""
 		if first {
@@ -165,23 +179,8 @@ func TestStreamSideBySide(t *testing.T) {
 			),
 			[]string{"a " + mark, "jar night", "b " + mark, "jar nights", "jar b night"},
 		},
-		{
-			"blocks", messages, slices.Concat(
-				messages.stream(nil, nil)[:1],
-				[]string{
-					`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}`,
-					`{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`,
-					`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"a night"}}`,
-					`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"jar night"}}`,
-					`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"jar"}}`,
-					`{"type":"content_block_stop","index":0}`,
-					`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"jar"}}`,
-					`{"type":"content_block_stop","index":1}`,
-				},
-				messages.stream(nil, nil)[1:],
-			),
-			[]string{"", "jar " + mark},
-		},
+		{"blocks", messages, blocks, []string{"", "jar " + mark}},
+		{"blocks in chunks", named("InvokeModel"), blocks, []string{"", "jar " + mark}},
 		{
 			"blocks of Converse", converse, slices.Concat(
 				converse.stream(nil, nil)[:1],
@@ -301,7 +300,7 @@ func TestStreamNames(t *testing.T) {
 		for _, action := range []v1alpha1.GuardrailAction{block, redact} {
 			x := modelcalltest.New(t, s.streaming())
 			f := flow(t.Context(), t, x, s, events, newPolicy(t, "guard", closed, detectors(action)))
-			if got := strings.Join(f.sent, ""); strings.Contains(got, secret) || action == block && f.code != CodeBlocked || action == redact && (f.code != "" || !slices.Contains(f.whole, "my_"+mark)) {
+			if got := s.opened(t, strings.Join(f.sent, "")); strings.Contains(got, secret) || action == block && f.code != CodeBlocked || action == redact && (f.code != "" || !slices.Contains(f.whole, "my_"+mark)) {
 				t.Errorf("%s, %s: the client reads %q and the code %q", s.name, action, f.whole, f.code)
 			}
 		}

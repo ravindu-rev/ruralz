@@ -26,7 +26,7 @@ import (
 //
 // Reader.Problem and Translator.Problem say the same in a stream.
 func (e Endpoint) Problem(p problem.Problem, field string) (extra http.Header, body []byte) {
-	if e.API == APIConverse {
+	if e.API.aws() {
 		extra = http.Header{"X-Amzn-Errortype": {awsError(p.Status)}}
 	}
 	return extra, e.problem(p, field, nil)
@@ -74,7 +74,7 @@ func (r *Reader) Problem(p problem.Problem) []byte {
 	case FramingEvents:
 		m := eventstream.Message{Payload: e.problem(p, "", nil)}
 		for _, h := range [][2]string{
-			{eventstream.HeaderExceptionType, awsStreamError(p.Status)},
+			{eventstream.HeaderExceptionType, e.API.streamException(p.Status)},
 			{eventstream.HeaderContentType, "application/json"},
 			{eventstream.HeaderMessageType, "exception"},
 		} {
@@ -164,7 +164,7 @@ func (e Endpoint) problem(p problem.Problem, field string, sequence *int64) []by
 				text("message", said)
 				w.field("status").string(googleError(p.Status))
 			})
-		case APIConverse:
+		case APIConverse, APIInvoke:
 			text("message", said)
 		case APIOllama:
 			text("error", said)
@@ -288,8 +288,10 @@ func googleError(status int) string {
 	}
 }
 
-// awsError returns the exception of Converse for an error with this status
-// (https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html#API_runtime_Converse_Errors).
+// awsError returns the exception of Bedrock for an error with this status, which
+// Converse and InvokeModel share
+// (https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html#API_runtime_Converse_Errors,
+// https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InvokeModel.html#API_runtime_InvokeModel_Errors).
 func awsError(status int) string {
 	switch status {
 	case http.StatusUnauthorized, http.StatusForbidden:
@@ -312,20 +314,23 @@ func awsError(status int) string {
 	}
 }
 
-// awsStreamError returns the one that a stream of ConverseStream may have
-// (https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStreamOutput.html).
-func awsStreamError(status int) string {
-	switch status {
-	case http.StatusTooManyRequests:
+// streamException returns the one that a stream of the API may have. That of
+// ConverseStream has none for a model that took too long
+// (https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStreamOutput.html,
+// https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ResponseStream.html).
+func (a API) streamException(status int) string {
+	switch {
+	case a == APIInvoke && (status == http.StatusRequestTimeout || status == http.StatusGatewayTimeout):
+		return "modelTimeoutException"
+	case status == http.StatusTooManyRequests:
 		return "throttlingException"
-	case http.StatusBadGateway, http.StatusGatewayTimeout:
+	case status == http.StatusBadGateway, status == http.StatusGatewayTimeout:
 		return "modelStreamErrorException"
-	case http.StatusServiceUnavailable:
+	case status == http.StatusServiceUnavailable:
 		return "serviceUnavailableException"
+	case status >= http.StatusInternalServerError:
+		return "internalServerException"
 	default:
-		if status >= http.StatusInternalServerError {
-			return "internalServerException"
-		}
 		return "validationException"
 	}
 }

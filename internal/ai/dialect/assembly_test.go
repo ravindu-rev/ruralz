@@ -219,6 +219,7 @@ func responsesStream() Format { return streamOf(v1alpha1.AIDialectOpenAI, APIRes
 func messagesStream() Format  { return streamOf(v1alpha1.AIDialectAnthropic, APIMessages) }
 func geminiStream() Format    { return streamOf(v1alpha1.AIDialectGemini, APIGemini) }
 func converseStream() Format  { return streamOf(v1alpha1.AIDialectBedrock, APIConverse) }
+func invokeStream() Format    { return streamOf(v1alpha1.AIDialectBedrock, APIInvoke) }
 func ollamaStream() Format    { return streamOf(v1alpha1.AIDialectOllama, APIOllama) }
 
 // TestAssembly: the document of a stream has what each of its events adds.
@@ -365,6 +366,23 @@ func TestAssembly(t *testing.T) {
 			`messageStart {"p":"abcd","role":"assistant","new":"x"}`,
 			`contentBlockDelta {"contentBlockIndex":0,"delta":{"text":"A"}}`,
 		}, ends), `{"output":{"message":{"role":"assistant","new":"x","content":[{"text":"A"}]}},"stopReason":"end_turn","usage":{"inputTokens":1}}`},
+		{"InvokeModel, a call and what the call cost", invokeStream(), slices.Concat(chunksOf(
+			start, begin(`{"type":"tool_use","id":"t","name":"f","input":{}}`), delta(`{"type":"input_json_delta","partial_json":"{\"a\":1}"}`),
+		), chunksOf(stop[0], stop[1], `{"type":"message_stop","amazon-bedrock-invocationMetrics":{"inputTokenCount":3}}`)), message(`{"type":"tool_use","id":"t","name":"f","input":{"a":1}}`)},
+		{"InvokeModel, what the call cost by itself", invokeStream(), chunksOf(
+			start, begin(`{"type":"text","text":"A"}`), stop[0], stop[1], stop[2], `{"amazon-bedrock-invocationMetrics":{"inputTokenCount":3}}`,
+		), message(`{"type":"text","text":"A"}`)},
+		{"InvokeModel, what it cost beside the reason", invokeStream(), chunksOf(
+			start, begin(`{"type":"text","text":"A"}`), stop[0], strings.TrimSuffix(stop[1], "}")+`,"amazon-bedrock-invocationMetrics":{"inputTokenCount":3}}`, stop[2],
+		), message(`{"type":"text","text":"A"}`)},
+		{"InvokeModel, a chunk without a text", invokeStream(), slices.Concat(
+			chunksOf(start), []string{`chunk {"p":"abc"}`, `chunk {"bytes":null}`}, chunksOf(begin(`{"type":"text","text":"A"}`), stop[0], stop[1], stop[2]),
+		), message(`{"type":"text","text":"A"}`)},
+		{"InvokeModel, the last action of a guardrail", invokeStream(), chunksOf(
+			strings.TrimSuffix(start, "}")+`,"amazon-bedrock-guardrailAction":"NONE"}`, begin(`{"type":"text","text":"A"}`), stop[0],
+			strings.TrimSuffix(stop[1], "}")+`,"amazon-bedrock-guardrailAction":"INTERVENED"}`, `{"type":"message_stop","amazon-bedrock-trace":{"guardrail":{"outputs":[{"g":{}}]}}}`,
+		), `{"id":"m","type":"message","role":"assistant","content":[{"type":"text","text":"A"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":9},` +
+			`"amazon-bedrock-guardrailAction":"INTERVENED","stop_sequence":null,"amazon-bedrock-trace":{"guardrail":{"outputs":[{"g":{}}]}}}`},
 		{"Ollama", ollamaStream(), []string{
 			`{"model":"m","message":{"role":"assistant","content":"","thinking":"T"},"done":false}`,
 			`{"model":"m","message":{"role":"assistant","content":"A"},"done":false}`,
@@ -439,6 +457,11 @@ func TestAssemblyMakesNoDocument(t *testing.T) {
 		{"Converse, a new event", converseStream(), []string{`messageStart {"role":"assistant"}`, `messagePause {}`, `messageStop {"stopReason":"end_turn"}`}},
 		{"Converse, a new block", converseStream(), []string{`messageStart {"role":"assistant"}`, `contentBlockStart {"contentBlockIndex":0,"start":{"image":{"format":"png"}}}`, `messageStop {"stopReason":"end_turn"}`}},
 		{"Converse, a new delta", converseStream(), []string{`messageStart {"role":"assistant"}`, `contentBlockDelta {"contentBlockIndex":0,"delta":{"image":{}}}`, `messageStop {"stopReason":"end_turn"}`}},
+		{"InvokeModel, broken off", invokeStream(), chunksOf(started, text)},
+		{"InvokeModel, an error", invokeStream(), chunksOf(started, text, `{"type":"error","error":{"type":"overloaded_error"}}`)},
+		{"InvokeModel, a new event of Messages", invokeStream(), chunksOf(started, text, `{"type":"message_addendum"}`, stopped, over)},
+		{"InvokeModel, a new message", invokeStream(), slices.Concat(chunksOf(started, text), []string{`chunkSummary {"a":1}`}, chunksOf(stopped, over))},
+		{"InvokeModel, a chunk with a text beside its own", invokeStream(), slices.Concat(chunksOf(started, text), []string{`chunk {"note":"two words"}`}, chunksOf(stopped, over))},
 		{"Ollama, broken off", ollamaStream(), []string{`{"message":{"content":"A"},"done":false}`}},
 		{"Ollama, an error", ollamaStream(), []string{`{"message":{"content":"A"},"done":false}`, `{"error":"m"}`}},
 	} {
@@ -464,6 +487,8 @@ func TestAssemblyMakesNoDocument(t *testing.T) {
 		{"Responses, failed", responsesStream(), `{"status":"failed","output":[]}`},
 		{"Messages, an error", messagesStream(), `{"type":"error","error":{}}`},
 		{"Messages, no end", messagesStream(), `{"type":"message","content":[],"stop_reason":null}`},
+		{"InvokeModel, an error", invokeStream(), `{"message":"m"}`},
+		{"InvokeModel, no end", invokeStream(), `{"type":"message","content":[{"type":"text","text":"A"}],"amazon-bedrock-guardrailAction":"INTERVENED"}`},
 		{"Gemini, no candidate", geminiStream(), `{"promptFeedback":{"blockReason":"SAFETY"}}`},
 		{"Gemini, no end", geminiStream(), `{"candidates":[{"content":{}}]}`},
 		{"Converse, no message", converseStream(), `{"stopReason":"end_turn"}`},
@@ -634,10 +659,15 @@ func answerWith(tb testing.TB, f Format, text string) (doc string, stream []byte
 	tb.Helper()
 	framing := f.Framing("")
 	switch f.API {
-	case APIMessages:
-		return `{"type":"message","content":[{"type":"text","text":"` + text + `"}],"stop_reason":"end_turn"}`, streamed(tb, framing,
-			`{"type":"message_start","message":{"type":"message","content":[]}}`, `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"`+text+`"}}`,
-			`{"type":"message_delta","delta":{"stop_reason":"end_turn"}}`, `{"type":"message_stop"}`)
+	case APIMessages, APIInvoke:
+		events := []string{
+			`{"type":"message_start","message":{"type":"message","content":[]}}`, `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"` + text + `"}}`,
+			`{"type":"message_delta","delta":{"stop_reason":"end_turn"}}`, `{"type":"message_stop"}`,
+		}
+		if f.API == APIInvoke {
+			events = chunksOf(events...)
+		}
+		return `{"type":"message","content":[{"type":"text","text":"` + text + `"}],"stop_reason":"end_turn"}`, streamed(tb, framing, events...)
 	case APIResponses:
 		doc = `{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"` + text + `"}]}]}`
 		return doc, streamed(tb, framing, `{"type":"response.completed","response":`+doc+`}`)
@@ -655,7 +685,7 @@ func answerWith(tb testing.TB, f Format, text string) (doc string, stream []byte
 
 // apis are the streams of every API.
 func apis() []Format {
-	return []Format{chatStream(), responsesStream(), messagesStream(), geminiStream(), converseStream(), ollamaStream()}
+	return []Format{chatStream(), responsesStream(), messagesStream(), geminiStream(), converseStream(), ollamaStream(), invokeStream()}
 }
 
 // TestAssemblyMaxDocument: an answer of just the size that the caller allows makes

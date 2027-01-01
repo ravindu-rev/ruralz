@@ -268,6 +268,19 @@ func TestStreamFailure(t *testing.T) {
 		{"bedrock unavailable", v1alpha1.AIDialectBedrock, APIConverse, events, `exception serviceUnavailableException {"message":"x"}`, FailurePreContent, 0, "serviceUnavailableException"},
 		{"bedrock new exception", v1alpha1.AIDialectBedrock, APIConverse, events, `exception lampException {"message":"x"}`, FailurePreContent, 0, "lampException"},
 		{"bedrock error without a payload", v1alpha1.AIDialectBedrock, APIConverse, events, `error InternalFailure x`, FailurePreContent, 0, "InternalFailure"},
+		// https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ResponseStream.html
+		{"invoke throttling", v1alpha1.AIDialectBedrock, APIInvoke, events, `exception throttlingException {"message":"x"}`, FailureRateLimit, 0, "throttlingException"},
+		{"invoke model", v1alpha1.AIDialectBedrock, APIInvoke, events, `exception modelStreamErrorException {"message":"x","originalStatusCode":500,"originalMessage":"y"}`, FailurePreContent, 500, "modelStreamErrorException"},
+		{"invoke timeout", v1alpha1.AIDialectBedrock, APIInvoke, events, `exception modelTimeoutException {"message":"x"}`, FailurePreContent, 0, "modelTimeoutException"},
+		{"invoke validation", v1alpha1.AIDialectBedrock, APIInvoke, events, `exception validationException {"message":"x"}`, FailureInvalid, 0, "validationException"},
+		{"invoke context", v1alpha1.AIDialectBedrock, APIInvoke, events, `exception validationException {"message":"Input is too long for requested model."}`, FailureContextWindow, 0, "validationException"},
+		{"invoke server", v1alpha1.AIDialectBedrock, APIInvoke, events, `exception internalServerException {"message":"x"}`, FailurePreContent, 0, "internalServerException"},
+		{"invoke unavailable", v1alpha1.AIDialectBedrock, APIInvoke, events, `exception serviceUnavailableException {"message":"x"}`, FailurePreContent, 0, "serviceUnavailableException"},
+		{"invoke error without a payload", v1alpha1.AIDialectBedrock, APIInvoke, events, `error InternalFailure x`, FailurePreContent, 0, "InternalFailure"},
+		// The model behind it has the errors of Anthropic, in a chunk.
+		{"invoke overload in a chunk", v1alpha1.AIDialectBedrock, APIInvoke, events, `chunk abc {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`, FailurePreContent, 0, "overloaded_error"},
+		{"invoke rate limit in a chunk", v1alpha1.AIDialectBedrock, APIInvoke, events, `chunk - {"type":"error","error":{"type":"rate_limit_error","message":"x"}}`, FailureRateLimit, 0, "rate_limit_error"},
+		{"invoke context in a chunk", v1alpha1.AIDialectBedrock, APIInvoke, events, `chunk - {"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 215000 tokens > 200000 maximum"}}`, FailureContextWindow, 0, "invalid_request_error"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			frame := []byte(c.frame)
@@ -353,6 +366,18 @@ func TestFailureTexts(t *testing.T) {
 			awsMessage(t, "tell \"AMBER\"\n", typ, "exception", name, "validationException"),
 			"validationException",
 			awsMessage(t, "tell \"#\"\n", typ, "exception", name, "validationException"),
+		},
+		{
+			"an exception of InvokeModel", streamOf(bedrock, APIInvoke), FramingEvents,
+			awsMessage(t, `{"message":"tell AMBER","originalMessage":"AMBER\u000alamp","originalStatusCode":424}`, typ, "exception", name, "modelStreamErrorException"),
+			"modelStreamErrorException",
+			awsMessage(t, `{"message":"tell #","originalMessage":"#\u000alamp","originalStatusCode":424}`, typ, "exception", name, "modelStreamErrorException"),
+		},
+		{
+			"an error in a chunk", streamOf(bedrock, APIInvoke), FramingEvents,
+			awsMessage(t, string(chunkPayload("ab", []byte(`{"type":"error","error":{"type":"api_error","message":"tell AMBER"}}`))), typ, "event", eventstream.HeaderEventType, chunkEvent),
+			"api_error",
+			awsMessage(t, string(chunkPayload("ab", []byte(`{"type":"error","error":{"type":"api_error","message":"tell #"}}`))), typ, "event", eventstream.HeaderEventType, chunkEvent),
 		},
 		{
 			"a sentence in a header", streamOf(bedrock, APIConverse), FramingEvents,

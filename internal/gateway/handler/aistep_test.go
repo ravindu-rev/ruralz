@@ -206,6 +206,7 @@ func TestModelStepRefusals(t *testing.T) {
 		{"stream of anthropic", v1alpha1.AIDialectAnthropic, native, "/v1/messages", asking("chat", `"max_tokens":9,"stream":true`), "", "", 400, "RZ-AI-002", "stream asks for a stream"},
 		{"stream of gemini", v1alpha1.AIDialectGemini, native, "/v1beta/models/chat:streamGenerateContent", contents, "", "", 400, "RZ-AI-002", "path asks for a stream"},
 		{"stream of bedrock", v1alpha1.AIDialectBedrock, native, "/model/chat/converse-stream", blocks, "", "", 400, "RZ-AI-002", "path asks for a stream"},
+		{"stream of InvokeModel", v1alpha1.AIDialectBedrock, native, "/model/chat/invoke-with-response-stream", `{"anthropic_version":"bedrock-2023-05-31","max_tokens":9,"messages":[{"role":"user","content":"Say hello."}]}`, "", "", 400, "RZ-AI-002", "path asks for a stream"},
 		{"stream of ollama", v1alpha1.AIDialectOllama, native, "/api/chat", asking("chat", ""), "", "", 400, "RZ-AI-002", "stream asks for a stream"},
 		{"no body of the API", v1alpha1.AIDialectOpenAI, facade, "/v1/chat/completions", `{"model":"chat","messages":"Say hello."}`, "", "", 400, "RZ-AI-002", "messages"},
 		{"unknown path", v1alpha1.AIDialectOpenAI, facade, "/v1/engines", asking("chat", ""), "", "", 400, "RZ-AI-002", ""},

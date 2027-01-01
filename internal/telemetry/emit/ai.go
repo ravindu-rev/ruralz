@@ -240,7 +240,7 @@ type AIModelCallMetrics struct {
 	// Prompt Cache markers that a translation left out.
 	MarkersDropped Counter
 	// Unfit counts ruralz_ai_unfit_candidates_total: the requests that passed
-	// the candidate over because its API cannot express them.
+	// the candidate over because its API or its model cannot take them.
 	Unfit Counter
 	*AIProviderMetrics
 }

@@ -220,7 +220,7 @@ func TestBrokenToolInput(t *testing.T) {
 				fx := newFixture(t, Options{})
 				flt := fx.build(t, config())
 				tr := fx.begin(t, flt, a.request(france, true))
-				tr.answer(t, ending{wire: toolInput(t, a.dialect, c.input), end: stopped(dialect.StopLength)})
+				tr.answer(t, ending{wire: toolInput(t, tr.Format().API, c.input), end: stopped(dialect.StopLength)})
 				if stored, got := fx.flush(t), fx.route.skipped(); !maps.Equal(got, c.want) || len(stored) != 1-len(c.want) {
 					t.Errorf("%d answers are stored and %v skipped, want %v", len(stored), got, c.want)
 				}

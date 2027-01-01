@@ -183,6 +183,10 @@ func guardedAPIs() []guardedAPI {
 	said := func(content, more string) string {
 		return `{"model":"MODEL"` + more + `,"messages":[{"role":"user","content":` + content + `}]}`
 	}
+	// invoking returns a request of InvokeModel for the content of a message.
+	invoking := func(content string) string {
+		return `{"anthropic_version":"bedrock-2023-05-31","max_tokens":100000,"messages":[{"role":"user","content":` + content + `}]}`
+	}
 	image := func(url string) string {
 		return `[{"type":"text","text":"What is this?"},{"type":"image_url","image_url":{"url":"` + url + `"}}]`
 	}
@@ -274,6 +278,20 @@ func guardedAPIs() []guardedAPI {
 				{inline, secondPart + ".image.source.bytes", `{"messages":[{"role":"user","content":[{"text":"What is this?"},{"image":{"format":"png","source":{"bytes":"aGk="}}}]}]}`},
 				{reference, secondPart + ".image.source.s3Location", `{"messages":[{"role":"user","content":[{"text":"What is this?"},{"image":{"format":"png","source":{"s3Location":{"uri":"s3://bucket/a.png"}}}}]}]}`},
 				{server, "toolConfig.tools[0].systemTool", `{"messages":[{"role":"user","content":[{"text":"What is new?"}]}],"toolConfig":{"tools":[{"systemTool":{"name":"nova_grounding"}}]}}`},
+			},
+		},
+		guardedAPI{
+			name: "invoke", upstream: native(v1alpha1.AIDialectBedrock), dialect: v1alpha1.AIDialectBedrock,
+			whole: "/model/MODEL/invoke", stream: "/model/MODEL/invoke-with-response-stream", media: "application/vnd.amazon.eventstream",
+			body: invoking("TEXT"), field: firstText,
+			parts: twoParts, other: `{"type":"thinking","thinking":OTHER,"signature":"c2ln"}`,
+			partFields: [2]string{firstText + "[0].text", secondPart + ".text"},
+			text:       []guardedPlace{{"", "content.*.text"}, {"", "delta.text"}},
+			args:       []guardedPlace{{"", "content.*.input"}, {"", "delta.partial_json"}},
+			end:        guardedPlace{"message_stop", "type"},
+			inputs: []guardedInput{
+				{inline, secondPart + ".source.data", invoking(`[{"type":"text","text":"What is this?"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"aGk="}}]`)},
+				{reference, secondPart + ".source", invoking(`[{"type":"text","text":"What is this?"},{"type":"image","source":{"type":"url","url":"` + link + `"}}]`)},
 			},
 		},
 		guardedAPI{
@@ -431,11 +449,7 @@ func guardedDocuments(t testing.TB, r *response) (docs []map[string]any) {
 			if err != nil || n > int64(len(body)) {
 				t.Fatalf("%q in %v is no message of an AWS event stream: %v", body, r, err)
 			}
-			m, err := eventstream.Parse(body[:n])
-			if err != nil {
-				t.Fatalf("%q in %v: %v", body[:n], r, err)
-			}
-			add(m.Payload)
+			add(readable(t, body[:n]))
 			body = body[n:]
 		}
 	case media == "application/x-ndjson":
@@ -548,7 +562,12 @@ func guardedBundle(mocks map[string]*mockai.Server, opt guardedOptions) []byte {
 			// the requests (RZ-CFG-034).
 			limits = "\n  limits: {maxOutputTokens: 100000}"
 		}
-		doc("AIModel", name, "\n  strategy: fallback"+limits+"\n  candidates: [{name: only, provider: "+name+", model: "+name+"-1}]")
+		model := name + "-1"
+		if accounts[name] == v1alpha1.AIDialectBedrock {
+			// InvokeModel takes the models of Anthropic alone.
+			model = "anthropic.claude-1"
+		}
+		doc("AIModel", name, "\n  strategy: fallback"+limits+"\n  candidates: [{name: only, provider: "+name+", model: "+model+"}]")
 		models = append(models, "{name: "+name+"}")
 		upstreams[guardedNative+name] = "\n    surface: native\n    models: [{name: " + name + "}]"
 	}
@@ -921,7 +940,7 @@ func TestGuardrailStreams(t *testing.T) {
 		}
 		defer func() { _ = resp.Body.Close() }()
 		var body []byte
-		for piece := make([]byte, 1<<10); !bytes.Contains(body, []byte("They call it ")); {
+		for piece := make([]byte, 1<<10); !bytes.Contains(readable(t, body), []byte("They call it ")); {
 			k, err := resp.Body.Read(piece)
 			if body = append(body, piece[:k]...); err != nil {
 				t.Fatalf("the stream ends with %q (%v) before the provider goes on", body, err)
@@ -1026,7 +1045,8 @@ func thoughts(t testing.TB, r *response) (text, signature string, events int) {
 }
 
 // TestGuardrailThinking checks what redact does to a thinking that Anthropic has signed,
-// which that refuses with another text and takes without one. Where a detector finds
+// in its own API and in InvokeModel, which that refuses with another text and takes without
+// one. Where a detector finds
 // something in it, the client gets it without a text and with its signature: in a whole
 // answer, in a stream and in one that the Node holds, and so does the provider in a request
 // that brings it back. One without a match goes on as it came, in a stream with all of its
@@ -1035,8 +1055,15 @@ func TestGuardrailThinking(t *testing.T) {
 	t.Parallel()
 	n := startGuarded(t, newTopology(t), guardedOptions{})
 	t.Logf("rule: %s", guardrailDoc)
-	apis := guardedAPIs()
-	a := apis[slices.IndexFunc(apis, func(a guardedAPI) bool { return a.name == "messages" })]
+	for _, a := range guardedAPIs() {
+		if a.name == "messages" || a.name == "invoke" {
+			t.Run(a.name, func(t *testing.T) { caseThinking(t, n, a) })
+		}
+	}
+}
+
+// caseThinking is TestGuardrailThinking for the API a.
+func caseThinking(t *testing.T, n *guardedNode, a guardedAPI) {
 	says := func(name string) string { return "They call it " + name + "." }
 	eachProto(t, servedProtos(), func(t *testing.T, p proto) {
 		calls, decided := n.calls(t, string(a.dialect)), n.decided(t)
@@ -1077,9 +1104,10 @@ func TestGuardrailThinking(t *testing.T) {
 		}
 
 		calls()
-		turn := `{"model":"MODEL","max_tokens":100000,"stream":false,"messages":[{"role":"user","content":"What do they call it?"},` +
-			`{"role":"assistant","content":[{"type":"thinking","thinking":"` + says(guardedName) + `","signature":"c2ln"},{"type":"text","text":"It sings."}]},` +
+		more := `{"role":"assistant","content":[{"type":"thinking","thinking":"` + says(guardedName) + `","signature":"c2ln"},{"type":"text","text":"It sings."}]},` +
 			`{"role":"user","content":"Go on."}]}`
+		first, _, _ := strings.Cut(strings.NewReplacer("STREAM", "false", "TEXT", `"What do they call it?"`).Replace(a.body), "]}")
+		turn := first + "," + more
 		r := n.do(t, p, a.post("block", a.whole, turn))
 		wantGuarded(t, r, http.StatusBadRequest, "RZ-AI-010", "messages[1].content[0].thinking holds text that a guardrail refuses")
 		decided(t, "block onRequestBody block")

@@ -64,6 +64,12 @@ func inputs(s surface) []input {
 			{"a tool that the provider runs", servers, tool(`{"type":"web_search"}`), "tools[0]"},
 			{"a tool that no provider documents", servers, tool(`{"type":"telepathy"}`), "tools[0]"},
 		}
+	case s.chunked():
+		out := inputs(named("Messages"))
+		for i := range out {
+			out[i].body = versioned(out[i].body)
+		}
+		return out
 	case s.dialect == v1alpha1.AIDialectAnthropic:
 		part := func(part string) string {
 			return `{"model":"chat","max_tokens":5,"messages":[{"role":"user","content":[` + part + `]}]}`

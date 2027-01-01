@@ -89,7 +89,7 @@ type capField struct {
 	name, value Span
 }
 
-// beta is one value of the anthropic_beta of a Bedrock body, whose place is
+// beta is one value of the anthropic_beta of a body for Bedrock, whose place is
 // value.
 type beta struct {
 	slot
@@ -193,7 +193,7 @@ func (r *Request) reported(tool string) bool {
 	switch r.API {
 	case APIResponses:
 		return strings.HasPrefix(tool, string(v1alpha1.AIServerToolWebSearch))
-	case APIMessages:
+	case APIMessages, APIInvoke:
 		return strings.HasPrefix(tool, string(v1alpha1.AIServerToolWebSearch)) ||
 			strings.HasPrefix(tool, string(v1alpha1.AIServerToolWebFetch))
 	default:
@@ -305,17 +305,20 @@ var errStoredIDs = errors.New("dialect: the attempt has another number of stored
 // change, and of one to the façade what asks for the same in the dialect of
 // the provider. OpenAI gets the body of the client then, with those edits.
 //
-// A Refusal says that the provider cannot be asked for this. On the façade
-// that is so for the one candidate, and another may well be. A SizeError says
-// that the body would be larger than a.MaxBody. With any error there is no
-// Call, nor a part of one.
+// A Refusal says that the provider cannot be asked for this. On the façade, and
+// for a model that Suits refuses, that is so for the one candidate, and another may
+// well be. A SizeError says that the body would be larger than a.MaxBody. With any
+// error there is no Call, nor a part of one.
 func (r *Request) Call(header http.Header, a Attempt) (*Call, error) {
 	if r.Facade && a.Provider.Dialect != r.Dialect {
 		return r.translate(header, a)
 	}
+	if err := r.Suits(a.Model); err != nil {
+		return nil, err
+	}
 	c := &Call{
 		Method: r.Method(), Path: r.Path(a.Model), Query: r.query,
-		Header: ProviderHeader(header, a.Provider.AllowedBetas),
+		Header: r.ProviderHeader(header, a.Provider.AllowedBetas),
 		Format: r.Format(),
 	}
 	if r.Operation == OpModels {
@@ -429,7 +432,7 @@ func (r *Request) sameInteger(s Span, limit int64) bool {
 	return s.End > 0 && string(r.Raw(s)) == string(strconv.AppendInt(nil, limit, 10))
 }
 
-// editBetas keeps of a Bedrock body's anthropic_beta the values that
+// editBetas keeps of the anthropic_beta of a body for Bedrock the values that
 // allowed lists, as ProviderHeader does for the header of Anthropic.
 func (r *Request) editBetas(e *editor, allowed []string) {
 	keep := func(b beta) bool {

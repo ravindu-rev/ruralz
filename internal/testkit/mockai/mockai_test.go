@@ -95,6 +95,7 @@ func TestAuthentication(t *testing.T) {
 		{"gemini token", "gemini", Credentials{Token: good}, list(set("Authorization", "Bearer token-1")), AuthToken, 0},
 		{"a refused token", "gemini", Credentials{Token: good}, list(set("Authorization", "Bearer token-2")), AuthNone, 401},
 		{"bedrock signature", "bedrock converse", aws, list(sign("eu-west-1", "bedrock", awsKeys())), AuthSignature, 0},
+		{"bedrock signature of an InvokeModel", "bedrock invoke", aws, list(sign("eu-west-1", "bedrock", awsKeys())), AuthSignature, 0},
 		{"bedrock signature of a session", "bedrock converse", Credentials{AWS: temporary, Region: "eu-west-1"}, list(sign("eu-west-1", "bedrock", temporary)), AuthSignature, 0},
 		{"a signature of another key", "bedrock converse", aws, list(sign("eu-west-1", "bedrock", other)), AuthNone, 403},
 		{"a signature for another Region", "bedrock converse", aws, list(sign("us-east-1", "bedrock", awsKeys())), AuthNone, 403},
@@ -197,7 +198,7 @@ func TestRequestRules(t *testing.T) {
 		{"an endpoint of another dialect", v1alpha1.AIDialectAnthropic, "/v1/chat/completions", `{}`, nil, 404, "no endpoint"},
 		{"gemini without a version", v1alpha1.AIDialectGemini, "/models/m:generateContent", `{}`, nil, 404, "no endpoint"},
 		{"an operation gemini has not", v1alpha1.AIDialectGemini, "/v1beta/models/m:predict", `{}`, nil, 404, "no endpoint"},
-		{"InvokeModel", v1alpha1.AIDialectBedrock, "/model/m/invoke", `{}`, nil, 404, "no endpoint"},
+		{"an operation bedrock has not", v1alpha1.AIDialectBedrock, "/model/m/invoke-async", `{}`, nil, 404, "no endpoint"},
 		{"Responses of mistral", v1alpha1.AIDialectMistral, "/v1/responses", `{}`, nil, 404, "no endpoint"},
 		{"Responses of ollama", v1alpha1.AIDialectOllama, "/v1/responses", `{}`, nil, 404, "no endpoint"},
 		{"a query parameter", v1alpha1.AIDialectOpenAI, "/v1/chat/completions?fields=id", `{"model":"m",` + messages + `}`, nil, 400, `unknown query parameter "fields"`},
@@ -283,6 +284,7 @@ func TestQueryParameters(t *testing.T) {
 // TestModelNames checks the ways a path names a model.
 func TestModelNames(t *testing.T) {
 	const converse = `{"messages":[{"role":"user","content":[{"text":"hi"}]}]}`
+	const invoke = `{"anthropic_version":"bedrock-2023-05-31","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}`
 	const contents = `{"contents":[{"parts":[{"text":"hi"}]}]}`
 	for _, tc := range []struct {
 		name           string
@@ -293,6 +295,8 @@ func TestModelNames(t *testing.T) {
 	}{
 		{"a model ID of bedrock", v1alpha1.AIDialectBedrock, "", "/model/anthropic.claude-v1:0/converse", converse, "anthropic.claude-v1:0", "POST /model/{modelId}/converse"},
 		{"an ARN of bedrock", v1alpha1.AIDialectBedrock, "", "/model/arn%3Aaws%3Abedrock%3Aeu-west-1%3A1%3Ainference-profile%2Fx/converse", converse, "arn:aws:bedrock:eu-west-1:1:inference-profile/x", "POST /model/{modelId}/converse"},
+		{"a Claude model of InvokeModel", v1alpha1.AIDialectBedrock, "", "/model/eu.anthropic.claude-v1:0/invoke", invoke, "eu.anthropic.claude-v1:0", "POST /model/{modelId}/invoke"},
+		{"an ARN of InvokeModel", v1alpha1.AIDialectBedrock, "", "/model/arn%3Aaws%3Abedrock%3Aeu-west-1%3A1%3Aapplication-inference-profile%2Fx/invoke-with-response-stream", invoke, "arn:aws:bedrock:eu-west-1:1:application-inference-profile/x", "POST /model/{modelId}/invoke-with-response-stream"},
 		{"gemini", v1alpha1.AIDialectGemini, "", "/v1beta/models/gemini-x:generateContent", contents, "gemini-x", "POST /v1beta/models/{model}:generateContent"},
 		{"the stable version of gemini", v1alpha1.AIDialectGemini, "", "/v1/models/gemini-x:generateContent", contents, "gemini-x", "POST /v1/models/{model}:generateContent"},
 		{"Vertex AI", v1alpha1.AIDialectGemini, "/v1/projects/p/locations/l/publishers/google", "/models/gemini-x:generateContent", contents, "gemini-x", "POST /models/{model}:generateContent"},
@@ -435,7 +439,7 @@ func TestStoredState(t *testing.T) {
 // TestUsage checks the usage a stream reports in the places a test asks for.
 func TestUsage(t *testing.T) {
 	u := &ai.Usage{Input: 10, Output: 40}
-	text := []string{"a", "b", "c"}
+	pieces := []string{"a", "b", "c"}
 	for _, tc := range []struct {
 		name, api string
 		at        UsageAt
@@ -455,6 +459,9 @@ func TestUsage(t *testing.T) {
 		{"gemini without it", "gemini stream", UsageNever, `"candidatesTokenCount":`, nil},
 		{"bedrock once", "bedrock converse stream", UsageLast, `"outputTokens":`, []string{"40"}},
 		{"bedrock without it", "bedrock converse stream", UsageNever, `"outputTokens":`, nil},
+		{"InvokeModel once", "bedrock invoke stream", UsageLast, `"output_tokens":`, []string{"1", "40"}},
+		{"InvokeModel growing", "bedrock invoke stream", UsageEvery, `"output_tokens":`, []string{"1", "13", "26", "40"}},
+		{"InvokeModel without it", "bedrock invoke stream", UsageNever, `"output_tokens":`, nil},
 		{"responses once", "openai responses stream", UsageLast, `"output_tokens":`, []string{"40"}},
 		{"responses without it", "openai responses stream", UsageNever, `"output_tokens":`, nil},
 		{"ollama once", "ollama stream", UsageLast, `"eval_count":`, []string{"40"}},
@@ -463,16 +470,17 @@ func TestUsage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := find(t, tc.api)
 			s := start(t, a.dialect, nil)
-			if err := s.Enqueue(Generate, Answer{Text: text, Usage: u, UsageAt: tc.at}); err != nil {
+			if err := s.Enqueue(Generate, Answer{Text: pieces, Usage: u, UsageAt: tc.at}); err != nil {
 				t.Fatal(err)
 			}
 			res := send(t, s, a.path, a.body)
+			body := text(t, res.header, res.body)
 			var got []string
-			for _, part := range strings.Split(string(res.body), tc.field)[1:] {
+			for _, part := range strings.Split(body, tc.field)[1:] {
 				got = append(got, part[:strings.IndexAny(part, ",}")])
 			}
 			if !slices.Equal(got, tc.want) {
-				t.Errorf("counts %q, want %q in\n%s", got, tc.want, res.body)
+				t.Errorf("counts %q, want %q in\n%s", got, tc.want, body)
 			}
 		})
 	}
@@ -881,11 +889,11 @@ func TestScriptRefuses(t *testing.T) {
 		{"a joined end of nothing", v1alpha1.AIDialectGemini, Generate, Answer{Join: true}, "Join needs a piece"},
 		{"a joined end before its usage", v1alpha1.AIDialectMistral, Generate, Answer{Text: []string{"a"}, Join: true, UsageAt: UsageAfter}, "Join needs a piece"},
 		{"cache reads of nothing", v1alpha1.AIDialectGemini, Generate, Answer{Usage: &ai.Usage{CacheWrite: 1}}, "no Usage.CacheWrite"},
-		{"reasoning of bedrock", v1alpha1.AIDialectBedrock, Generate, Answer{Usage: &ai.Usage{Output: 1, Reasoning: 1}}, "no Usage.Reasoning"},
+		{"web searches of bedrock", v1alpha1.AIDialectBedrock, Generate, Answer{Usage: &ai.Usage{WebSearches: 1}}, "no Usage.WebSearches"},
 		{"reasoning beyond the output", v1alpha1.AIDialectOpenAI, Generate, Answer{Usage: &ai.Usage{Reasoning: 1}}, "reasoning tokens"},
 		{"a negative count", v1alpha1.AIDialectOpenAI, Generate, Answer{Usage: &ai.Usage{Input: -1}}, "negative count"},
 		{"web fetches of openai", v1alpha1.AIDialectOpenAI, Generate, Answer{Usage: &ai.Usage{WebFetches: 1}}, "no Usage.WebFetches"},
-		{"a growing usage of bedrock", v1alpha1.AIDialectBedrock, Generate, Answer{UsageAt: UsageEvery}, `no UsageAt "every"`},
+		{"a growing usage of mistral", v1alpha1.AIDialectMistral, Generate, Answer{UsageAt: UsageEvery}, `no UsageAt "every"`},
 		{"an anthropic message without usage", v1alpha1.AIDialectAnthropic, Generate, Answer{UsageAt: UsageNever}, `no UsageAt "never"`},
 		{"a guardrail of anthropic", v1alpha1.AIDialectAnthropic, Generate, Answer{Stop: StopGuardrail}, "no reason to stop"},
 		{"content of a blocked prompt", v1alpha1.AIDialectGemini, Generate, Answer{Text: []string{"a"}, Stop: StopBlocked}, "without content"},

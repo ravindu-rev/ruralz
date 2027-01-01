@@ -8,7 +8,9 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"hash/crc32"
@@ -123,6 +125,7 @@ func apis() []api {
 	const messages = `"messages":[{"role":"user","content":"two words"}]`
 	const parts = `{"contents":[{"role":"user","parts":[{"text":"two words"}]}]}`
 	const converse = `{"messages":[{"role":"user","content":[{"text":"two words"}]}]}`
+	const invoke = `{"anthropic_version":"bedrock-2023-05-31","max_tokens":9,` + messages + `}`
 	chat := func(d v1alpha1.AIDialect, name, options string) []api {
 		return []api{
 			{name + " stream", d, true, "/v1/chat/completions", `{"model":"m",` + messages + `,"stream":true` + options + `}`},
@@ -143,6 +146,8 @@ func apis() []api {
 		api{"gemini", v1alpha1.AIDialectGemini, false, "/v1beta/models/m:generateContent", parts},
 		api{"bedrock converse stream", v1alpha1.AIDialectBedrock, true, "/model/m/converse-stream", converse},
 		api{"bedrock converse", v1alpha1.AIDialectBedrock, false, "/model/m/converse", converse},
+		api{"bedrock invoke stream", v1alpha1.AIDialectBedrock, true, "/model/anthropic.claude-m/invoke-with-response-stream", invoke},
+		api{"bedrock invoke", v1alpha1.AIDialectBedrock, false, "/model/anthropic.claude-m/invoke", invoke},
 		api{"ollama stream", v1alpha1.AIDialectOllama, true, "/api/chat", `{"model":"m",` + messages + `}`},
 		api{"ollama", v1alpha1.AIDialectOllama, false, "/api/chat", `{"model":"m",` + messages + `,"stream":false}`},
 	)
@@ -161,7 +166,7 @@ func find(t *testing.T, name string) api {
 }
 
 // text renders a body for a golden file or a comparison: an AWS event stream
-// message by message, a carriage return as <CR>.
+// message by message, with what a chunk holds, a carriage return as <CR>.
 func text(t *testing.T, header http.Header, body []byte) string {
 	t.Helper()
 	if header.Get("Content-Type") != eventStreamType {
@@ -171,9 +176,26 @@ func text(t *testing.T, header http.Header, body []byte) string {
 	for len(body) > 0 {
 		var headers, payload string
 		headers, payload, body = message(t, body)
+		if strings.HasPrefix(headers, ":event-type=chunk ") {
+			payload = opened(t, payload)
+		}
 		_, _ = fmt.Fprintf(&out, "%s %s\n", headers, payload)
 	}
 	return out.String()
+}
+
+// opened returns what a chunk of InvokeModel holds, behind its padding.
+func opened(t *testing.T, payload string) string {
+	t.Helper()
+	var envelope map[string]string
+	if err := json.Unmarshal([]byte(payload), &envelope); err != nil {
+		t.Fatalf("the chunk %s: %v", payload, err)
+	}
+	inner, err := base64.StdEncoding.DecodeString(envelope["bytes"])
+	if err != nil || !json.Valid(inner) || len(envelope) != 2 || envelope["p"] == "" {
+		t.Fatalf("the chunk %s holds %q (%v), want an event of a message and padding", payload, inner, err)
+	}
+	return envelope["p"] + " " + string(inner)
 }
 
 // message takes the first message off an AWS event stream and checks its

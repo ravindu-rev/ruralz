@@ -513,20 +513,22 @@ func (c *Chunk) split(changes []change) (own, late []change, texts int) {
 	return changes[:n], changes[n:], texts
 }
 
-// more returns how much longer the changes make the texts of the event, which are what the
-// client gets as JSON strings: by what a Policy has held back of them until now.
+// more returns how much longer the changes make what the client gets in the place of the
+// event, whose texts are JSON strings there: by what a Policy has held back of them until
+// now.
 func (c *Chunk) more(changes []change) int {
 	n, first := 0, 0
 	own, late, _ := c.split(changes)
 	for _, e := range c.events {
+		longer := 0
 		for ; len(own) > 0 && own[0].at < first+len(e.Texts); own = own[1:] {
 			t := e.Texts[own[0].at-first]
-			n += max(jsonval.EscapedLen(own[0].with)+len(`""`)-(t.End-t.Start), 0)
+			longer += max(jsonval.EscapedLen(own[0].with)+len(`""`)-(t.End-t.Start), 0)
 		}
-		first += len(e.Texts)
+		n, first = n+e.Longer(longer), first+len(e.Texts)
 	}
 	for _, l := range late {
-		n += jsonval.EscapedLen(l.with)
+		n += c.stream.event.Longer(jsonval.EscapedLen(l.with))
 	}
 	return n
 }

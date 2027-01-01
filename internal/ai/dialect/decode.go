@@ -102,6 +102,11 @@ func newDecoder(e Endpoint, facade bool, in Input, o Options) (*decoder, error) 
 	if c := in.Header.Get("Content-Encoding"); c != "" && !strings.EqualFold(c, "identity") {
 		return nil, refuse("header.content-encoding", "names a coding of the body")
 	}
+	if e.API == APIInvoke {
+		if err := checkInvoke(in.Header); err != nil {
+			return nil, err
+		}
+	}
 	b := budget{max: o.MaxCost, memory: o.Memory}
 	x, err := jsonval.NewIndex(in.Body, b.indexing(jsonval.IndexOptions{}))
 	if err != nil {
@@ -144,6 +149,10 @@ func (d *decoder) request() (*Request, error) {
 		d.converse()
 	case APIOllama:
 		d.ollama()
+	case APIInvoke:
+		d.invoke()
+	default:
+		d.err = refuse("path", "names an API that the Node does not read")
 	}
 	d.sweep(0)
 	d.join(new(flow), nil)
@@ -476,6 +485,7 @@ const (
 	otherModels  = "names other models, which is up to the operator"
 	otherModel   = "chooses another model, which is up to the operator"
 	otherAccount = "names an account, which is up to the operator"
+	otherProject = "names a project, which is up to the operator"
 	otherStore   = "names where the provider stores the answer, which is up to the operator"
 )
 

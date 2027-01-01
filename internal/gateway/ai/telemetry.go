@@ -76,7 +76,7 @@ func (r *run) begun() {
 }
 
 // over tells s, the span of the last attempt, what came of that. An attempt whose
-// request never went out, for its candidate cannot express it or a Policy has
+// request never went out, for its candidate cannot take it or a Policy has
 // answered, says nothing of a call.
 func (r *run) over(s emit.Span) {
 	t := r.telemetry()

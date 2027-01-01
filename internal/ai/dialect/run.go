@@ -80,7 +80,7 @@ func (c *Content) run(api API, i int) (Run, bool) {
 	if t.Span != p.Value {
 		return Run{}, false
 	}
-	if api == APIMessages {
+	if api.messages() {
 		typ = strings.TrimSuffix(typ, "_delta")
 	}
 	return Run{Message: p.Message, Block: p.Block, Kind: p.Kind, JSON: t.Form == FormPartial, Type: typ}, true
@@ -398,7 +398,7 @@ func (a *answer) ending() func(Run) bool {
 				}
 			}
 		}
-	default:
+	case APIMessages, APIInvoke, APIConverse, APIOllama:
 		if r.Ended || r.Stop != StopNone {
 			return all
 		}
@@ -408,6 +408,8 @@ func (a *answer) ending() func(Run) bool {
 		if a.signed > 0 {
 			return func(run Run) bool { return run.Block == a.signed-1 && run.Kind == KindReasoning }
 		}
+	default:
+		a.foreign()
 	}
 	return nil
 }

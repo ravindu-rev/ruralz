@@ -220,7 +220,7 @@ const (
 		"server_is_overloaded internal_server_error unreachable_backend vector_store_timeout " +
 		"INTERNAL UNAVAILABLE DEADLINE_EXCEEDED UNKNOWN ABORTED CANCELLED " + //nolint:misspell // the word of the APIs of Google.
 		"InternalFailure InternalServerException internalServerException ModelErrorException " +
-		"ModelTimeoutException modelStreamErrorException ServiceUnavailable " +
+		"ModelTimeoutException modelTimeoutException modelStreamErrorException ServiceUnavailable " +
 		"ServiceUnavailableException serviceUnavailableException"
 	invalidWords = "invalid_request_error invalid_prompt invalid_image INVALID_ARGUMENT NOT_FOUND " +
 		"not_found_error ValidationException validationException"

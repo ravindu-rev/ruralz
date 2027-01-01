@@ -41,7 +41,7 @@ type AIProviderSpec struct {
 	Credentials *AICredentials `json:"credentials,omitempty"`
 	// Region is where the provider processes data, which data residency routing compares with AIModel allowedRegions.
 	Region string `json:"region,omitempty"`
-	// AllowedBetas are the beta values a client may send behind ai.surface native, in the header anthropic-beta or OpenAI-Beta or in the anthropic_beta of a Converse body; the Node removes any other. Dialects anthropic, openai and bedrock only.
+	// AllowedBetas are the beta values a client may send behind ai.surface native, in the header anthropic-beta or OpenAI-Beta or in the anthropic_beta of a Converse or InvokeModel body; the Node removes any other. Dialects anthropic, openai and bedrock only.
 	// +ruralz:list=set
 	// +ruralz:impact=ai,security
 	// +ruralz:since=2

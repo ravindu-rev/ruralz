@@ -45,7 +45,7 @@ type Query struct {
 //		sent, err := request.Call(header, attemptAt(c))
 //		switch {
 //		case call.Unfit(c, err):
-//			continue // its dialect cannot express the request, so nothing is sent
+//			continue // it cannot take the request, so nothing is sent
 //		case err != nil:
 //			return err
 //		}
@@ -91,9 +91,9 @@ type Routing interface {
 	// Cooldown returns how long it takes until the first of the candidates that could
 	// have taken the request is back, once the call has ended without an answer. It is
 	// false unless a rate limit or a spend cap is what keeps every one of them from the
-	// request, and where no time is known. fits reports whether the dialect of a
-	// candidate that got no attempt can express the request. It is asked only where that
-	// decides, for it takes as long as writing the request does.
+	// request, and where no time is known. fits reports whether a candidate that got no
+	// attempt can take the request, with its dialect and its model. It is asked only where
+	// that decides, for it takes as long as writing the request does.
 	Cooldown(fits func(*Candidate) bool) (d time.Duration, known bool)
 }
 
@@ -153,8 +153,8 @@ func (e *StatusError) Unwrap() error { return e.Err }
 //     invalid, or if the prompt was too long for every candidate that got an attempt.
 //   - RZ-AI-012 with 400, if a provider has refused the request for its content
 //     policy (PolicyRefusal), whatever became of the candidates after it.
-//   - RZ-AI-002 with 400, if no attempt was made since no eligible candidate has a
-//     dialect that can express the request: what the first one refuses.
+//   - RZ-AI-002 with 400, if no attempt was made since no eligible candidate can take
+//     the request (Unfit): what the first one refuses.
 //   - RZ-AI-004 with 503, if no attempt was made for any other reason.
 //   - RZ-AI-005 after all other attempts, with 503 if every one of them failed for a
 //     rate limit and 502 otherwise.

@@ -6,6 +6,7 @@ package handler
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -223,6 +224,7 @@ func clientAPIs() []clientAPI {
 		{"gemini", native, v1alpha1.AIDialectGemini, "/v1beta/models/chat:generateContent", "/v1beta/models/chat:streamGenerateContent?alt=sse", contents, sse},
 		{"gemini as an array", native, v1alpha1.AIDialectGemini, "/v1beta/models/chat:generateContent", "/v1beta/models/chat:streamGenerateContent", contents, "application/json"},
 		{"bedrock", native, v1alpha1.AIDialectBedrock, "/model/chat/converse", "/model/chat/converse-stream", pathed(`{"messages":[{"role":"user","content":[{"text":%q}]}]}`), "application/vnd.amazon.eventstream"},
+		{"bedrock, InvokeModel", native, v1alpha1.AIDialectBedrock, "/model/chat/invoke", "/model/chat/invoke-with-response-stream", pathed(`{"anthropic_version":"bedrock-2023-05-31","max_tokens":50,"messages":[{"role":"user","content":%q}]}`), "application/vnd.amazon.eventstream"},
 		{"ollama", native, v1alpha1.AIDialectOllama, "/api/chat", "/api/chat", chat, "application/x-ndjson"},
 		{"mistral", native, v1alpha1.AIDialectMistral, chatPath, chatPath, chat, sse},
 	}
@@ -264,7 +266,9 @@ func (a clientAPI) format(stream bool) dialect.Format {
 	case v1alpha1.AIDialectGemini:
 		f.API, f.Array = dialect.APIGemini, stream && !strings.HasSuffix(a.stream, "alt=sse")
 	case v1alpha1.AIDialectBedrock:
-		f.API = dialect.APIConverse
+		if f.API = dialect.APIConverse; strings.HasSuffix(a.path, "/invoke") {
+			f.API = dialect.APIInvoke
+		}
 	case v1alpha1.AIDialectOllama:
 		f.API = dialect.APIOllama
 	default:
@@ -273,6 +277,43 @@ func (a clientAPI) format(stream bool) dialect.Format {
 		}
 	}
 	return f
+}
+
+// serves returns the documents with a model at the account that answers in the API, as
+// only a Claude model does in InvokeModel.
+func (a clientAPI) serves(docs []string) []string {
+	if a.format(false).API == dialect.APIInvoke {
+		for i := range docs {
+			docs[i] = strings.ReplaceAll(docs[i], "model: account-model", "model: anthropic.claude-account")
+		}
+	}
+	return docs
+}
+
+// read returns the events that a client reads in a stream. The chunks of InvokeModel hold
+// them in base64.
+func (a clientAPI) read(t *testing.T, stream []byte) string {
+	t.Helper()
+	f := a.format(true)
+	if f.API != dialect.APIInvoke {
+		return string(stream)
+	}
+	var out []byte
+	for frame, err := range dialect.NewFramer(f.Framing(""), 1<<20).Feed(stream) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := eventstream.Parse(frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var chunk struct{ Bytes []byte }
+		if err := json.Unmarshal(m.Payload, &chunk); err != nil {
+			t.Fatalf("%v in %s", err, m.Payload)
+		}
+		out = append(out, chunk.Bytes...)
+	}
+	return string(out)
 }
 
 // said returns the document that a response gives its client, whether as one or as a
@@ -310,9 +351,9 @@ func TestSemanticCacheServes(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				n.serve(n.cached(a.surface, "", nil, "account")...)
+				n.serve(a.serves(n.cached(a.surface, "", nil, "account"))...)
 				first := n.do(a.ask(t.Context(), "acme", "Say hello.", streamed))
-				if first.Code != http.StatusOK || !strings.Contains(first.Body.String(), "Hello") {
+				if first.Code != http.StatusOK {
 					t.Fatalf("the first answer is %d %s, want that of the provider", first.Code, first.Body)
 				}
 				entry := n.stored()
@@ -320,6 +361,9 @@ func TestSemanticCacheServes(t *testing.T) {
 					t.Errorf("the entry is %+v, want the answer with its usage", entry.Entry)
 				}
 				want := a.said(t, first, streamed)
+				if text := fmt.Sprint(want); !strings.Contains(text, "Hello") {
+					t.Fatalf("the first answer says %s, want that of the provider", text)
+				}
 				for _, stream := range []bool{false, true} {
 					res := n.do(a.ask(t.Context(), "acme", "Say hello.", stream))
 					contentType := "application/json"
@@ -328,6 +372,14 @@ func TestSemanticCacheServes(t *testing.T) {
 					}
 					if res.Code != http.StatusOK || res.Header().Get("Content-Type") != contentType || res.aborted {
 						t.Fatalf("stream %t: the hit is %d with %v, want 200 of the type %q", stream, res.Code, res.Header(), contentType)
+					}
+					// A stream of InvokeModel says what its chunks hold, as that of the provider.
+					var holds string
+					if stream && a.format(true).API == dialect.APIInvoke {
+						holds = "application/json"
+					}
+					if got := res.Header().Get("X-Amzn-Bedrock-Content-Type"); got != holds {
+						t.Errorf("stream %t: the chunks hold %q, want %q", stream, got, holds)
 					}
 					if got := a.said(t, res, stream); !reflect.DeepEqual(got, want) {
 						t.Errorf("stream %t: the hit says\n%v\nwant\n%v", stream, got, want)
@@ -373,9 +425,9 @@ func TestSemanticCacheLeavesTheStreamAlone(t *testing.T) {
 		"a list with a gap":       `{"functionCall":{"name":"f","partialArgs":[{"jsonPath":"$.city[1]","stringValue":"Porto"}]}}`,
 	}
 	for _, a := range clientAPIs() {
-		broken, stream := inputs, func(input string) string { return toolStream(t, a.provider, input) }
+		broken, stream := inputs, func(input string) string { return toolStream(t, a.format(true).API, input) }
 		switch a.name {
-		case "anthropic", "bedrock":
+		case "anthropic", "bedrock", "bedrock, InvokeModel":
 		case "gemini":
 			broken, stream = cut, func(input string) string { return callStream("MAX_TOKENS", input) }
 		default:
@@ -395,9 +447,9 @@ func TestSemanticCacheLeavesTheStreamAlone(t *testing.T) {
 					if !policy {
 						docs = []string{aiModel("chat", "", "account"), aiUpstream(a.surface, "", "chat"), aiRoute("")}
 					}
-					n.serve(docs...)
+					n.serve(a.serves(docs)...)
 					res := n.do(a.ask(t.Context(), "acme", "Say hello.", true))
-					if res.Code != http.StatusOK || res.aborted || !strings.Contains(res.Body.String(), input) {
+					if res.Code != http.StatusOK || res.aborted || !strings.Contains(a.read(t, res.Body.Bytes()), input) {
 						t.Fatalf("with a cache %t: the client gets %d %q, want the stream of the provider", policy, res.Code, res.Body)
 					}
 					bodies = append(bodies, res.Body.String())
@@ -434,9 +486,10 @@ func callStream(reason string, parts ...string) string {
 	return b.String()
 }
 
-// toolStream is the stream of Messages, or of Converse, in which a tool gets the input,
-// which stands there between the quotes of a string, and the model is then cut off.
-func toolStream(t *testing.T, d v1alpha1.AIDialect, input string) string {
+// toolStream is the stream of Messages, of InvokeModel or of Converse in which a tool gets
+// the input, which stands there between the quotes of a string, and the model is then cut
+// off.
+func toolStream(t *testing.T, api dialect.API, input string) string {
 	t.Helper()
 	events := [][2]string{
 		{"messageStart", `{"role":"assistant"}`},
@@ -446,7 +499,7 @@ func toolStream(t *testing.T, d v1alpha1.AIDialect, input string) string {
 		{"messageStop", `{"stopReason":"max_tokens"}`},
 		{"metadata", `{"usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5},"metrics":{"latencyMs":1}}`},
 	}
-	if d == v1alpha1.AIDialectAnthropic {
+	if api != dialect.APIConverse {
 		events = [][2]string{
 			{"message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"account-model","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":1}}}`},
 			{"content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t","name":"f","input":{}}}`},
@@ -458,11 +511,14 @@ func toolStream(t *testing.T, d v1alpha1.AIDialect, input string) string {
 	}
 	var b strings.Builder
 	for _, e := range events {
-		if d == v1alpha1.AIDialectAnthropic {
+		switch api {
+		case dialect.APIMessages:
 			fmt.Fprintf(&b, "event: %s\ndata: %s\n\n", e[0], e[1])
-			continue
+		case dialect.APIInvoke:
+			b.Write(bedrockEvent(t, "chunk", `{"bytes":"`+base64.StdEncoding.EncodeToString([]byte(e[1]))+`"}`))
+		default:
+			b.Write(bedrockEvent(t, e[0], e[1]))
 		}
-		b.Write(bedrockEvent(t, e[0], e[1]))
 	}
 	return b.String()
 }

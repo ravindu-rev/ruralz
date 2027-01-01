@@ -79,6 +79,13 @@ func TestCommits(t *testing.T) {
 		{"Converse, a delta", streamOf(v1alpha1.AIDialectBedrock, APIConverse), `contentBlockDelta {"delta":{"text":"a"},"contentBlockIndex":0}`, yes},
 		{"Converse, the end", streamOf(v1alpha1.AIDialectBedrock, APIConverse), `messageStop {"stopReason":"content_filtered"}`, no},
 
+		{"InvokeModel, start", invokeStream(), chunkOf(`{"type":"message_start","message":{"id":"m","usage":{"input_tokens":1}}}`), no},
+		{"InvokeModel, ping", invokeStream(), chunkOf(`{"type":"ping"}`), no},
+		{"InvokeModel, text", invokeStream(), chunkOf(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"a"}}`), yes},
+		{"InvokeModel, tool input", invokeStream(), chunkOf(`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":""}}`), yes},
+		{"InvokeModel, the trace of a guardrail", invokeStream(), chunkOf(`{"type":"message_stop","amazon-bedrock-trace":{"guardrail":{"modelOutput":["a b"]}}}`), no},
+		{"InvokeModel, a chunk without a text", invokeStream(), `chunk {}`, no},
+
 		{"Ollama, no content", streamOf(v1alpha1.AIDialectOllama, APIOllama), `{"message":{"role":"assistant","content":""},"done":false}`, no},
 		{"Ollama, text", streamOf(v1alpha1.AIDialectOllama, APIOllama), `{"message":{"role":"assistant","content":"a"},"done":false}`, yes},
 		{"Ollama, thinking", streamOf(v1alpha1.AIDialectOllama, APIOllama), `{"message":{"role":"assistant","content":"","thinking":"a"},"done":false}`, yes},
@@ -119,6 +126,9 @@ func TestRefused(t *testing.T) {
 		{"Gemini, a candidate", streamOf(v1alpha1.AIDialectGemini, APIGemini), []string{`{"candidates":[{"finishReason":"SAFETY"}]}`}, StopPolicy, true},
 		{"Converse", streamOf(v1alpha1.AIDialectBedrock, APIConverse), []string{`messageStart {"role":"assistant"}`, `messageStop {"stopReason":"content_filtered"}`}, StopPolicy, true},
 		{"Converse, a guardrail of the request", streamOf(v1alpha1.AIDialectBedrock, APIConverse), []string{`messageStop {"stopReason":"guardrail_intervened"}`}, StopGuardrail, false},
+		{"InvokeModel", invokeStream(), chunksOf(`{"type":"message_start","message":{"content":[]}}`, `{"type":"message_delta","delta":{"stop_reason":"refusal"}}`), StopPolicy, true},
+		{"InvokeModel, after content", invokeStream(), chunksOf(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"a"}}`, `{"type":"message_delta","delta":{"stop_reason":"refusal"}}`), StopPolicy, false},
+		{"InvokeModel, a guardrail of the request", invokeStream(), chunksOf(`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"amazon-bedrock-guardrailAction":"INTERVENED"}`), StopGuardrail, false},
 	} {
 		o := readAll(t, c.format, c.payloads...)
 		if o.Stop != c.stop || o.Refused() != c.want || !o.Complete() {
@@ -150,6 +160,7 @@ func TestReasonsThatFail(t *testing.T) {
 		{"a document of mistral", Format{Dialect: mistral, API: APIChat, Operation: OpGenerate}, `{"choices":[{"index":0,"message":{"content":"a"},` + broken + `}],` + usage + `}`, "error"},
 		{"an error beside the reason", streamOf(openai, APIChat), `{"error":{"message":"x","type":"server_error"},"choices":[{"index":0,"delta":{},` + broken + `}],` + usage + `}`, "server_error"},
 		{"the schema of Messages", streamOf(v1alpha1.AIDialectAnthropic, APIMessages), `{"type":"message_delta","delta":{"stop_reason":"schema_enforcement_failed"},"usage":{"input_tokens":3,"output_tokens":2}}`, ""},
+		{"the schema of InvokeModel", invokeStream(), chunkOf(`{"type":"message_delta","delta":{"stop_reason":"schema_enforcement_failed"},"usage":{"input_tokens":3,"output_tokens":2}}`), ""},
 		{"a call of Gemini", streamOf(v1alpha1.AIDialectGemini, APIGemini), `{"candidates":[{"finishReason":"MALFORMED_FUNCTION_CALL"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}`, ""},
 	} {
 		framing := FramingNone
@@ -201,6 +212,9 @@ func TestComplete(t *testing.T) {
 		{"Gemini, no reason yet", streamOf(v1alpha1.AIDialectGemini, APIGemini), []string{`{"candidates":[{"content":{"parts":[{"text":"a"}]},"finishReason":"FINISH_REASON_UNSPECIFIED"}]}`}, false},
 		{"Messages, the end", streamOf(v1alpha1.AIDialectAnthropic, APIMessages), []string{`{"type":"message_stop"}`}, true},
 		{"Messages, a block", streamOf(v1alpha1.AIDialectAnthropic, APIMessages), []string{`{"type":"content_block_stop","index":0}`}, false},
+		{"InvokeModel, the end", invokeStream(), chunksOf(`{"type":"message_stop"}`), true},
+		{"InvokeModel, a block", invokeStream(), chunksOf(`{"type":"content_block_stop","index":0}`), false},
+		{"InvokeModel, a guardrail before the end", invokeStream(), chunksOf(`{"type":"content_block_stop","index":0,"amazon-bedrock-guardrailAction":"INTERVENED"}`), false},
 		{"Ollama, not done", streamOf(v1alpha1.AIDialectOllama, APIOllama), []string{`{"message":{"content":"a"},"done":false}`}, false},
 		{"Ollama, done", streamOf(v1alpha1.AIDialectOllama, APIOllama), []string{`{"message":{"content":""},"done":true}`}, true},
 	} {
@@ -240,6 +254,9 @@ func TestRequestFormat(t *testing.T) {
 		{"a Gemini stream in one array by name", gemini, "/v1beta/models/m:streamGenerateContent", "alt=json", gen, Format{Dialect: gemini, API: APIGemini, Operation: OpGenerate, Stream: true, Array: true}, "", FramingArray},
 		{"Gemini", gemini, "/v1beta/models/m:generateContent", "alt=json", gen, Format{Dialect: gemini, API: APIGemini, Operation: OpGenerate}, "application/json", FramingNone},
 		{"a Converse stream", bedrock, "/model/m/converse-stream", "", `{}`, Format{Dialect: bedrock, API: APIConverse, Operation: OpGenerate, Stream: true}, eventstream.ContentType, FramingEvents},
+		{"an InvokeModel stream", bedrock, invokeStreamPath, "", invokeBody(""), Format{Dialect: bedrock, API: APIInvoke, Operation: OpGenerate, Stream: true}, eventstream.ContentType, FramingEvents},
+		{"an InvokeModel stream answered with a document", bedrock, invokeStreamPath, "", invokeBody(""), Format{Dialect: bedrock, API: APIInvoke, Operation: OpGenerate, Stream: true}, "application/json", FramingNone},
+		{"InvokeModel", bedrock, invokePath, "", invokeBody(""), Format{Dialect: bedrock, API: APIInvoke, Operation: OpGenerate}, "application/json", FramingNone},
 		{"an Ollama stream", ollama, "/api/chat", "", `{"model":"m"}`, Format{Dialect: ollama, API: APIOllama, Operation: OpGenerate, Stream: true}, "application/x-ndjson", FramingLines},
 		{"Ollama", ollama, "/api/chat", "", `{"model":"m","stream":false}`, Format{Dialect: ollama, API: APIOllama, Operation: OpGenerate}, "application/json; charset=utf-8", FramingNone},
 	} {
@@ -425,6 +442,13 @@ func openings() []struct {
 				return fmt.Sprintf(`contentBlockDelta {"contentBlockIndex":%d,"delta":{"toolUse":{"input":"{\"a"}}}`, i)
 			},
 			func(i int) string { return fmt.Sprintf(`contentBlockStop {"contentBlockIndex":%d}`, i) },
+		},
+		{
+			"InvokeModel", invokeStream(),
+			func(i int) string {
+				return chunkOf(fmt.Sprintf(`{"type":"content_block_delta","index":%d,"delta":{"type":"input_json_delta","partial_json":"{\"a"}}`, i))
+			},
+			func(i int) string { return chunkOf(fmt.Sprintf(`{"type":"content_block_stop","index":%d}`, i)) },
 		},
 	}
 }
@@ -733,6 +757,11 @@ func TestAnswerNames(t *testing.T) {
 		{"a response of a function", whole(v1alpha1.AIDialectGemini, APIGemini), `{"candidates":[{"content":{"parts":[{"toolResponse":{"toolType":"T","response":{"amber":"a b"}}}]}}]}`, []string{"amber", "a b"}},
 		{"a type that is a sentence", whole(v1alpha1.AIDialectAnthropic, APIMessages), `{"content":[{"type":"a b_tool_result","content":"c d"}]}`, []string{"a b_tool_result", "c d"}},
 		{"a call ID that is a sentence", whole(v1alpha1.AIDialectOpenAI, APIResponses), `{"output":[{"type":"new_item","call_id":"a b"}]}`, []string{"a b"}},
+		{
+			"the trace of a guardrail", whole(v1alpha1.AIDialectBedrock, APIInvoke),
+			`{"amazon-bedrock-trace":{"guardrail":{"input":{"gr1":{"topicPolicy":{"topics":[{"name":"amber lamps","type":"DENY"}]},"amber lamp":{}}}}},"amazon-bedrock-guardrailAction":"NONE"}`,
+			[]string{"amber lamps", "DENY", "amber lamp"},
+		},
 	} {
 		e, err := NewReader(c.format, FramingNone, AnswerOptions{}).Read([]byte(c.payload))
 		if err != nil {

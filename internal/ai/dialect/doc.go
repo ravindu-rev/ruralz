@@ -43,8 +43,10 @@
 // The Forwarder of a Route makes an [Attempt] for each candidate, and
 // Request.Call makes the [Call] of it: the method, the path, the query, the
 // header fields and the body, to which the Route adds the base URL and the
-// credential. On the façade a Refusal of Call is about the one candidate. A
-// [SizeError] says that the body would be larger than Attempt.MaxBody.
+// credential. On the façade a Refusal of Call is about the one candidate, and so is
+// one on a native surface that is about its model: Request.Suits says beforehand
+// whether the operation goes with that, which InvokeModel does with a Claude model
+// alone. A [SizeError] says that the body would be larger than Attempt.MaxBody.
 //
 // Format.Classify reads an answer with an error status as a [Failure], whose
 // Class is a row of the fallback trigger matrix. Any other answer goes through a
@@ -81,8 +83,9 @@
 // of, and with AnswerOptions.Runs Event.Ends says which of them end with an event.
 // Who holds back the end of a text, since a match may begin there, gives it out in
 // the last piece of the text, with Event.Rewrite, or in an event of its own that
-// Event.Late makes. What a Policy has found in the JSON text of a tool's arguments
-// goes to RedactJSON, or piece by piece to an [Arguments].
+// Event.Late makes. Event.Longer says how much longer a frame gets with a longer text.
+// What a Policy has found in the JSON text of a tool's arguments goes to RedactJSON, or
+// piece by piece to an [Arguments].
 //
 // On the façade the events are those of the Translator, which hold what the client
 // reads. Part.Echo marks what an answer gives back of its request, which no

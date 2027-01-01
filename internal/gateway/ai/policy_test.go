@@ -6,6 +6,7 @@ package ai
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net/http"
@@ -414,7 +415,10 @@ func TestUpstreamPoliciesAskForAnotherAttempt(t *testing.T) {
 // and put another one in its place, on every surface and for a stream too, which the
 // client gets as a stream all the same.
 func TestUpstreamPoliciesReadTheAnswer(t *testing.T) {
-	loud := func(b []byte) []byte { return bytes.ReplaceAll(b, []byte("mock"), []byte("MOCK")) }
+	upper := func(b []byte) []byte { return bytes.ReplaceAll(b, []byte("mock"), []byte("MOCK")) }
+	loud := func(b []byte) []byte {
+		return inChunks(upper(b), func(event []byte) []byte { return base64.StdEncoding.AppendEncode(nil, upper(event)) })
+	}
 	for _, o := range operations() {
 		t.Run(o.name, func(t *testing.T) {
 			g := newRig(t)

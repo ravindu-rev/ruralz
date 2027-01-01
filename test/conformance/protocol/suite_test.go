@@ -98,7 +98,9 @@
 // the answer, streamed and not, the errors of each API, the markers of the Prompt
 // Cache in every place that an API has for one, Consumers who share an account,
 // and the Region of a Node. What a client has to read of a native answer comes
-// from a second mock, which the Node does not know.
+// from a second mock, which the Node does not know. InvokeModel of Bedrock also has
+// a Node of its own, for what no other API has: settings in the header and a body
+// for one family of models, with Provider Fallback between two accounts.
 //
 // Several models in one Route: docs/architecture/06-ai-llm-gateway.md of that name
 // and the prompt templates of docs/architecture/03-data-plane.md "Transform

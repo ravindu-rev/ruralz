@@ -524,7 +524,7 @@
       "description": "AIProviderSpec is the spec of an AIProvider.",
       "properties": {
         "allowedBetas": {
-          "description": "AllowedBetas are the beta values a client may send behind ai.surface native, in the header anthropic-beta or OpenAI-Beta or in the anthropic_beta of a Converse body; the Node removes any other. Dialects anthropic, openai and bedrock only.",
+          "description": "AllowedBetas are the beta values a client may send behind ai.surface native, in the header anthropic-beta or OpenAI-Beta or in the anthropic_beta of a Converse or InvokeModel body; the Node removes any other. Dialects anthropic, openai and bedrock only.",
           "items": {
             "type": "string"
           },

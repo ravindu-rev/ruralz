@@ -41,6 +41,7 @@ func fixtures() []fixture {
 		{"ollama-embed", v1alpha1.AIDialectOllama, false, "/api/embed"},
 		{"facade-chat", v1alpha1.AIDialectOpenAI, true, "/v1/chat/completions"},
 		{"facade-embeddings", v1alpha1.AIDialectOpenAI, true, "/v1/embeddings"},
+		{"bedrock-invoke", v1alpha1.AIDialectBedrock, false, "/model/assistant/invoke"},
 	}
 }
 

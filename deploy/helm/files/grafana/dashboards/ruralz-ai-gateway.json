@@ -654,8 +654,8 @@
     {
       "id": 12,
       "type": "timeseries",
-      "title": "Candidates that cannot express the request",
-      "description": "The API of the candidate has no place for something that the client asks for, so the request went on to the next one. Where no candidate has, the client gets RZ-AI-002.",
+      "title": "Candidates that cannot take the request",
+      "description": "The API of the candidate has no place for something that the client asks for, or its model does not go with InvokeModel of Bedrock, so the request went on to the next one. Where no candidate can take it, the client gets RZ-AI-002.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

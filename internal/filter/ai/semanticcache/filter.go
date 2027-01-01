@@ -245,10 +245,9 @@ func (flt *Filter) request(ctx context.Context, x filter.Exchange, calls *modelc
 		return filter.Next()
 	}
 	f, _ := call.Format()
-	return filter.Reply(&filter.Response{
-		Status: http.StatusOK, Header: http.Header{"Content-Type": {f.Framing("").String()}, "Cache-Status": {status}},
-		Body: v.body, Cached: true,
-	})
+	header := f.Header()
+	header.Set("Cache-Status", status)
+	return filter.Reply(&filter.Response{Status: http.StatusOK, Header: header, Body: v.body, Cached: true})
 }
 
 // hitStatus returns the Cache-Status of an answer that the cache may give for left

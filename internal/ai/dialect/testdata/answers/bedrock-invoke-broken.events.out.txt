@@ -1,0 +1,19 @@
+frame 0 chunk
+	tag behind "msg_bdrk_04" at message.id
+frame 1 chunk
+0.0 assistant text text at content_block.text
+	text ""
+	output "", end false
+frame 2 chunk, commits
+0.0 assistant text text_delta at delta.text
+	text "The amber"
+	output "The amber", end false
+frame 3 modelStreamErrorException
+failure pre_content, status 500, code "modelStreamErrorException"
+-1.0  other text message at message
+	text "The system encountered an unexpected error during processing. Try your request again."
+-1.1  other text originalMessage at originalMessage
+	text "lamp out"
+content true, ended true, complete true, refused false
+stop error "modelStreamErrorException"
+usage partial: {Input:25 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:1 Reasoning:0 WebSearches:0 WebFetches:0}

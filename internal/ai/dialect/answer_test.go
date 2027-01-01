@@ -5,6 +5,8 @@ package dialect
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
@@ -19,7 +21,8 @@ import (
 
 // answerFixture is one answer of testdata/answers. The extension of the file
 // says how it splits into frames; an AWS event stream is written there as
-// lines of text, each with the type, the name and the payload of a message.
+// lines of text, each with the type, the name and the payload of a message, or
+// with the padding of a chunk of InvokeModel and the event in it.
 type answerFixture struct {
 	file      string
 	dialect   v1alpha1.AIDialect
@@ -75,6 +78,13 @@ func answerFixtures() []answerFixture {
 		{"bedrock-converse.json", bedrock, APIConverse, OpGenerate},
 		{"bedrock-converse-filtered.json", bedrock, APIConverse, OpGenerate},
 		{"bedrock-converse-guardrail.json", bedrock, APIConverse, OpGenerate},
+		{"bedrock-invoke.events", bedrock, APIInvoke, OpGenerate},
+		{"bedrock-invoke-guardrail.events", bedrock, APIInvoke, OpGenerate},
+		{"bedrock-invoke-exception.events", bedrock, APIInvoke, OpGenerate},
+		{"bedrock-invoke-broken.events", bedrock, APIInvoke, OpGenerate},
+		{"bedrock-invoke-error.events", bedrock, APIInvoke, OpGenerate},
+		{"bedrock-invoke.json", bedrock, APIInvoke, OpGenerate},
+		{"bedrock-invoke-guardrail.json", bedrock, APIInvoke, OpGenerate},
 		{"mistral-chat.sse", mistral, APIChat, OpGenerate},
 		{"mistral-chat.json", mistral, APIChat, OpGenerate},
 		{"mistral-embeddings.json", mistral, APIChat, OpEmbed},
@@ -138,6 +148,9 @@ func tryEvents(lines []byte) ([]byte, error) {
 		line = bytes.TrimSuffix(line, []byte("\n"))
 		typ, rest, _ := bytes.Cut(line, []byte(" "))
 		name, payload, _ := bytes.Cut(rest, []byte(" "))
+		if string(typ) == chunkEvent {
+			typ, name, payload = []byte("event"), typ, chunkPayload(string(name), payload)
+		}
 		var headers []byte
 		var failed error
 		add := func(name, value string) {
@@ -185,11 +198,55 @@ func decodeEvents(tb testing.TB, body []byte) []byte {
 		if err != nil {
 			tb.Fatal(err)
 		}
-		payload := string(m.Payload)
+		typ, name, payload := string(m.Text(eventstream.HeaderMessageType)), f.name, string(m.Payload)
 		if sentence := m.Text(eventstream.HeaderErrorMessage); len(sentence) > 0 {
 			payload = string(sentence)
 		}
-		out = fmt.Appendf(out, "%s %s %s\n", m.Text(eventstream.HeaderMessageType), f.name, payload)
+		if pad, text, ok := chunkParts(m.Payload); ok && name == chunkEvent {
+			typ, name, payload = name, pad, text
+		}
+		out = fmt.Appendf(out, "%s %s %s\n", typ, name, payload)
+	}
+	return out
+}
+
+// noPad stands in a line for a chunk without padding.
+const noPad = "-"
+
+// chunkPayload returns the payload of a chunk of InvokeModel with the event text in it.
+func chunkPayload(pad string, text []byte) []byte {
+	payload := fmt.Appendf(nil, `{"bytes":"%s"`, base64.StdEncoding.EncodeToString(text))
+	if pad != noPad {
+		payload = fmt.Appendf(payload, `,"p":"%s"`, pad)
+	}
+	return append(payload, '}')
+}
+
+// chunkParts returns the padding and the text of a payload that chunkPayload can have
+// written, on one line.
+func chunkParts(payload []byte) (pad, text string, ok bool) {
+	var parts struct {
+		Bytes []byte
+		P     *string
+	}
+	if json.Unmarshal(payload, &parts) != nil || bytes.ContainsRune(parts.Bytes, '\n') {
+		return "", "", false
+	}
+	if pad = noPad; parts.P != nil {
+		pad = *parts.P
+	}
+	return pad, string(parts.Bytes), bytes.Equal(chunkPayload(pad, parts.Bytes), payload)
+}
+
+// chunkOf writes an event of Anthropic Messages as the name and the payload of a message of
+// a stream of InvokeModel, for frameOf.
+func chunkOf(text string) string { return chunkEvent + " " + string(chunkPayload(noPad, []byte(text))) }
+
+// chunksOf is chunkOf for several events.
+func chunksOf(texts ...string) []string {
+	out := make([]string, len(texts))
+	for i, text := range texts {
+		out[i] = chunkOf(text)
 	}
 	return out
 }
@@ -222,9 +279,15 @@ func tagOf(id string) string { return "~" + strings.Repeat("T", 22-len(id)%2) }
 // answer.
 func dumpAnswer(tb testing.TB, f answerFixture, o AnswerOptions) string {
 	tb.Helper()
+	return dumpFrames(tb, f.format(), f.framing(), f.body(tb), o)
+}
+
+// dumpFrames is dumpAnswer for any answer.
+func dumpFrames(tb testing.TB, f Format, framing Framing, body []byte, o AnswerOptions) string {
+	tb.Helper()
 	var b strings.Builder
-	r := NewReader(f.format(), f.framing(), o)
-	for i, frame := range frames(tb, f.framing(), f.body(tb)) {
+	r := NewReader(f, framing, o)
+	for i, frame := range frames(tb, framing, body) {
 		e, err := r.Read(frame)
 		if err != nil {
 			tb.Fatalf("frame %d: %v", i, err)

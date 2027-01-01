@@ -222,7 +222,7 @@ func good(t testing.TB, f dialect.Format) answer {
 	case f.API == dialect.APIChat:
 		return answer{body: `{"id":"c1","object":"chat.completion","created":1,"model":"gpt","choices":[{"index":0,"message":{"role":"assistant","content":"Hello."},"finish_reason":"stop"}],` +
 			`"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`}
-	case f.API == dialect.APIMessages && !f.Stream:
+	case (f.API == dialect.APIMessages || f.API == dialect.APIInvoke) && !f.Stream:
 		return answer{body: `{"id":"m1","type":"message","role":"assistant","model":"claude","content":[{"type":"text","text":"Hello."}],"stop_reason":"end_turn","stop_sequence":null,` +
 			`"usage":{"input_tokens":10,"output_tokens":5}}`}
 	default:

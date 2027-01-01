@@ -26,8 +26,10 @@ const (
 	wireMessages
 	// wireGemini is the API of gemini.
 	wireGemini
-	// wireConverse is Converse of bedrock.
+	// wireConverse is Converse of bedrock, and wireInvoke InvokeModel for a Claude
+	// model.
 	wireConverse
+	wireInvoke
 	// wireOllama is the /api/ surface of ollama.
 	wireOllama
 )
@@ -46,12 +48,18 @@ func (w wire) String() string {
 		return "Gemini"
 	case wireConverse:
 		return "Bedrock Converse"
+	case wireInvoke:
+		return "Bedrock InvokeModel"
 	case wireOllama:
 		return "Ollama"
 	default:
 		return "no API"
 	}
 }
+
+// inPath reports whether the path of a call of w that generates names its model and says
+// whether it asks for a stream.
+func (w wire) inPath() bool { return w == wireGemini || w == wireConverse || w == wireInvoke }
 
 // generating returns the APIs in which the dialect d generates.
 func generating(d v1alpha1.AIDialect) []wire {
@@ -63,7 +71,7 @@ func generating(d v1alpha1.AIDialect) []wire {
 	case v1alpha1.AIDialectGemini:
 		return []wire{wireGemini}
 	case v1alpha1.AIDialectBedrock:
-		return []wire{wireConverse}
+		return []wire{wireConverse, wireInvoke}
 	case v1alpha1.AIDialectMistral:
 		return []wire{wireChat}
 	case v1alpha1.AIDialectOllama:
@@ -132,6 +140,20 @@ func abilities(d v1alpha1.AIDialect, w wire, stream bool) ability {
 			thinking:  true,
 			cacheRead: true, cacheWrite: true,
 			usageAt: []UsageAt{UsageNever},
+		}
+	case wireInvoke:
+		// https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-anthropic-claude-messages-request-response.html:
+		// a message of anthropic, without its server tools. The model does not know of
+		// a guardrail, whose action stands beside the message.
+		return ability{
+			stops: map[Stop]string{
+				StopEnd: "end_turn", StopLength: "max_tokens", StopRefused: "refusal",
+				StopGuardrail: "end_turn", StopContext: "model_context_window_exceeded",
+			},
+			tools:    "tool_use",
+			thinking: true, preamble: true,
+			cacheRead: true, cacheWrite: true, reasoning: true,
+			usageAt: []UsageAt{UsageEvery, UsageNever},
 		}
 	case wireOllama:
 		// https://docs.ollama.com/api/chat

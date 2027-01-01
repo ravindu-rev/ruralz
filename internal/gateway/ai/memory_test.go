@@ -137,29 +137,30 @@ func TestMemoryOfAWaitingStream(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		dialect v1alpha1.AIDialect
-		native  bool
+		// native is the operation of a native API that the client calls, "" for the façade.
+		native string
 		// policy has an onChunk Policy change the texts.
 		policy bool
 		text   []string
 	}{
-		{"native", v1alpha1.AIDialectAnthropic, true, false, []string{"one ", large, "two "}},
-		{"native, the first event", v1alpha1.AIDialectAnthropic, true, false, []string{large, "one ", "two "}},
-		{"native, changed by a Policy", v1alpha1.AIDialectAnthropic, true, true, []string{"one ", large, "two "}},
-		{"an event stream of AWS", v1alpha1.AIDialectBedrock, true, false, []string{"one ", large, "two "}},
-		{"façade", v1alpha1.AIDialectOpenAI, false, false, []string{"one ", large, "two "}},
-		{"façade, translated", v1alpha1.AIDialectAnthropic, false, false, []string{"one ", large, "two "}},
-		{"façade, translated, the first event", v1alpha1.AIDialectAnthropic, false, false, []string{large, "one ", "two "}},
-		{"façade, translated and changed by a Policy", v1alpha1.AIDialectAnthropic, false, true, []string{"one ", large, "two "}},
+		{"native", v1alpha1.AIDialectAnthropic, anthropicStream, false, []string{"one ", large, "two "}},
+		{"native, the first event", v1alpha1.AIDialectAnthropic, anthropicStream, false, []string{large, "one ", "two "}},
+		{"native, changed by a Policy", v1alpha1.AIDialectAnthropic, anthropicStream, true, []string{"one ", large, "two "}},
+		{"an event stream of AWS", v1alpha1.AIDialectBedrock, bedrockStream, false, []string{"one ", large, "two "}},
+		{"a chunk of InvokeModel", v1alpha1.AIDialectBedrock, invokeStream, false, []string{"one ", large, "two "}},
+		{"a chunk of InvokeModel, changed by a Policy", v1alpha1.AIDialectBedrock, invokeStream, true, []string{"one ", large, "two "}},
+		{"façade", v1alpha1.AIDialectOpenAI, "", false, []string{"one ", large, "two "}},
+		{"façade, translated", v1alpha1.AIDialectAnthropic, "", false, []string{"one ", large, "two "}},
+		{"façade, translated, the first event", v1alpha1.AIDialectAnthropic, "", false, []string{large, "one ", "two "}},
+		{"façade, translated and changed by a Policy", v1alpha1.AIDialectAnthropic, "", true, []string{"one ", large, "two "}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newRig(t)
 			g.env.Limits.Chunk = 1 << 20
 			g.provider("acme", tc.dialect)
 			q, send := setup{options: Options{Chunks: tc.policy}}, request{body: chat(`"stream":true`)}
-			if tc.native {
-				q.native = tc.dialect
-				all := streams()
-				send = all[slices.IndexFunc(all, func(o operation) bool { return o.dialect == tc.dialect })].q
+			if tc.native != "" {
+				q.native, send = tc.dialect, named(tc.native).q
 				send.body = strings.Replace(send.body, `"max_tokens":50`, `"max_tokens":1000000`, 1)
 			}
 			spec := limits(v1alpha1.AIModelLimits{MaxOutputTokens: ptr(int64(1 << 20))})
@@ -226,6 +227,7 @@ func TestMemoryOfAWaitingStream(t *testing.T) {
 				if !ok {
 					break
 				}
+				event = readable(event)
 				if slices.ContainsFunc(tc.text, func(text string) bool {
 					return strings.Contains(event, `"`+text+`"`) || len(text) == size && strings.Contains(event, `"cccc`)
 				}) {

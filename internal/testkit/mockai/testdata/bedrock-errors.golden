@@ -1,38 +1,78 @@
 rate limited: bedrock converse: 429 ThrottlingException
   {"message":"Too many requests, please wait before trying again."}
+rate limited: bedrock invoke: 429 ThrottlingException
+  {"message":"Too many requests, please wait before trying again."}
 overloaded: bedrock converse: 503 ServiceUnavailableException
+  {"message":"The service isn't currently available."}
+overloaded: bedrock invoke: 503 ServiceUnavailableException
   {"message":"The service isn't currently available."}
 overloaded: bedrock converse: 429 ModelNotReadyException
   {"message":"The model specified in the request is not ready to serve inference requests."}
+overloaded: bedrock invoke: 429 ModelNotReadyException
+  {"message":"The model specified in the request is not ready to serve inference requests."}
 broken: bedrock converse: 500 InternalServerException
+  {"message":"An internal server error occurred."}
+broken: bedrock invoke: 500 InternalServerException
   {"message":"An internal server error occurred."}
 model failed: bedrock converse: 424 ModelErrorException
   {"message":"The request failed due to an error while processing the model."}
+model failed: bedrock invoke: 424 ModelErrorException
+  {"message":"The request failed due to an error while processing the model."}
 timed out: bedrock converse: 408 ModelTimeoutException
+  {"message":"The request took too long to process."}
+timed out: bedrock invoke: 408 ModelTimeoutException
   {"message":"The request took too long to process."}
 unauthenticated: bedrock converse: 403 UnrecognizedClientException
   {"message":"The security token included in the request is invalid."}
+unauthenticated: bedrock invoke: 403 UnrecognizedClientException
+  {"message":"The security token included in the request is invalid."}
 unauthenticated: bedrock converse: 403 ExpiredTokenException
+  {"message":"The security token included in the request is expired."}
+unauthenticated: bedrock invoke: 403 ExpiredTokenException
   {"message":"The security token included in the request is expired."}
 forbidden: bedrock converse: 403 AccessDeniedException
   {"message":"The request is denied because you do not have sufficient permissions to perform the requested action."}
+forbidden: bedrock invoke: 403 AccessDeniedException
+  {"message":"The request is denied because you do not have sufficient permissions to perform the requested action."}
 unknown model: bedrock converse: 404 ResourceNotFoundException
+  {"message":"The specified resource ARN was not found."}
+unknown model: bedrock invoke: 404 ResourceNotFoundException
   {"message":"The specified resource ARN was not found."}
 unknown endpoint: bedrock converse: 404 UnknownOperationException
   {"message":"The action or operation requested is not valid."}
+unknown endpoint: bedrock invoke: 404 UnknownOperationException
+  {"message":"The action or operation requested is not valid."}
 context exceeded: bedrock converse: 400 ValidationException
+  {"message":"Input is too long for requested model."}
+context exceeded: bedrock invoke: 400 ValidationException
   {"message":"Input is too long for requested model."}
 invalid: bedrock converse: 400 ValidationException
   {"message":"The input fails to satisfy the constraints specified by the service."}
+invalid: bedrock invoke: 400 ValidationException
+  {"message":"The input fails to satisfy the constraints specified by the service."}
 rate limited: bedrock converse stream:
+  :exception-type=throttlingException :content-type=application/json :message-type=exception {"message":"Too many requests, please wait before trying again."}
+rate limited: bedrock invoke stream:
   :exception-type=throttlingException :content-type=application/json :message-type=exception {"message":"Too many requests, please wait before trying again."}
 overloaded: bedrock converse stream:
   :exception-type=serviceUnavailableException :content-type=application/json :message-type=exception {"message":"The service isn't currently available."}
+overloaded: bedrock invoke stream:
+  :exception-type=serviceUnavailableException :content-type=application/json :message-type=exception {"message":"The service isn't currently available."}
 broken: bedrock converse stream:
+  :exception-type=internalServerException :content-type=application/json :message-type=exception {"message":"An internal server error occurred."}
+broken: bedrock invoke stream:
   :exception-type=internalServerException :content-type=application/json :message-type=exception {"message":"An internal server error occurred."}
 model failed: bedrock converse stream:
   :exception-type=modelStreamErrorException :content-type=application/json :message-type=exception {"message":"The request failed due to an error while processing the model."}
+model failed: bedrock invoke stream:
+  :exception-type=modelStreamErrorException :content-type=application/json :message-type=exception {"message":"The request failed due to an error while processing the model."}
+timed out: bedrock invoke stream:
+  :exception-type=modelTimeoutException :content-type=application/json :message-type=exception {"message":"The request took too long to process."}
 context exceeded: bedrock converse stream:
   :exception-type=validationException :content-type=application/json :message-type=exception {"message":"Input is too long for requested model."}
+context exceeded: bedrock invoke stream:
+  :exception-type=validationException :content-type=application/json :message-type=exception {"message":"Input is too long for requested model."}
 invalid: bedrock converse stream:
+  :exception-type=validationException :content-type=application/json :message-type=exception {"message":"The input fails to satisfy the constraints specified by the service."}
+invalid: bedrock invoke stream:
   :exception-type=validationException :content-type=application/json :message-type=exception {"message":"The input fails to satisfy the constraints specified by the service."}
