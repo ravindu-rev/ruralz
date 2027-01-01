@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -80,6 +81,93 @@ func TestScaffoldsPassUnchanged(t *testing.T) {
 				t.Errorf("inspect = %d\n%s%s", r.code, r.stdout, r.stderr)
 			}
 		})
+	}
+}
+
+// TestProjectTakesTheCompilerFromTheCopy: a C# project whose feed has lost the
+// compiler does not build, and the message names the guide to the copy. With the
+// line that the guide has for its nuget.config, and the packages of the copy in
+// the directory that the line names, it builds and passes its test
+// (docs/architecture/05-wasm-plugin-system.md "A copy of the compiler"). No
+// package is unpacked beforehand, and a directory stands in for nuget.org.
+func TestProjectTakesTheCompilerFromTheCopy(t *testing.T) {
+	if _, err := exec.LookPath("dotnet"); err != nil {
+		pluginbuild.Check(t, pluginbuild.ErrNoToolchain)
+	}
+	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guide, err := os.ReadFile(filepath.Join(root, "docs", "architecture", "05-wasm-plugin-system.md")) //nolint:gosec // G304: a document of the repository.
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := regexp.MustCompile("(?m)^ *(<add key=\"dotnet-experimental\" value=\"([^\"]+)\" />)$").FindStringSubmatch(string(guide))
+	if line == nil {
+		t.Fatal("the guide to the copy has no line for nuget.config")
+	}
+	dir := t.TempDir()
+	serveCSharpPDK(t, dir)
+	t.Setenv("NUGET_PACKAGES", filepath.Join(dir, "unpacked"))
+	pinned := filepath.Join(root, "bin", "nuget-packages")
+	collect := func(to string, files ...string) {
+		t.Helper()
+		if len(files) == 0 {
+			t.Fatalf("no packages for %s", to)
+		}
+		for _, file := range files {
+			b, err := os.ReadFile(file) //nolint:gosec // G304: a package of make pdk-dotnet.
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeUnder(t, to, filepath.Base(file), b)
+		}
+	}
+	matches := func(pattern string) []string {
+		t.Helper()
+		files, err := filepath.Glob(pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return files
+	}
+	nugetOrg, feed := filepath.Join(dir, "nuget.org"), filepath.Join(dir, "feed")
+	collect(nugetOrg, append(matches(filepath.Join(pinned, "*.illink.*.nupkg")), filepath.Join(root, "sdk", "dotnet", "bin", "package", csharp.PDK+"."+csharp.Version+".nupkg"))...)
+	if err := os.Mkdir(feed, 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Chdir(dir)
+	o := serving(4)
+	if r := execute(t, o, nil, "plugin", "init", "hello", "--language", LanguageCSharp); r.code != command.ExitOK {
+		t.Fatalf("init = %d %q", r.code, r.stderr)
+	}
+	// source puts line in the place of the one that a new project has for the
+	// source key.
+	source := func(key, line string) {
+		t.Helper()
+		file := filepath.Join("hello", "nuget.config")
+		b, err := os.ReadFile(file) //nolint:gosec // G304: a file of the test's project.
+		if err != nil {
+			t.Fatal(err)
+		}
+		of := regexp.MustCompile(`(?m)^ *<add key="` + regexp.QuoteMeta(key) + `" .*$`)
+		if n := len(of.FindAll(b, -1)); n != 1 {
+			t.Fatalf("nuget.config has %d lines of the source %s", n, key)
+		}
+		writeUnder(t, "hello", "nuget.config", of.ReplaceAllLiteral(b, []byte(line)))
+	}
+	source("nuget.org", `<add key="nuget.org" value="`+nugetOrg+`" />`)
+	source("dotnet-experimental", `<add key="dotnet-experimental" value="`+feed+`" />`)
+	r := execute(t, o, nil, "plugin", "build", "hello")
+	if r.code != command.ExitNegative || !strings.Contains(r.stderr, "NU1101") || !strings.Contains(r.stderr, "take its packages from the copy: "+csharp.CopyGuide+"\n") {
+		t.Fatalf("the build without the compiler = %d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+
+	source("dotnet-experimental", line[1])
+	collect(filepath.Join("hello", filepath.FromSlash(line[2])), matches(filepath.Join(pinned, "*.ilcompiler.llvm.*.nupkg"))...)
+	if r := execute(t, o, nil, "plugin", "test", "hello"); r.code != command.ExitOK || !strings.HasSuffix(r.stdout, "1/1 cases passed\n") {
+		t.Errorf("the test with the packages of the copy = %d\n%s%s", r.code, r.stdout, r.stderr)
 	}
 }
 

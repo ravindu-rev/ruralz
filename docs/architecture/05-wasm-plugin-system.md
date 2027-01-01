@@ -506,7 +506,7 @@ The C# PDK compiles a Plugin, together with the part of the .NET runtime that th
 **This PDK is experimental**, as its compiler is:
 
 - **No promise of support.** The .NET team keeps experiments that may or may not become part of .NET ([source](https://github.com/dotnet/runtimelab)). A later compiler can need another version of the PDK, or end.
-- **Packages of its own feed.** The compiler is a set of prerelease packages that the .NET team publishes on a feed for its experiments ([source](https://github.com/dotnet/runtimelab/tree/feature/NativeAOT-LLVM#samples)), not on nuget.org, and without a signature. A project takes these packages, and no others, from that feed, and the content hash of each in the project's lock file is what holds them to the bytes the PDK was tested with.
+- **Packages of its own feed.** The compiler is a set of prerelease packages that the .NET team publishes on a feed for its experiments ([source](https://github.com/dotnet/runtimelab/tree/feature/NativeAOT-LLVM#samples)), not on nuget.org, and without a signature. A project takes these packages, and no others, from that feed, and the content hash of each in the project's lock file is what holds them to the bytes the PDK was tested with. The repository of Ruralz keeps [a copy of them](#a-copy-of-the-compiler).
 - **Few platforms.** It runs on Windows x64 and on Linux x64 and arm64 with glibc. `ruralz plugin build` refuses a C# project on any other platform, macOS included. The other commands of `ruralz plugin` run wherever the CLI does.
 - **The marks.** `ruralz plugin init` and `ruralz plugin build` say on standard error that the PDK is experimental, its README says so first, and its version stays below 1.0.0.
 
@@ -555,6 +555,19 @@ The generator refuses a Plugin class that it cannot export, with the place in th
 | `RZPDK007` | A method that is not private returns a `PhaseResult` and is named as no Phase |
 
 The [Performance model](#performance-model) states what a call and an instance cost. Parsing a large body can take longer than the default `limits.timeout`, which such a Plugin raises; one that has to stay small or start fast uses the Rust or Go PDK.
+
+#### A copy of the compiler
+
+A feed for experiments promises nobody to keep a package, and without its compiler a project cannot build. The repository of Ruralz therefore keeps the packages of the compiler as the files of a release of their own, which is no release of Ruralz. Its tag names the compiler's version, such as `dotnet-compiler-10.0.0-rc.1.26357.1`, and its text says where each package comes from and what its license is. A new project asks the feed alone. Once the feed has lost the compiler, the restore of `ruralz plugin build` fails, and a project takes the packages from the copy:
+
+1. Download the packages of the [release](https://github.com/ravindu-rev/ruralz/releases) whose tag names the version that `packages.lock.json` has for `Microsoft.DotNet.ILCompiler.LLVM` into a directory, such as `compiler` in the project.
+2. In `nuget.config`, replace the line of the source `dotnet-experimental` by one with that directory, relative to `nuget.config`. NuGet reads a directory of packages as it reads a feed ([source](https://learn.microsoft.com/en-us/nuget/hosting-packages/local-feeds)):
+
+   ```xml
+   <add key="dotnet-experimental" value="compiler" />
+   ```
+
+The source keeps its key, by which `nuget.config` says what comes from there. `packages.lock.json` stays as it is, since it holds each package by its content, which is the same in the copy. The PDK and the analyzer of the .NET SDK still come from nuget.org, which deletes no package ([source](https://learn.microsoft.com/en-us/nuget/nuget-org/policies/deleting-packages)).
 
 ### Import shim
 

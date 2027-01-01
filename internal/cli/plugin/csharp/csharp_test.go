@@ -357,6 +357,11 @@ func TestBuildRefuses(t *testing.T) {
 			want: "the restore of its packages: exit status 1", stderr: "error NU1403: Package content hash validation failed\n",
 		},
 		{
+			name: "a compiler that its feed has lost", files: map[string]string{"restore-" + refusalFile: "error NU1101: Unable to find package Microsoft.DotNet.ILCompiler.LLVM\n"},
+			want:   "the restore of its packages: exit status 1: if the feed no longer has the compiler, take its packages from the copy: " + CopyGuide,
+			stderr: "error NU1101: Unable to find package Microsoft.DotNet.ILCompiler.LLVM\n",
+		},
+		{
 			name: "no reference to the PDK", files: map[string]string{wasiFile: ""}, code: command.ExitNoResult,
 			want: " has no reference to the package Ruralz.Pdk, which a C# Plugin builds with",
 		},
@@ -408,6 +413,22 @@ func TestBuildRefuses(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestCopyGuide: the documentation has the section that a restore which fails
+// leads to.
+func TestCopyGuide(t *testing.T) {
+	file, anchor, _ := strings.Cut(strings.TrimPrefix(CopyGuide, "https://github.com/ravindu-rev/ruralz/blob/main/"), "#")
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "..", filepath.FromSlash(file))) //nolint:gosec // G304: a document of the repository.
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, heading := range regexp.MustCompile(`(?m)^#+ (.+)$`).FindAllStringSubmatch(string(b), -1) {
+		if strings.ReplaceAll(strings.ToLower(heading[1]), " ", "-") == anchor {
+			return
+		}
+	}
+	t.Errorf("%s has no section #%s", file, anchor)
 }
 
 // TestBuildPlatforms: a build starts nothing on a platform that the compiler

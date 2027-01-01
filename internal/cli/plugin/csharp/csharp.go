@@ -47,6 +47,11 @@ const (
 // one.
 const Notice = "the C# PDK is experimental: its compiler, NativeAOT-LLVM, is an experiment of Microsoft that may change or end, and runs on Windows x64 and on Linux x64 and arm64"
 
+// CopyGuide is the section of the documentation that says how a project takes
+// the packages of the compiler from the copy that the repository of Ruralz
+// keeps, for the day when their feed no longer has them.
+const CopyGuide = "https://github.com/ravindu-rev/ruralz/blob/main/docs/architecture/05-wasm-plugin-system.md#a-copy-of-the-compiler"
+
 // The files of a project that Build reads and writes.
 const (
 	// lockFile lists the project's packages with their versions and digests.
@@ -98,7 +103,7 @@ func Build(ctx context.Context, p Project) ([]byte, error) {
 		return nil, command.NoResult(err)
 	}
 	if err := sdk.run(ctx, "restore", "--locked-mode", "--disable-build-servers"); err != nil {
-		return nil, fmt.Errorf("the restore of its packages: %w", err)
+		return nil, fmt.Errorf("the restore of its packages: %w: if the feed no longer has the compiler, take its packages from the copy: %s", err, CopyGuide)
 	}
 	if err := sdk.checkWASI(ctx); err != nil {
 		return nil, err
