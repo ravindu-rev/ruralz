@@ -102,12 +102,37 @@ func storedVersion(t *testing.T, r apiserver.Release) {
 	}
 	seen := &observed{held: map[string]kube.Object{}}
 	ctx, cancel := context.WithCancel(t.Context())
+	// After a try that failed, the client waits until the channel that hold sends
+	// here, if it does, is closed.
+	failed := make(chan chan struct{})
 	var following sync.WaitGroup
 	following.Go(func() {
-		objects.Follow(ctx, resource, shop, kube.ObjectLimit{Objects: 10, Bytes: 1 << 20}, func(int) time.Duration { return 100 * time.Millisecond }, seen)
+		objects.Follow(ctx, resource, shop, kube.ObjectLimit{Objects: 10, Bytes: 1 << 20}, func(int) time.Duration {
+			select {
+			case resumed := <-failed:
+				select {
+				case <-resumed:
+				case <-ctx.Done():
+				}
+			default:
+			}
+			return 100 * time.Millisecond
+		}, seen)
 	})
 	defer following.Wait()
 	defer cancel()
+	// hold waits until a try of the client has failed, and has it begin the next
+	// one only after resume.
+	hold := func() (resume func()) {
+		t.Helper()
+		resumed := make(chan struct{})
+		select {
+		case failed <- resumed:
+		case <-time.After(limit):
+			t.Fatalf("not after %s: a try of the client fails", limit)
+		}
+		return func() { close(resumed) }
+	}
 	// reads waits until the Routes are read in a version, and checks what
 	// became of them so far.
 	reads := func(when, version string, changes ...string) {
@@ -163,7 +188,16 @@ func storedVersion(t *testing.T, r apiserver.Release) {
 		_, unread := seen.now()
 		return errors.Is(unread, kube.ErrFailed) && strings.Contains(unread.Error(), "conversion webhook for ruralz.io/")
 	})
+	// A try goes from one version to the next. One that runs while the definition
+	// changes may find only the second one readable, and the client then stays in
+	// that as long as its watch does.
+	resume := hold()
 	store(newer, none)
+	eventually(t, "the API server converts a Route without the webhook", func() bool {
+		_, err := o.Get(t.Context(), "ruralz.io/"+newer, resource.Plural, shop, "returns")
+		return err == nil
+	})
+	resume()
 	reads("once the definition names no webhook", newer, "+orders", "~orders", "~orders", "+returns")
 
 	if _, err := o.kubectl("", "delete", "routes.v1beta1.ruralz.io", "returns", "--namespace="+shop); err != nil {
