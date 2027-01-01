@@ -193,12 +193,12 @@ func TestObjectsReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o, err := c.Objects()
+	o, err := c.Objects("ruralz.io", "v1alpha1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	read := func(version string) (bool, error) {
-		return o.Reads(t.Context(), Resource{Group: "ruralz.io", Version: version, Kind: "Route", Plural: "routes"}, "shop")
+		return o.Reads(t.Context(), routes(), version, "shop")
 	}
 	if found, err := read("v1alpha1"); found || err != nil {
 		t.Errorf("Reads of no object = %t, %v", found, err)

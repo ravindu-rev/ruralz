@@ -41,6 +41,9 @@ type product struct {
 	version  string
 	serving  *milestone.Serving
 	releases []builder.Release
+	// objects are the versions of ruralz.io that it reads objects in, nil for
+	// every one that it serves.
+	objects []string
 }
 
 // kubernetes is a Kubernetes cluster that a deployment of Ruralz Control runs
@@ -172,13 +175,14 @@ func documents(t *testing.T, name string, text []byte) []string {
 	return out
 }
 
-// crds returns the ruralz-crds.yaml of a release that serves these versions.
+// crds returns the ruralz-crds.yaml of a release that serves these versions and
+// has the objects stored in the first one.
 func crds(t *testing.T, versions ...string) []string {
 	t.Helper()
 	const file = "../../../deploy/crds/ruralz-crds.yaml"
 	var out []string
 	for _, text := range documents(t, file, readFile(t, file)) {
-		definition, err := kubeapi.InVersions(text, versions...)
+		definition, err := kubeapi.InVersions(text, versions[0], slices.Sorted(slices.Values(versions))...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -188,7 +192,8 @@ func crds(t *testing.T, versions ...string) []string {
 }
 
 // define has an operator apply the ruralz-crds.yaml of a release that serves
-// these versions, with "kubectl apply".
+// these versions and has the objects stored in the first one, with "kubectl
+// apply".
 func (k *kubernetes) define(t *testing.T, versions ...string) {
 	t.Helper()
 	if err := k.Define("kubectl", kubeapi.ClientSide, crds(t, versions...)...); err != nil {
@@ -242,13 +247,20 @@ type standing struct {
 // returns them.
 func (d *deployment) stand(t *testing.T, status string) []standing {
 	t.Helper()
+	return d.stands(t, status, func(s standing) bool { return s.Status == status })
+}
+
+// stands waits until Ruralz Control sees all ten definitions as is says, which
+// what names, and returns them.
+func (d *deployment) stands(t *testing.T, what string, is func(standing) bool) []standing {
+	t.Helper()
 	var v struct {
 		Definitions []standing `json:"customResourceDefinitions"`
 	}
-	d.clk.until(t, "the definitions to be "+status, 0, func() bool {
+	d.clk.until(t, "the definitions to be "+what, 0, func() bool {
 		v.Definitions = nil
 		d.staff.ops.call(t, http.MethodGet, "/api/v1/sources", nil, &v)
-		return len(v.Definitions) == 10 && !slices.ContainsFunc(v.Definitions, func(s standing) bool { return s.Status != status })
+		return len(v.Definitions) == 10 && !slices.ContainsFunc(v.Definitions, func(s standing) bool { return !is(s) })
 	})
 	return v.Definitions
 }

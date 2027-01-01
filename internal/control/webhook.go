@@ -152,7 +152,7 @@ func (r *replica) definitionsAPI() (conversion.API, error) {
 	if err != nil {
 		return nil, err
 	}
-	objects, err := c.Objects()
+	objects, err := r.objects()
 	if err != nil {
 		return nil, err
 	}

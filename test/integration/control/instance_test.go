@@ -152,6 +152,7 @@ func (r *replica) start(t *testing.T) {
 		Dial:               r.dial,
 		Serving:            runs.serving,
 		Releases:           runs.releases,
+		ObjectVersions:     runs.objects,
 	}
 	if r.d.kubernetes != nil {
 		o.ServiceAccountDir = r.d.kubernetes.account

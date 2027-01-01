@@ -12,7 +12,8 @@
 // continue; a create refuses a name that exists, an update a stale
 // resourceVersion or a changed Secret type; and every failure is a Status
 // object with its reason. It answers the version and discovery requests
-// kubectl and Helm make before any other, so Helm's lookup reads it.
+// kubectl and Helm make before any other, so Helm's lookup reads it, and
+// tells there of each custom kind which version its objects are stored in.
 //
 // Custom objects are listed, watched from a list's resourceVersion on, and
 // their conditions written by server-side apply; Apply and Remove change
@@ -22,13 +23,17 @@
 //
 // Define changes the CustomResourceDefinitions themselves as kubectl does,
 // and a client reads one and patches it. The server then serves the versions
-// they name and stores each object in the one marked for storage. In
-// any other version it serves an object as spec.conversion says: with another
+// they name and stores each object that is written in the one marked for
+// storage; one that was written before stays as it is stored. In any other
+// version it serves an object as spec.conversion says: with another
 // apiVersion, or as the webhook of a Service answers, which it calls and
 // holds to the contract as an API server does, one object at a time
-// (Conversions). It keeps the rules of the API that whoever changes
-// spec.conversion depends on: which conversion is valid, who owns a field, and
-// what each of kubectl's ways to apply a file leaves of another's fields.
+// (Conversions). A change of a definition ends the watches of its objects, and
+// the next ones start from a list made since; a watch in a version opens once
+// every object of the kind was read in that version. The server keeps the
+// rules of the API that whoever changes spec.conversion depends on: which
+// conversion is valid, who owns a field, and what each of kubectl's ways to
+// apply a file leaves of another's fields.
 //
 // It is plain JSON over net/http and links no Kubernetes module, which
 // stay in internal/kube.
@@ -38,6 +43,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
@@ -66,6 +72,10 @@ const (
 	ConfigMaps = "configmaps"
 )
 
+// Discovery is the resource of a request that asks what the server serves,
+// which every account may send. Its verb is get and its name the path.
+const Discovery = "discovery"
+
 // maxBody bounds a request body, as the API server's own limit does.
 const maxBody = 3 << 20
 
@@ -92,6 +102,11 @@ type Options struct {
 	// Services connects to a port of a Service, for the webhooks that
 	// definitions name; nil reaches none.
 	Services func(ctx context.Context, namespace, name string, port int) (net.Conn, error)
+	// StorageVersionHash returns what discovery says of the version that the
+	// objects of a kind are stored in, "" for nothing, which the API allows. It
+	// does not say what the text is made of: nil makes it as the API servers of
+	// today do.
+	StorageVersionHash func(group, version, kind string) string
 }
 
 // Rule grants verbs on a resource, on every object or on the named ones;
@@ -117,6 +132,8 @@ type Request struct {
 	// as routes/status.
 	Resource string
 	Name     string
+	// Version is that of a custom object, "" for any other resource.
+	Version string
 	// Namespace is that of a custom object, "" for a cluster-scoped one and
 	// for a resource of the server's own namespace.
 	Namespace string
@@ -146,12 +163,18 @@ type Server struct {
 	// static are the kinds of Options, by group, version and plural.
 	static   map[string]Kind
 	services func(ctx context.Context, namespace, name string, port int) (net.Conn, error)
+	hash     func(group, version, kind string) string
 
 	mu sync.Mutex
 	// kinds are the custom kinds by group, version and plural, replaced as a
-	// whole when a definition changes, and epochs count the changes of each.
+	// whole when a definition changes. epochs count the changes of each
+	// definition, by its name, and began is the version at the last one.
+	// cached holds the name and the version of a kind whose objects were all
+	// read in that version since.
 	kinds   map[string]Kind
 	epochs  map[string]int
+	began   map[string]uint64
+	cached  map[string]bool
 	calls   []Conversion
 	version uint64
 	changed chan struct{}
@@ -204,13 +227,16 @@ func New(o Options) (*Server, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
+	if o.StorageVersionHash == nil {
+		o.StorageVersionHash = storageVersionHash
+	}
 	kinds := map[string]Kind{}
 	for _, k := range o.Kinds {
 		kinds[k.apiVersion()+"/"+k.Plural] = k
 	}
 	s := &Server{
 		ns: o.Namespace, ln: ln, caPEM: ca.CertPEM, done: make(chan struct{}), now: o.Now, static: kinds, kinds: kinds,
-		services: o.Services, epochs: map[string]int{},
+		services: o.Services, hash: o.StorageVersionHash, epochs: map[string]int{}, began: map[string]uint64{}, cached: map[string]bool{},
 		objects:  map[string]map[string]map[string]any{Pods: {}, Secrets: {}, ConfigMaps: {}},
 		accounts: map[string]string{}, rules: map[string][]Rule{}, changed: make(chan struct{}),
 	}
@@ -584,7 +610,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 // served are the kinds of each API version the server says it serves, by
 // their plural: the ones it holds and those a chart installs besides, whose
 // objects it never finds. A plural that starts with "/" is cluster-scoped.
-func (s *Server) served() map[string]map[string]string {
+// The second map holds, by plural, what it says of the version that the
+// objects of a custom kind are stored in: nothing unless it serves that one.
+func (s *Server) served() (map[string]map[string]string, map[string]string) {
 	out := map[string]map[string]string{
 		"v1":             {ConfigMaps: "ConfigMap", Pods: "Pod", Secrets: "Secret", "serviceaccounts": "ServiceAccount", "services": "Service"},
 		"apps/v1":        {"statefulsets": "StatefulSet"},
@@ -596,6 +624,7 @@ func (s *Server) served() map[string]map[string]string {
 		},
 		definitionsVersion: {"/" + Definitions: definitionKind},
 	}
+	hashes := map[string]string{}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, k := range s.kinds {
@@ -607,8 +636,19 @@ func (s *Server) served() map[string]map[string]string {
 			plural = "/" + plural
 		}
 		out[k.apiVersion()][plural] = k.Kind
+		if stored := k.stored(); stored.Version == k.Version {
+			hashes[k.Group+"/"+plural] = s.hash(k.Group, k.Version, k.Kind)
+		}
 	}
-	return out
+	return out, hashes
+}
+
+// storageVersionHash is what discovery says of the version that the objects of
+// a kind are stored in, as an API server makes it. A client compares it with
+// others and reads nothing in it.
+func storageVersionHash(group, version, kind string) string {
+	sum := sha256.Sum256([]byte(group + "/" + version + "/" + kind))
+	return base64.StdEncoding.EncodeToString(sum[:8])
 }
 
 // newest orders groups and versions as the API server prefers them: a stable
@@ -627,8 +667,15 @@ func newest(a, b string) int {
 	return cmp.Or(cmp.Compare(stage(a), stage(b)), cmp.Compare(b, a))
 }
 
-// discovery returns the answer to a version or discovery request, and
-// whether path is one.
+// asksServed reports that path asks what a server serves: its version, its
+// groups, or the kinds in a version of one, which it may not serve.
+func asksServed(path string) bool {
+	version, inGroup := strings.CutPrefix(path, "/apis/")
+	return slices.Contains([]string{"/version", "/api", "/apis", "/api/v1"}, path) || inGroup && strings.Count(version, "/") == 1
+}
+
+// discovery returns the answer to a request that asks what the server serves,
+// and whether it serves that.
 func (s *Server) discovery(path string) (map[string]any, bool) {
 	switch path {
 	case "/version":
@@ -637,7 +684,8 @@ func (s *Server) discovery(path string) (map[string]any, bool) {
 		return map[string]any{"kind": "APIVersions", "versions": []any{"v1"}}, true
 	case "/apis":
 		versions := map[string][]any{}
-		for _, gv := range slices.SortedFunc(maps.Keys(s.served()), newest) {
+		served, _ := s.served()
+		for _, gv := range slices.SortedFunc(maps.Keys(served), newest) {
 			if name, version, ok := strings.Cut(gv, "/"); ok {
 				versions[name] = append(versions[name], map[string]any{"groupVersion": gv, "version": version})
 			}
@@ -649,17 +697,24 @@ func (s *Server) discovery(path string) (map[string]any, bool) {
 		return map[string]any{"kind": "APIGroupList", "apiVersion": "v1", "groups": groups}, true
 	}
 	gv := strings.TrimPrefix(strings.TrimPrefix(path, "/apis/"), "/api/")
-	kinds, ok := s.served()[gv]
+	served, hashes := s.served()
+	kinds, ok := served[gv]
 	if !ok {
 		return nil, false
 	}
+	group, _, _ := strings.Cut(gv, "/")
 	var list []any
-	for plural, kind := range kinds {
+	for _, plural := range slices.Sorted(maps.Keys(kinds)) {
 		name, cluster := strings.CutPrefix(plural, "/")
-		list = append(list, map[string]any{
-			"name": name, "singularName": strings.ToLower(kind), "namespaced": !cluster, "kind": kind,
+		resource := map[string]any{
+			"name": name, "singularName": strings.ToLower(kinds[plural]), "namespaced": !cluster, "kind": kinds[plural],
 			"verbs": []any{"create", "get", "list", "update"},
-		})
+		}
+		// Each version tells the same hash.
+		if hash := hashes[group+"/"+plural]; hash != "" {
+			resource["storageVersionHash"] = hash
+		}
+		list = append(list, resource)
 	}
 	return map[string]any{"kind": "APIResourceList", "apiVersion": "v1", "groupVersion": gv, "resources": list}, true
 }
@@ -670,7 +725,7 @@ func (s *Server) answer(r *http.Request, req *Request) (int, map[string]any, err
 	req.Resource, req.Name, _ = strings.Cut(rest, "/")
 	c, isCustom := s.custom(r.URL.Path)
 	if isCustom {
-		req.Resource, req.Name, req.Namespace = c.resource(), c.name, c.namespace
+		req.Resource, req.Name, req.Version, req.Namespace = c.resource(), c.name, c.kind.Version, c.namespace
 	}
 	name, isDefinition := strings.CutPrefix(r.URL.Path, "/apis/"+definitionsVersion+"/"+Definitions+"/")
 	if isDefinition {
@@ -684,7 +739,16 @@ func (s *Server) answer(r *http.Request, req *Request) (int, map[string]any, err
 		return 0, nil, fail(http.StatusUnauthorized, "Unauthorized")
 	}
 	// Every account may ask what the server serves.
-	if body, ok := s.discovery(r.URL.Path); ok && r.Method == http.MethodGet {
+	if r.Method == http.MethodGet && asksServed(r.URL.Path) {
+		req.Verb, req.Resource, req.Name = "get", Discovery, r.URL.Path
+		if err := s.injected(*req); err != nil {
+			return 0, nil, err
+		}
+		s.hook(*req)
+		body, ok := s.discovery(r.URL.Path)
+		if !ok {
+			return 0, nil, fail(http.StatusNotFound, "the server could not find the requested resource")
+		}
 		return http.StatusOK, body, nil
 	}
 	if !isCustom && !isDefinition && (!ok || !known || strings.Contains(req.Name, "/")) {
@@ -738,12 +802,7 @@ func (s *Server) answer(r *http.Request, req *Request) (int, map[string]any, err
 	if err := s.admit(*req); err != nil {
 		return 0, nil, err
 	}
-	s.mu.Lock()
-	before := s.before
-	s.mu.Unlock()
-	if before != nil {
-		before(*req)
-	}
+	s.hook(*req)
 	if isCustom {
 		return s.answerCustom(r, *req, c, body)
 	}
@@ -766,8 +825,26 @@ func (s *Server) answer(r *http.Request, req *Request) (int, map[string]any, err
 	}
 }
 
+// hook runs the function of Before.
+func (s *Server) hook(req Request) {
+	s.mu.Lock()
+	before := s.before
+	s.mu.Unlock()
+	if before != nil {
+		before(req)
+	}
+}
+
 // admit applies the account's rules, then the injected failures.
 func (s *Server) admit(req Request) error {
+	if err := s.authorize(req); err != nil {
+		return err
+	}
+	return s.injected(req)
+}
+
+// authorize applies the account's rules.
+func (s *Server) authorize(req Request) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, sub, _ := strings.Cut(req.Resource, "/")
@@ -789,6 +866,13 @@ func (s *Server) admit(req Request) error {
 		return fail(http.StatusForbidden, "%s %q is forbidden: User \"system:serviceaccount:%s:%s\" cannot %s resource %q in API group \"\" in the namespace %q",
 			req.Resource, req.Name, s.ns, req.Account, req.Verb, req.Resource, s.ns)
 	}
+	return nil
+}
+
+// injected returns the next failure of Fail for a request.
+func (s *Server) injected(req Request) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for _, f := range s.faults {
 		if f.left > 0 && f.verb == req.Verb && f.resource == req.Resource && (f.name == "" || f.name == req.Name) {
 			f.left--

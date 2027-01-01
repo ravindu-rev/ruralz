@@ -529,13 +529,13 @@ func controlPods(t *testing.T, v variant, bins binaries.Set) {
 }
 
 // TestConversionWebhookPods installs the chart of a release with the conversion
-// webhook, with the real ruralz-control, in a cluster whose definitions serve
-// two versions of ruralz.io. With the rights that the chart grants it the
-// leader names the chart's Service in all ten, and the API server converts
-// through it: an object can be read and changed in either version, whichever
-// replica answers, and while the replicas restart one by one. The clean-up Job
-// of an uninstall then takes the webhook out of the ten, and an object can
-// still be read in either version.
+// webhook, with the real ruralz-control, in a cluster with its definitions,
+// which serve two versions of ruralz.io. With the rights that the chart grants
+// it the leader names the chart's Service in all ten, and the API server
+// converts through it: an object can be read and changed in either version,
+// whichever replica answers, and while the replicas restart one by one. The
+// clean-up Job of an uninstall then takes the webhook out of the ten, and an
+// object can still be read in either version.
 func TestConversionWebhookPods(t *testing.T) {
 	inNetworks(t, variants(t), binaries.BuildOptions{Commands: []string{binaries.RuralzControl, binaries.RuralzControlKube}, Preview: true}, conversionWebhookPods)
 }
@@ -544,7 +544,7 @@ func conversionWebhookPods(t *testing.T, v variant, bins binaries.Set) {
 	bins.NeedServed(t, convert.Planned("ruralz/v1beta1"))
 	k := newKubelet(t, v, map[string][]string{binaries.RuralzControl: {bins.RuralzControl, bins.RuralzControlKube}})
 	const set, bound = release + "-control", "shop-prod"
-	if err := k.define(definitions(t, "v1alpha1", "v1beta1")...); err != nil {
+	if err := k.define(documents(t, crdsFile)...); err != nil {
 		t.Fatal(err)
 	}
 	k.SetData(kubeapi.Secrets, set+"-files", map[string]string{"key-encryption-key": randomKey(t), "trust-root.pem": newTrustRoot(t).public})
@@ -625,7 +625,7 @@ func conversionWebhookPods(t *testing.T, v variant, bins binaries.Set) {
 	for _, p := range pods {
 		p.stop()
 	}
-	if err := k.apply(bound, route("v1beta1", "9s")); err == nil {
+	if err := k.apply(bound, route("v1alpha1", "9s")); err == nil {
 		t.Error("the Route is changed in the version that is not stored, and nobody serves the webhook")
 	}
 	ran := 0

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
@@ -423,7 +424,7 @@ func definitionOf(ctx context.Context, views *schemaview.Set, e *entry) (fleet.D
 		return c, nil, err
 	}
 	if !errs.HasErrors() && len(docs) == 1 {
-		res := &tree.Resource{ID: tree.ID{Kind: c.Kind, Name: c.Name}, APIVersion: v1alpha1.APIVersion, Root: docs[0].Root, Start: docs[0].Start}
+		res := &tree.Resource{ID: tree.ID{Kind: c.Kind, Name: c.Name}, APIVersion: convert.HubAPIVersion, Root: docs[0].Root, Start: docs[0].Start}
 		found, _ := views.ValidateWith(res, files, schemaview.Options{})
 		errs = append(errs, found...)
 	}

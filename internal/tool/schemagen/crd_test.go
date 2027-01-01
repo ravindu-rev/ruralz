@@ -40,7 +40,7 @@ func crdsAt(t *testing.T, release milestone.Serving) (manifests, list []byte) {
 
 // form is the definitions as a release ships them.
 type form struct {
-	// versions are the versions they serve, the storage version first.
+	// versions are the versions they serve, oldest first.
 	versions []string
 	docs     []map[string]any
 }
@@ -162,7 +162,7 @@ func openAPISchemas(t *testing.T, doc map[string]any, versions []string) map[str
 
 // TestCRDNames checks the group, versions, names and scope of every kind
 // (docs/adr/0016-kubernetes-helm-and-crds.md): every version the form serves
-// is served, and only v1alpha1 is stored.
+// is served, and only v1beta1 is stored.
 func TestCRDNames(t *testing.T) {
 	want := []struct{ kind, plural, short, scope string }{
 		{"Gateway", "gateways", "rzgw", "Namespaced"},
@@ -198,7 +198,7 @@ func TestCRDNames(t *testing.T) {
 			}
 		}
 		for name, v := range crdVersions(t, doc, versions) {
-			if v["served"] != true || v["storage"] != (name == "v1alpha1") || fmt.Sprint(dig(t, v, "subresources", "status")) != "map[]" {
+			if v["served"] != true || v["storage"] != (name == "v1beta1") || fmt.Sprint(dig(t, v, "subresources", "status")) != "map[]" {
 				t.Errorf("%s: %s is served %v, stored %v, with the status subresource %v", w.kind, name, v["served"], v["storage"], dig(t, v, "subresources", "status"))
 			}
 		}
@@ -238,26 +238,35 @@ func TestCRDConversion(t *testing.T) {
 }
 
 // TestDefinedVersions checks that the milestone alone decides which versions
-// the definitions serve, that a version beside the first changes nothing of
-// it, and that the schema of a version is the one of its own view.
+// the definitions serve, that they store objects in one that they serve, that a
+// version beside the first changes nothing of it but where objects are stored,
+// and that the schema of a version is the one of its own view.
 func TestDefinedVersions(t *testing.T) {
 	one, listOne := crdsAt(t, milestone.Serving{Release: 2})
 	for _, c := range []struct {
 		name    string
 		release milestone.Serving
 		want    []string
+		stored  string
 	}{
-		{"M2", milestone.Serving{Release: 2}, []string{"v1alpha1"}},
-		{"M2 with every track of M3", milestone.Serving{Release: 2, Exited: []milestone.Track{milestone.AI, milestone.GRPCGraphQL, milestone.WebSocketSSE, milestone.HTTP3}}, []string{"v1alpha1"}},
-		{"the milestone in progress", milestone.Serving{Release: 2, InProgress: true}, []string{"v1alpha1", "v1beta1"}},
-		{"M3", milestone.Serving{Release: 3}, []string{"v1alpha1", "v1beta1"}},
+		{"M2", milestone.Serving{Release: 2}, []string{"v1alpha1"}, "v1alpha1"},
+		{"M2 with every track of M3", milestone.Serving{Release: 2, Exited: []milestone.Track{milestone.AI, milestone.GRPCGraphQL, milestone.WebSocketSSE, milestone.HTTP3}}, []string{"v1alpha1"}, "v1alpha1"},
+		{"the milestone in progress", milestone.Serving{Release: 2, InProgress: true}, []string{"v1alpha1", "v1beta1"}, "v1beta1"},
+		{"M3", milestone.Serving{Release: 3}, []string{"v1alpha1", "v1beta1"}, "v1beta1"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			manifests, list := crdsAt(t, c.release)
 			first := parseCRDs(t, one)
 			for i, doc := range parseCRDs(t, manifests) {
 				versions := crdVersions(t, doc, c.want)
-				if !reflect.DeepEqual(versions["v1alpha1"], dig(t, first[i], "spec", "versions").([]any)[0]) {
+				for name, v := range versions {
+					if v["storage"] != (name == c.stored) {
+						t.Errorf("%v: %s is stored %v, want objects stored in %s", dig(t, doc, "metadata", "name"), name, v["storage"], c.stored)
+					}
+				}
+				alone := dig(t, first[i], "spec", "versions").([]any)[0].(map[string]any)
+				alone["storage"] = c.stored == "v1alpha1"
+				if !reflect.DeepEqual(versions["v1alpha1"], alone) {
 					t.Errorf("%v: v1alpha1 is another one beside %v", dig(t, doc, "metadata", "name"), c.want[1:])
 				}
 				for name, v := range versions {
@@ -271,6 +280,34 @@ func TestDefinedVersions(t *testing.T) {
 			// left to Ruralz Control.
 			if !bytes.Equal(list, listOne) {
 				t.Errorf("%s differs from the one of v1alpha1 alone", checksFile)
+			}
+		})
+	}
+}
+
+// TestStorageVersion checks which version objects are stored in: the newest one
+// that a minor release before this one serves, whichever the hub is, so never
+// one that the release adds, and none that the release does not serve.
+func TestStorageVersion(t *testing.T) {
+	alpha, beta := version{apiVersion: "ruralz/v1alpha1", hub: true, storable: true}, version{apiVersion: "ruralz/v1beta1", storable: true}
+	added := version{apiVersion: "ruralz/v1"}
+	hub := added
+	hub.hub = true
+	for _, c := range []struct {
+		name   string
+		served []version
+		want   string
+	}{
+		{"one version", []version{alpha}, "ruralz/v1alpha1"},
+		{"the newest one", []version{alpha, beta}, "ruralz/v1beta1"},
+		{"not the one that the release adds", []version{alpha, beta, added}, "ruralz/v1beta1"},
+		{"not the hub's that the release adds", []version{beta, hub}, "ruralz/v1beta1"},
+		{"the one that is left", []version{beta}, "ruralz/v1beta1"},
+		{"none", []version{added}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := storageVersion(c.served); got != c.want {
+				t.Errorf("objects are stored in %q, want %q", got, c.want)
 			}
 		})
 	}
@@ -715,7 +752,7 @@ func TestCRDErrors(t *testing.T) {
 	}
 	alpha, beta := served[0], served[1]
 	fewer := bytes.Replace(beta.view, []byte("\"Gateway\","), nil, 1)
-	both, second := beta, beta
+	both, second := alpha, beta
 	both.storage, second.view = true, fewer
 	for _, c := range []struct {
 		name   string
@@ -723,8 +760,8 @@ func TestCRDErrors(t *testing.T) {
 		want   string
 	}{
 		{"no version", nil, "0 of 0 versions are the storage version, want 1"},
-		{"no storage version", []definedVersion{beta}, "0 of 1 versions are the storage version, want 1"},
-		{"two storage versions", []definedVersion{alpha, both}, "2 of 2 versions are the storage version, want 1"},
+		{"no storage version", []definedVersion{alpha}, "0 of 1 versions are the storage version, want 1"},
+		{"two storage versions", []definedVersion{both, beta}, "2 of 2 versions are the storage version, want 1"},
 		{"one version twice", []definedVersion{alpha, alpha}, "two views of ruralz/v1alpha1"},
 		{"versions of other kinds", []definedVersion{alpha, second}, "ruralz/v1alpha1 has the kinds [Gateway Upstream"},
 	} {

@@ -189,6 +189,10 @@ type Options struct {
 	// Releases are builder.Options.Releases, for a test that upgrades to a
 	// release that is not made yet; nil is those up to this one.
 	Releases []builder.Release
+	// ObjectVersions are the versions in which the replica reads the objects of
+	// a Kubernetes cluster, such as v1beta1, for a test of a release that reads
+	// them in one alone; nil is every one that it converts.
+	ObjectVersions []string
 
 	// files replaces the root directory of the process, which has the files of
 	// its cgroups, and setMemoryLimit debug.SetMemoryLimit (tests).

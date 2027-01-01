@@ -318,7 +318,7 @@ func (c *control) paths(t testing.TB) []runner {
 			&controlPath{s: c.s, t: t, from: "a commit", build: c.fromCommit(t, nil)},
 			&controlPath{s: c.s, t: t, from: "a push", build: c.fromPush, single: true},
 			&controlPath{s: c.s, t: t, from: "the objects of a namespace", build: c.fromNamespace(t, storedVersion), holds: c.s.inNamespace},
-			&controlPath{s: c.s, t: t, from: "the objects of a namespace in " + laterVersion, build: c.fromNamespace(t, laterVersion), holds: c.s.inNamespace},
+			&controlPath{s: c.s, t: t, from: "the objects of a namespace in " + earlierVersion, build: c.fromNamespace(t, earlierVersion), holds: c.s.inNamespace},
 		}
 	}
 	return c.joined

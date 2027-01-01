@@ -22,9 +22,10 @@ const cleanupTime = time.Minute
 // cleanup is the clean-up Job, which Helm runs once it has deleted the
 // release. The CustomResourceDefinitions stay, and so does the name of the
 // release's conversion webhook in them, which nobody serves any more: the API
-// server could then read objects in their stored version alone. The Job takes
-// that webhook out. A definition that names another webhook stays as it is,
-// since any release of Ruralz Control converts for the whole cluster.
+// server could then read an object in no version but the one it is stored in,
+// which is not the same for all of them. The Job takes that webhook out. A
+// definition that names another webhook stays as it is, since any release of
+// Ruralz Control converts for the whole cluster.
 func (p *program) cleanup(ctx context.Context, args []string) error {
 	var service, definitions string
 	if err := parse(args, func(fs *flag.FlagSet) {

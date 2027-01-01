@@ -23,8 +23,8 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
 
-// The version of the objects before the upgrade, which stays the stored one,
-// and the one that the next release adds.
+// The versions of ruralz.io: the one that every release serves, and the one that
+// a later release adds.
 const (
 	alpha = "v1alpha1"
 	beta  = "v1beta1"
@@ -38,12 +38,17 @@ const noConversion = `{"strategy":"None"}`
 type upgrade struct {
 	*deployment
 	c *cluster
-	// earlier is the release it comes from, and next the one after it, the
-	// first to serve ruralz/v1beta1.
+	// earlier is the release it comes from, and next the one after it.
 	earlier, next product
 	// digests are those of the Revisions that the objects gave so far, by the
 	// release that the answers of the Node name.
 	digests map[string]string
+	// stored are the versions in which the definitions had objects stored so
+	// far.
+	stored []string
+	// away are the calls of the webhook while a replica was away: the number of
+	// the first, and of the one after the last.
+	away [][2]int
 }
 
 // TestDefinitionsUpgrade is the upgrade test of
@@ -58,7 +63,7 @@ type upgrade struct {
 func TestDefinitionsUpgrade(t *testing.T) {
 	s := newSite(t)
 	k := s.inKubernetes(t)
-	u := &upgrade{digests: map[string]string{}}
+	u := &upgrade{digests: map[string]string{}, stored: []string{alpha}}
 	u.earlier, u.next = products()
 	s.runs = u.earlier
 	k.grant(t, false)
@@ -96,8 +101,8 @@ func TestDefinitionsUpgrade(t *testing.T) {
 	}
 }
 
-// products returns the release that the upgrade begins at, and the one after
-// it, which is the first to serve ruralz/v1beta1.
+// products returns the release that TestDefinitionsUpgrade begins at, and the
+// one after it, which is the first to serve ruralz/v1beta1.
 func products() (earlier, next product) {
 	m2, m3 := milestone.Serving{Release: 2}, milestone.Serving{Release: 3}
 	rows := []builder.Release{
@@ -155,9 +160,9 @@ func (u *upgrade) quiet(t *testing.T, versions ...string) {
 	u.readable(t, versions...)
 }
 
-// readable checks that the Route is stored in v1alpha1 and accepted, and that
-// the API server gives it in each of these versions as it is stored, once
-// nothing changes it meanwhile.
+// readable checks that the Route is accepted, in a version that the definitions
+// had it stored in, and that the API server gives it in each of these versions
+// as it is stored, once nothing changes it meanwhile.
 func (u *upgrade) readable(t *testing.T, versions ...string) {
 	t.Helper()
 	var stored map[string]any
@@ -176,8 +181,8 @@ func (u *upgrade) readable(t *testing.T, versions ...string) {
 		after, _ := u.kubernetes.Custom("routes", "shop", "orders")
 		return reflect.DeepEqual(after, stored)
 	})
-	if stored["apiVersion"] != "ruralz.io/"+alpha {
-		t.Errorf("the Route is stored in %v, want %s", stored["apiVersion"], alpha)
+	if !slices.ContainsFunc(u.stored, func(version string) bool { return stored["apiVersion"] == "ruralz.io/"+version }) {
+		t.Errorf("the Route is stored in %v, want one of %v", stored["apiVersion"], u.stored)
 	}
 	for version, o := range read {
 		if o["apiVersion"] != "ruralz.io/"+version {
@@ -207,8 +212,10 @@ func (u *upgrade) replace(t *testing.T, by product, versions ...string) {
 	t.Helper()
 	u.runs = by
 	for _, r := range slices.Backward(u.replicas) {
+		had := len(u.kubernetes.Conversions())
 		r.stop(t)
 		u.restart(t, r)
+		u.away = append(u.away, [2]int{had, len(u.kubernetes.Conversions())})
 		u.quiet(t, versions...)
 	}
 	u.clk.until(t, "every replica to report "+by.version, 0, func() bool {

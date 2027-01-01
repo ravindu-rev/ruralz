@@ -28,7 +28,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/conversion"
 	"github.com/ravindu-rev/ruralz/internal/control/deployment"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
-	"github.com/ravindu-rev/ruralz/internal/testkit/kubeapi"
 )
 
 // webhookName is the Service of the conversion webhook.
@@ -38,8 +37,7 @@ const webhookName = release + "-control-webhook"
 // without the cluster-scoped kinds.
 const bindings = `control.config.crd={"bindings":[{"namespace":"shop-prod","environment":"prod"}]}`
 
-// servedVersions returns the versions of ruralz.io that the release serves, the
-// one first in which the API server stores the objects.
+// servedVersions returns the versions of ruralz.io that the release serves.
 func servedVersions() []string {
 	var out []string
 	for _, v := range convert.DefaultFor(milestone.Released()).Served() {
@@ -83,11 +81,11 @@ func webhookChart(t *testing.T, on bool) string {
 	return dir
 }
 
-// definitions returns the CustomResourceDefinitions of ruralz-crds.yaml as the
-// file of a release that serves these versions has them, the first one stored.
-func definitions(t *testing.T, versions ...string) []string {
+// documents returns the objects of a YAML file, such as ruralz-crds.yaml, each
+// as JSON.
+func documents(t *testing.T, name string) []string {
 	t.Helper()
-	f, err := os.Open("../../../deploy/crds/ruralz-crds.yaml")
+	f, err := os.Open(name) //nolint:gosec // G304: a file of the repository, or of make released.
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,11 +107,7 @@ func definitions(t *testing.T, versions ...string) []string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		definition, err := kubeapi.InVersions(string(text), versions...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		out = append(out, definition)
+		out = append(out, string(text))
 	}
 }
 
@@ -122,7 +116,7 @@ func definitions(t *testing.T, versions ...string) []string {
 func definitionNames(t *testing.T) []string {
 	t.Helper()
 	var names []string
-	for _, text := range definitions(t, "v1alpha1") {
+	for _, text := range documents(t, crdsFile) {
 		var o struct{ Metadata struct{ Name string } }
 		if err := json.Unmarshal([]byte(text), &o); err != nil {
 			t.Fatal(err)

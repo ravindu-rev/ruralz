@@ -33,12 +33,12 @@ const kubernetesStart = 2 * time.Minute
 var refusal = regexp.MustCompile(`(?m)(^|: )(Error from server|The \w+ "[^"]+" is invalid)`)
 
 // TestGoldenObjectsOnKubernetes is TestGoldenObjects on the API server of
-// Kubernetes itself, whose definitions are those of deploy/crds/ruralz-crds.yaml
-// in two versions, so that every resource meets their schemas and rules as well
-// (docs/engineering/03-testing-and-quality-strategy.md "Golden tests"). They
-// refuse a resource that has a ${VAR} where the field is no unconstrained string
-// (docs/architecture/02-configuration-model.md "Kubernetes mapping"), and none
-// other of the corpus.
+// Kubernetes itself, whose definitions are those of
+// deploy/crds/ruralz-crds.yaml, so that every resource meets their schemas and
+// rules as well (docs/engineering/03-testing-and-quality-strategy.md "Golden
+// tests"). They refuse a resource that has a ${VAR} where the field is no
+// unconstrained string (docs/architecture/02-configuration-model.md "Kubernetes
+// mapping"), and none other of the corpus.
 func TestGoldenObjectsOnKubernetes(t *testing.T) {
 	releases := apiserver.Selected(t)
 	if len(releases) == 0 {
@@ -50,7 +50,7 @@ func TestGoldenObjectsOnKubernetes(t *testing.T) {
 		t.Run("v"+r.Version, func(t *testing.T) {
 			t.Parallel()
 			k := newKubernetes(t, s, r)
-			for _, written := range []string{storedVersion, laterVersion} {
+			for _, written := range []string{storedVersion, earlierVersion} {
 				k.check(groups, written)
 			}
 			succeeded, failed, err := k.Conversions(t.Context())
@@ -61,8 +61,8 @@ func TestGoldenObjectsOnKubernetes(t *testing.T) {
 	}
 }
 
-// kubernetes is an official API server that serves the definitions in two
-// versions and converts through the webhook.
+// kubernetes is an official API server that serves the definitions and converts
+// through the webhook.
 type kubernetes struct {
 	*apiserver.Server
 	t *testing.T
@@ -99,11 +99,7 @@ func newKubernetes(t *testing.T, s *suite, r apiserver.Release) *kubernetes {
 		} else if err != nil {
 			t.Fatal(err)
 		}
-		both, err := kubeapi.InVersions(string(one), path.Base(storedVersion), path.Base(laterVersion))
-		if err != nil {
-			t.Fatal(err)
-		}
-		definition := decoded(t, []byte(both))
+		definition := decoded(t, one)
 		definition["spec"].(map[string]any)["conversion"] = stanza
 		definitions = append(definitions, encoded(t, definition))
 	}
@@ -192,7 +188,7 @@ func (k *kubernetes) check(groups []goldenGroup, written string) {
 	_, _, refused := k.Kubectl(k.t.Context(), list(objects), "apply", "--server-side", "--filename=-")
 
 	missing := 0
-	for _, read := range []string{storedVersion, laterVersion} {
+	for _, read := range []string{storedVersion, earlierVersion} {
 		stored := map[place]map[string]any{}
 		for _, kind := range kubeapi.RuralzKinds() {
 			b, err := k.Get(k.t.Context(), "/apis/"+read+"/"+kind.Plural)

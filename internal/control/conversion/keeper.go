@@ -31,8 +31,9 @@ const (
 	LookInterval  = time.Minute
 	RetryInterval = 10 * time.Second
 	// MaxSilence is how long a webhook that a definition names may fail
-	// before the leader replaces it. Each time that a Service it replaced is
-	// back in the definition, the time doubles, up to MaxDoublings times.
+	// before the leader replaces it, or takes it out where it has none that
+	// answers. Each time that the webhook of another deployment is back in the
+	// definition after that, the time doubles, up to MaxDoublings times.
 	MaxSilence   = 3 * time.Minute
 	MaxDoublings = 8
 	// MaxUnread is how long the API server may fail to read through the
@@ -53,9 +54,10 @@ type API interface {
 	Get(ctx context.Context, name string) (kube.Definition, error)
 	// Convert has a webhook convert the objects of a definition, or none.
 	Convert(ctx context.Context, manager string, def kube.Definition, webhook *kube.ConversionWebhook) (kube.Definition, error)
-	// Reads reads one object of a kind in a namespace, and reports whether
-	// there is one.
-	Reads(ctx context.Context, res kube.Resource, namespace string) (bool, error)
+	// Reads reads one object of a kind in a version and a namespace, and
+	// reports whether there is one. The error is kube.ErrFailed where the API
+	// server failed.
+	Reads(ctx context.Context, res kube.Resource, version, namespace string) (bool, error)
 }
 
 // Status is how a definition stands.
@@ -88,8 +90,8 @@ const (
 type State struct {
 	// Name is the definition's, such as routes.ruralz.io.
 	Name string
-	// Versions are those it serves, such as v1alpha1, and Storage the one its
-	// objects are stored in.
+	// Versions are those it serves, such as v1alpha1, and Storage the one that
+	// an object is stored in when it is written.
 	Versions []string
 	Storage  string
 	// Webhook is the Service, or the URL, of the webhook it names.
@@ -269,8 +271,8 @@ type term struct {
 	k   *Keeper
 	api API
 	// silent is since when the webhook that a definition names fails, and
-	// replaced is how often the leader replaced another deployment's there,
-	// both by the definition's name.
+	// replaced is how often the leader replaced another deployment's there or
+	// took it out, both by the definition's name.
 	silent   map[string]silence
 	replaced map[string]int
 	// unread is since when the API server does not read through the webhook of
@@ -420,56 +422,78 @@ func (l *look) keep(ctx context.Context, res kube.Resource, def *kube.Definition
 			return Early, "it has the version " + v + ", which Ruralz Control serves once the upgrade to this release is finalized (ruralz control finalize)"
 		}
 	}
-	named, own := def.Webhook, l.own
-	var other bool
-	switch {
-	case named == nil:
-		delete(l.silent, def.Name)
-	case own != nil && same(named, own):
-		err := l.ask(ctx, named, versions)
-		if err == nil {
-			delete(l.silent, def.Name)
-			return Named, ""
-		}
+	if def.Webhook != nil {
+		return l.keepNamed(ctx, def, versions)
+	}
+	delete(l.silent, def.Name)
+	if why := l.unable(ctx, versions); why != "" {
+		return Unnamed, why
+	}
+	return l.write(ctx, def, l.own, Named, "")
+}
+
+// keepNamed is keep for a definition that names a webhook. One that fails for
+// long keeps the API server from reading objects in any version but the one
+// each is stored in, so it gives way to the webhook of this deployment, or to
+// none where that cannot be named and the API server converts without.
+func (l *look) keepNamed(ctx context.Context, def *kube.Definition, versions []string) (Status, string) {
+	named := def.Webhook
+	other := !l.k.owns(named)
+	if other && !ofDeployment(named) {
+		return Foreign, "it names a webhook that is not of Ruralz Control"
+	}
+	// right is a definition that says what it is to say, and gone a webhook
+	// that failed for as long as it may.
+	right, gone := l.own != nil && same(named, l.own), false
+	if err := l.ask(ctx, named, versions); err != nil {
 		l.pending = true
-		if !l.alike(versions) || l.failingFor(def.Name, named) < MaxSilence {
+		most := MaxSilence
+		if other {
+			most <<= min(l.replaced[def.Name], MaxDoublings)
+		}
+		gone = l.failingFor(def.Name, named) >= most
+		if !gone && (right || other) || right && !l.alike(versions) {
 			return Failing, err.Error()
 		}
-		return l.write(ctx, def, nil, Unnamed, "the webhook of this deployment fails, and is named again once it answers: "+err.Error())
-	case l.k.owns(named):
-		// It is this deployment's, with other certificates or by hand.
-	case !ofDeployment(named):
-		return Foreign, "it names a webhook that is not of Ruralz Control"
-	default:
-		err := l.ask(ctx, named, versions)
-		if err == nil {
-			delete(l.silent, def.Name)
+	} else {
+		delete(l.silent, def.Name)
+		switch {
+		case right:
+			return Named, ""
+		case other:
 			return Other, ""
 		}
-		if l.pending = true; l.failingFor(def.Name, named) < MaxSilence<<min(l.replaced[def.Name], MaxDoublings) {
-			return Failing, err.Error()
-		}
-		other = true
 	}
-	status := Unnamed
-	if named != nil {
-		status = Failing
+	var status Status
+	var message string
+	switch why := l.unable(ctx, versions); {
+	case why == "":
+		status, message = l.write(ctx, def, l.own, Named, "")
+	case gone && l.alike(versions):
+		status, message = l.write(ctx, def, nil, Unnamed, why)
+	default:
+		return Failing, why
 	}
-	if own == nil {
-		return status, "this deployment has no webhook that the API server can call: its replicas do not have the addresses that the Helm chart gives them"
-	}
-	if l.now.Before(l.back) {
-		return status, "the API server does not read objects through the webhook of this deployment, which is named again after " + l.back.UTC().Format(time.RFC3339)
-	}
-	if err := l.ask(ctx, own, versions); err != nil {
-		l.pending = true
-		return status, "the webhook of this deployment is named once it answers: " + err.Error()
-	}
-	status, message := l.write(ctx, def, own, Named, "")
-	if other && status == Named {
+	if other && status != Failing {
 		l.replaced[def.Name]++
 	}
 	return status, message
+}
+
+// unable says why the webhook of this deployment cannot be named, "" for one
+// that can.
+func (l *look) unable(ctx context.Context, versions []string) string {
+	if l.own == nil {
+		return "this deployment has no webhook that the API server can call: its replicas do not have the addresses that the Helm chart gives them"
+	}
+	if l.now.Before(l.back) {
+		return "the API server does not read objects through the webhook of this deployment, which is named again after " + l.back.UTC().Format(time.RFC3339)
+	}
+	if err := l.ask(ctx, l.own, versions); err != nil {
+		l.pending = true
+		return "the webhook of this deployment is named once it answers: " + err.Error()
+	}
+	return ""
 }
 
 // write names webhook in def, or none, and returns the status and the message
@@ -551,9 +575,11 @@ func (l *look) checkReads(ctx context.Context, defs []kube.Definition, states []
 }
 
 // read has the API server read an object through the webhook of this
-// deployment: the first one that a kind has whose definition names it, in a
-// version other than the stored one. It returns the API server's error where
-// the same object can be read as it is stored.
+// deployment: the first one that a kind has whose definition names it, in each
+// version. The object is stored in one of them, the definition's or an earlier
+// one that it was written in, and takes the webhook in every other. So read
+// returns the API server's error in one version where it reads the object in
+// another.
 func (l *look) read(ctx context.Context, defs []kube.Definition, states []State) error {
 	namespaced, cluster := crd.Resources()
 	type place struct {
@@ -579,22 +605,26 @@ func (l *look) read(ctx context.Context, defs []kube.Definition, states []State)
 		if states[p.definition].Status != Named {
 			continue
 		}
-		p.res.Version = def.Storage
-		if found, err := l.api.Reads(ctx, p.res, p.namespace); err != nil || !found {
+		var there, refused bool
+		var failed error
+		for _, v := range def.Served {
+			found, err := l.api.Reads(ctx, p.res, v, p.namespace)
+			switch {
+			case err == nil:
+				there = there || found
+			case !errors.Is(err, kube.ErrFailed):
+				refused = true
+			case failed == nil:
+				failed = err
+			}
+		}
+		if !there || refused {
 			continue
 		}
-		l.place = at
-		for _, v := range def.Served {
-			if v == def.Storage {
-				continue
-			}
-			p.res.Version = v
-			if _, err := l.api.Reads(ctx, p.res, p.namespace); err != nil {
-				return err
-			}
+		if l.place = at; failed == nil {
+			l.backs = 0
 		}
-		l.backs = 0
-		return nil
+		return failed
 	}
 	if len(places) > 0 {
 		l.place = (l.place + maxReads) % len(places)

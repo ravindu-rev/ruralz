@@ -1044,7 +1044,10 @@ export interface Sources {
     name: string;
     /** The versions it serves, such as v1alpha1; none for one that was not read. */
     versions: readonly string[];
-    /** The version its objects are stored in. */
+    /**
+     * The version that the API server stores an object in when it is written. An object that was
+     * written before the definition stored that one is in an earlier version until the next write.
+     */
     storage?: string;
     /** The conversion webhook it names, a Service as NAMESPACE/NAME or a URL; missing for none. */
     webhook?: string;

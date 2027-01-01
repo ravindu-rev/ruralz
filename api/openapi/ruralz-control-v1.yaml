@@ -3447,7 +3447,7 @@ components:
                   type: string
               storage:
                 type: string
-                description: The version its objects are stored in.
+                description: The version that the API server stores an object in when it is written. An object that was written before the definition stored that one is in an earlier version until the next write.
               webhook:
                 type: string
                 description: The conversion webhook it names, a Service as NAMESPACE/NAME or a URL; missing for none.

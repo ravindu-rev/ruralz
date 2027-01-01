@@ -101,16 +101,12 @@ type definedVersion struct {
 // (internal/config/convert), and a milestone that exits adds a version to
 // both.
 //
-// Objects are stored in the hub's version: a version that a release adds
-// becomes the storage version no earlier than the next minor
-// (docs/engineering/04-release-versioning-and-compatibility.md "Control plane
-// and data plane version skew").
+// Objects are stored in one of them, the newest that may be (version.storable).
 func definedVersions(src string, release milestone.Serving) ([]definedVersion, error) {
+	served := slices.DeleteFunc(versions(), func(v version) bool { return !release.Serves(convert.Planned(v.apiVersion)) })
+	stored := storageVersion(served)
 	var out []definedVersion
-	for _, v := range versions() {
-		if !release.Serves(convert.Planned(v.apiVersion)) {
-			continue
-		}
+	for _, v := range served {
 		in, err := readInput(filepath.Join(src, "..", v.name))
 		if err != nil {
 			return nil, err
@@ -119,13 +115,25 @@ func definedVersions(src string, release milestone.Serving) ([]definedVersion, e
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", v.apiVersion, err)
 		}
-		d := definedVersion{view: view, storage: v.hub, hub: v.hub}
+		d := definedVersion{view: view, storage: v.apiVersion == stored, hub: v.hub}
 		if n, ok := convert.Deprecated(v.apiVersion); ok {
 			d.notice = &n
 		}
 		out = append(out, d)
 	}
 	return out, nil
+}
+
+// storageVersion returns the apiVersion of served, oldest first, that objects
+// are stored in: a version that a release adds is stored no earlier than in the
+// next minor. "" for none.
+func storageVersion(served []version) string {
+	for _, v := range slices.Backward(served) {
+		if v.storable {
+			return v.apiVersion
+		}
+	}
+	return ""
 }
 
 // definedView is what the definitions read of a rendered view.

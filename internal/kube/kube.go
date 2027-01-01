@@ -63,6 +63,25 @@
 // written by a server-side apply under the client's user agent, held to the
 // resourceVersion the condition is about.
 //
+// # Versions of custom objects
+//
+// Of the versions the caller reads, a Follow reads in the one that the API
+// server stores the objects in, which takes no conversion (versions.go).
+// Before each list and each watch it asks which one that is, at most once a
+// second for all of them: a definition that changes ends the watches of its
+// objects, and the next watch goes on from the same resourceVersion, so a
+// change of the stored version is none of the objects. The answer is a hash of
+// the version in the API server's discovery, /apis/<group>/<version>, which
+// every service account may read by default; where that names no version the
+// caller reads, the newest one takes the place of the stored one.
+//
+// An object stays stored as it was written, so a definition may store in one
+// version and hold objects of another, which the API server converts. A version
+// that it does not serve, fails to list or to watch, or does not answer for
+// within RequestTimeout is therefore followed at once by the next one, newest
+// first, and the observer hears of a failure only once every version failed.
+// Conditions are written in the stored version.
+//
 // # Definitions
 //
 // Definitions reads CustomResourceDefinitions by name and writes their
@@ -73,7 +92,7 @@
 // own, and a merge patch where it takes the webhook out, held to the
 // resourceVersion of the definition it was decided on.
 // Objects.Reads tells whether the API server reads an object in a version,
-// for which it calls that webhook unless the version is the stored one.
+// for which it calls that webhook unless the object is stored in it.
 //
 // # Token issuer
 //

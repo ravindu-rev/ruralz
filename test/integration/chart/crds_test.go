@@ -6,8 +6,11 @@
 package chart
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +20,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/testkit/apiserver"
+	"github.com/ravindu-rev/ruralz/internal/testkit/binaries"
 	"github.com/ravindu-rev/ruralz/internal/testkit/kubeapi"
 )
 
@@ -27,6 +31,74 @@ const crdsFile = "../../../deploy/crds/ruralz-crds.yaml"
 // flow style.
 func custom(version, kind, name, spec string) string {
 	return fmt.Sprintf("apiVersion: ruralz.io/%s\nkind: %s\nmetadata: {name: %s}\nspec: %s\n", version, kind, name, spec)
+}
+
+// inVersions is where the definitions of a file have the objects of their kinds:
+// the versions served, and the one stored.
+type inVersions struct {
+	served []string
+	stored string
+}
+
+// versionsIn returns the versions of each definition of a file by its name.
+func versionsIn(t *testing.T, name string) map[string]inVersions {
+	t.Helper()
+	out := map[string]inVersions{}
+	for _, text := range documents(t, name) {
+		var o struct {
+			Metadata struct{ Name string }
+			Spec     struct {
+				Versions []struct {
+					Name            string
+					Served, Storage bool
+				}
+			}
+		}
+		if err := json.Unmarshal([]byte(text), &o); err != nil {
+			t.Fatal(err)
+		}
+		var in inVersions
+		for _, v := range o.Spec.Versions {
+			if v.Served {
+				in.served = append(in.served, v.Name)
+			}
+			if v.Storage {
+				in.stored = v.Name
+			}
+		}
+		out[o.Metadata.Name] = in
+	}
+	return out
+}
+
+// TestStorageVersionIsServedBefore holds the definitions to the rule that a
+// version becomes the one objects are stored in no earlier than in the minor
+// release after the one that adds it
+// (docs/engineering/04-release-versioning-and-compatibility.md "Control plane
+// and data plane version skew"): the release before serves what they store, so
+// its replicas read every object while an upgrade runs and after the way back.
+func TestStorageVersionIsServedBefore(t *testing.T) {
+	before := os.Getenv(binaries.EnvReleasedDir)
+	if before == "" {
+		t.Skipf("%s names no definitions of the previous release, which make released leaves there", binaries.EnvReleasedDir)
+	}
+	old, now := versionsIn(t, filepath.Join(before, "crds.yaml")), versionsIn(t, crdsFile)
+	compared := 0
+	for name, in := range now {
+		if !slices.Contains(in.served, in.stored) {
+			t.Errorf("%s stores objects in %q and serves %v", name, in.stored, in.served)
+		}
+		was, defined := old[name]
+		if !defined {
+			continue
+		}
+		if compared++; !slices.Contains(was.served, in.stored) {
+			t.Errorf("%s stores objects in %q, which the release before does not serve: it serves %v", name, in.stored, was.served)
+		}
+	}
+	if compared == 0 {
+		t.Errorf("the release before has the definitions %v, and none of %v", slices.Sorted(maps.Keys(old)), slices.Sorted(maps.Keys(now)))
+	}
 }
 
 // TestDefinitions applies the definitions as an operator does and holds

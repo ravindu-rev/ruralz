@@ -49,7 +49,7 @@ func t4(t *testing.T, v variant, bins binaries.Set) {
 	// The names are those of testdata/values/crd.yaml.
 	const control, nodes, bound, environment, cell = release + "-control", release + "-nodes", "shop-prod", "prod", "prod-eu-west"
 	version := newestVersion()
-	if err := k.define(definitions(t, servedVersions()...)...); err != nil {
+	if err := k.define(documents(t, crdsFile)...); err != nil {
 		t.Fatal(err)
 	}
 	root := newTrustRoot(t)

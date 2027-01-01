@@ -388,7 +388,7 @@ func TestCustomRules(t *testing.T) {
 	if code := watch(reader); code != http.StatusInternalServerError {
 		t.Errorf("the injected failure = %d, want 500", code)
 	}
-	want := Request{Account: "writer", Verb: "patch", Resource: "routes/status", Name: "a", Namespace: "shop", Status: http.StatusOK}
+	want := Request{Account: "writer", Verb: "patch", Resource: "routes/status", Name: "a", Version: "v1alpha1", Namespace: "shop", Status: http.StatusOK}
 	found := false
 	for _, r := range s.Requests() {
 		r.UserAgent = ""

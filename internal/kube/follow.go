@@ -98,7 +98,10 @@ type observer[T any] interface {
 // it, with the selectors applied.
 type collection[T any] struct {
 	// id names the collection in logs.
-	id    string
+	id string
+	// begin, when set, runs before each list and before each watch that no
+	// list goes before.
+	begin func(ctx context.Context)
 	list  func(ctx context.Context, o metav1.ListOptions) ([]T, metav1.ListInterface, error)
 	watch func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error)
 	// decode returns the object a watch event carries; false for another
@@ -107,8 +110,17 @@ type collection[T any] struct {
 	// gate, when set, holds a place for every page that is read and decoded
 	// at one time.
 	gate chan struct{}
-	// failure names the collection and the reason of a failure.
-	failure func(err error) error
+	// failure names the collection and the reason of a failure. It returns nil
+	// where the follower is to go on at once, as the next list or watch reads
+	// the collection in another way.
+	failure func(ctx context.Context, err error) error
+	// custom is set for custom objects, whose definition can change. A change
+	// expires every resourceVersion from before it, so that of a new list may be
+	// refused once without a failure. And the API server opens no watch in a
+	// version in which it cannot read the objects, and does not say why, so a
+	// list goes after a watch that it failed: the list tells, or does without
+	// what the watch waits for.
+	custom bool
 	// enough reports that items hold as many objects as the caller keeps:
 	// no further page is read.
 	enough func(items []T) bool
@@ -135,11 +147,11 @@ func (col *collection[T]) read(ctx context.Context, c *Client, cached bool) (ite
 			continue
 		}
 		if err != nil {
-			return nil, "", false, col.failure(err)
+			return nil, "", false, err
 		}
 		items = append(items, page...)
 		if state = m.GetResourceVersion(); state == "" {
-			return nil, "", false, col.failure(errNoVersion)
+			return nil, "", false, errNoVersion
 		}
 		o.Continue = m.GetContinue()
 		if o.Continue == "" {
@@ -205,15 +217,25 @@ func (col *collection[T]) follow(ctx context.Context, c *Client, from Start, cac
 		return
 	}
 	retry := func(err error) bool {
+		if col.custom && failed(err) {
+			state = ""
+		}
+		if err = col.failure(ctx, err); err == nil {
+			return true
+		}
 		failures++
 		o.failed(err)
 		c.log.DebugContext(ctx, msgFollowRetry, slog.String(catalog.KeyReference, col.id), slog.String(catalog.KeyError, err.Error()))
 		return c.clock.Sleep(ctx, backoff(failures)) == nil
 	}
-	// fresh is set while no watch stayed open since the last list, and
-	// ended once a watch ended before it told anything.
-	fresh, ended := false, false
+	// fresh is set while no watch stayed open since the last list, refused
+	// once the resourceVersion of such a list was, and ended once a watch
+	// ended before it told anything.
+	fresh, refused, ended := false, false, false
 	for ctx.Err() == nil {
+		if col.begin != nil {
+			col.begin(ctx)
+		}
 		if state == "" {
 			items, next, more, err := col.read(ctx, c, cached)
 			if ctx.Err() != nil {
@@ -233,22 +255,23 @@ func (col *collection[T]) follow(ctx context.Context, c *Client, from Start, cac
 			return
 		}
 		if settled {
-			failures, fresh, ended = 0, false, false
+			failures, fresh, refused, ended = 0, false, false, false
 		}
 		switch {
 		case errors.Is(err, errExpired):
 			state = ""
 			// A list whose own resourceVersion is refused is a failure, or
 			// the two would chase each other without a pause.
-			if fresh && !retry(col.failure(err)) {
+			if fresh && (refused || !col.custom) && !retry(err) {
 				return
 			}
+			refused = fresh
 		case err != nil:
-			if !retry(col.failure(err)) {
+			if !retry(err) {
 				return
 			}
 		case !settled && ended:
-			if !retry(col.failure(errWatchEnds)) {
+			if !retry(errWatchEnds) {
 				return
 			}
 		case !settled:

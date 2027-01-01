@@ -12,9 +12,10 @@
 // # Taking a set
 //
 // Each source follows its kinds through internal/kube and holds their
-// objects in the Bundle form: the API group changed, the fields that are null
-// dropped and, but for the name, labels and annotations, what the API server
-// sets dropped. A change of that form, of nothing else, starts a window; once
+// objects in the Bundle form: the API group changed, the version that of the
+// hub whichever one they were read in, the fields that are null dropped and,
+// but for the name, labels and annotations, what the API server sets dropped.
+// A change of that form, of nothing else, starts a window; once
 // the set was quiet for Window, or MaxDelay after the first change, it is
 // taken, so one apply of many objects is one change. Nothing is taken while a
 // kind is not known as it is: an API server outage, a missing permission or a
@@ -80,7 +81,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
-	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // Timing and bounds of a CRD source, every one a target
@@ -200,8 +200,8 @@ type Options struct {
 	// Rand draws jitter; nil selects the math/rand/v2 global source. It is
 	// called from several goroutines at once.
 	Rand rand.Source
-	// Views check the objects of control kinds in the version they are read
-	// in; nil is the embedded schema of it, compiled for the first of them.
+	// Views check the objects of control kinds in the hub's version; nil is
+	// the embedded schema of it, compiled for the first of them.
 	Views *schemaview.Set
 }
 
@@ -231,7 +231,7 @@ func New(o Options) *Watcher {
 			return o.Views, nil
 		}
 		// Compiling a schema takes a while and only control kinds need it.
-		idx, err := schemaidx.EmbeddedOf(v1alpha1.APIVersion)
+		idx, err := schemaidx.EmbeddedOf(convert.HubAPIVersion)
 		if err != nil {
 			return nil, err
 		}
