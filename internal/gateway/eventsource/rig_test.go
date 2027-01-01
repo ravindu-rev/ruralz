@@ -28,6 +28,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -71,6 +73,10 @@ type rig struct {
 	way     *way
 	draw    *draw
 	engine  *Engine
+	// stop ends the Run of the engine, and returns the fault of the Node with which that ended
+	// before. broke is set once the test has seen the fault that it made (breaks).
+	stop  func() *goroutine.Fault
+	broke bool
 	// opens makes the consumers, which the broker does unless a test says otherwise.
 	opens atomic.Pointer[ingress.Open]
 
@@ -125,8 +131,27 @@ func newRig(t *testing.T, kind ingresstest.Kind, change func(*Config)) *rig {
 		change(&c)
 	}
 	r.engine = New(c)
+	ctx, cancel := context.WithCancel(context.Background())
+	ended := goroutinetest.Run(t, "the Run of the Engine", func() { _ = r.engine.Run(ctx) })
+	r.stop = sync.OnceValue(func() *goroutine.Fault {
+		cancel()
+		return ended()
+	})
 	t.Cleanup(r.end)
 	return r
+}
+
+// breaks waits for the fault of the Node that the test made with goroutinetest, and checks
+// that the Run of the Engine ended with it.
+func (r *rig) breaks() {
+	r.t.Helper()
+	select {
+	case <-r.engine.work.Faulted():
+	case <-time.After(patience):
+		r.t.Fatal("waited in vain for a fault of the Node")
+	}
+	r.broke = true
+	goroutinetest.Check(r.t, r.stop())
 }
 
 // run returns a rig whose source takes messages.
@@ -320,12 +345,17 @@ func (r *rig) expiries() int64 {
 	return r.total(func(m *meter) int64 { return m.expiries.Load() })
 }
 
-// end drains the Engine, and checks that nothing is left of its sources.
+// end drains the Engine, and checks that nothing is left of its sources and that there was
+// no fault of the Node but one that the test made.
 func (r *rig) end() {
 	r.engine.End()
 	ctx, cancel := context.WithTimeout(context.Background(), patience)
 	defer cancel()
-	if err := r.engine.Wait(ctx); err != nil {
+	err := r.engine.Wait(ctx)
+	if f := r.stop(); f != nil && !r.broke {
+		r.t.Errorf("a fault of the Node: %v", f)
+	}
+	if err != nil {
 		r.t.Error(err)
 		return
 	}
@@ -360,10 +390,12 @@ func (r *rig) check() {
 	}
 }
 
-// working reports whether a goroutine of an Engine is among the stacks.
+// working reports whether a goroutine of an Engine is among the stacks. Its Run is none: the
+// one of another rig may go on.
 func working(stacks string) bool {
-	return slices.ContainsFunc([]string{"(*Engine)", "(*source)", "(*consumer)", "(*message)"}, func(s string) bool {
-		return strings.Contains(stacks, "/eventsource."+s)
+	return slices.ContainsFunc(strings.Split(stacks, "\n\n"), func(stack string) bool {
+		return !strings.Contains(stack, pkg+".(*Engine).Run(") &&
+			slices.ContainsFunc([]string{"(*Engine)", "(*source)", "(*consumer)", "(*message)"}, func(s string) bool { return strings.Contains(stack, pkg+"."+s) })
 	})
 }
 

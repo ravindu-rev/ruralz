@@ -11,6 +11,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // ioTimeout is how long this replica waits on 8092 for another one that is
@@ -55,6 +56,7 @@ func hangUp(ctx context.Context, tc *tls.Conn) (stop func() bool) {
 // connection instead.
 type patientConn struct {
 	*tls.Conn
+	t   *transport
 	clk clock.Clock
 	// heard, when set, returns when the replica was last heard from
 	// elsewhere, which counts too.
@@ -69,7 +71,9 @@ type patientConn struct {
 
 // awaited returns tc as a connection that ends once the peer is silent on
 // it.
-func (t *transport) awaited(tc *tls.Conn) *patientConn { return &patientConn{Conn: tc, clk: t.rclk} }
+func (t *transport) awaited(tc *tls.Conn) *patientConn {
+	return &patientConn{Conn: tc, t: t, clk: t.rclk}
+}
 
 // awaitedOnRaft returns tc as a connection that ends once peer id is silent
 // both on it and on Raft: a replica may take longer than ioTimeout over a
@@ -108,6 +112,11 @@ func (c *patientConn) watch() (stop func(moved bool) (silent bool)) {
 	var timer clock.Timer
 	over := false
 	timer = c.clk.AfterFunc(ioTimeout, func() {
+		defer goroutine.Catch(func(f goroutine.Fault) {
+			// Nothing times the wait any more.
+			_ = c.NetConn().Close()
+			c.t.faulted(c, f)
+		})
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if over {

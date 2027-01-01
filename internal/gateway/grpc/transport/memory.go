@@ -12,6 +12,8 @@ import (
 	"sync"
 
 	"google.golang.org/grpc/mem"
+
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // Memory is what the messages of a server are charged to. One goroutine at a time
@@ -115,10 +117,11 @@ type room struct {
 type wait struct {
 	stop context.CancelFunc
 	// done is closed once it is over. held is what was reserved then, and err why there
-	// is no memory for the message.
-	done chan struct{}
-	held int64
-	err  error
+	// is no memory for the message: fault when that is a panic.
+	done  chan struct{}
+	held  int64
+	err   error
+	fault *goroutine.Fault
 }
 
 // receive takes the next message of the server. The rest of one that is larger than
@@ -134,20 +137,25 @@ func (c *call) receive() error {
 	w, held := r.wait, r.held
 	r.wait, r.held = nil, 0
 	r.mu.Unlock()
+	var fault *goroutine.Fault
 	if w != nil {
 		w.stop()
 		<-w.done
 		held += w.held
-		c.short = w.err
+		c.short, fault = w.err, w.fault
 	}
-	if err != nil {
-		if held > 0 {
-			c.memory.Release(held)
-		}
-		return err
+	if err == nil && fault == nil {
+		c.in.held = held
+		return nil
 	}
-	c.in.held = held
-	return nil
+	if held > 0 {
+		c.memory.Release(held)
+	}
+	if fault != nil {
+		c.in.drop(c.memory)
+		fault.Raise()
+	}
+	return err
 }
 
 // admit reserves the memory of a message of size bytes that the call reads and that
@@ -172,22 +180,31 @@ func (c *call) admit(size int64, open func()) bool {
 	w := &wait{stop: stop, done: make(chan struct{})}
 	r.wait = w
 	c.m.c.waits.Go(func() {
+		// What the server learns then goes out on the connection that all calls share.
+		defer goroutine.Catch(c.m.c.broke)
 		defer stop()
-		err := c.memory.Await(ctx, size, n)
-		switch {
-		case err == nil:
-			w.held = n
-		case ctx.Err() == nil:
-			w.err = err
-		}
-		close(w.done)
+		c.await(ctx, w, size, n)
 		if w.err != nil {
 			c.cancel(w.err)
-		} else if err == nil {
+		} else if w.held > 0 {
 			open()
 		}
 	})
 	return false
+}
+
+// await reserves the n bytes that a message of size bytes waits for, and ends w with what
+// came of it. A panic is the call's alone: it goes on where the call reads the message
+// (receive).
+func (c *call) await(ctx context.Context, w *wait, size, n int64) {
+	defer close(w.done)
+	defer goroutine.Catch(func(f goroutine.Fault) { w.fault, w.err = &f, f.Err() })
+	switch err := c.memory.Await(ctx, size, n); {
+	case err == nil:
+		w.held = n
+	case ctx.Err() == nil:
+		w.err = err
+	}
 }
 
 // inflate decompresses the message that came into memory that it reserves as it goes.

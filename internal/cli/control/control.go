@@ -33,6 +33,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/config"
 	"github.com/ravindu-rev/ruralz/internal/control/join"
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 )
@@ -254,8 +255,9 @@ func (c *serveCommand) Run(ctx context.Context, sio command.IO, args []string) e
 	if err := cmd.Start(); err != nil {
 		return command.NoResultf("start %s: %w", bin, err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	var waiting goroutine.Group
+	exited := make(chan error, 1)
+	waiting.Go(func() { exited <- cmd.Wait() })
 	terms := 0
 	for {
 		select {
@@ -272,8 +274,9 @@ func (c *serveCommand) Run(ctx context.Context, sio command.IO, args []string) e
 			if err := cmd.Process.Signal(forward); err != nil && !errors.Is(err, os.ErrProcessDone) {
 				_, _ = fmt.Fprintf(sio.Stderr, "ruralz: forward %v to %s: %v\n", forward, binary, err)
 			}
-		case err := <-done:
-			return exitOf(err)
+		case <-waiting.Done():
+			waiting.Wait()
+			return exitOf(<-exited)
 		}
 	}
 }

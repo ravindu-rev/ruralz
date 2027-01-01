@@ -292,8 +292,8 @@ type Hooks struct {
 	Message func(v packet.Version, o Outcome, c packet.ReasonCode)
 	// Subscribe tells of a SUBSCRIBE, all of which are refused, with the code of its first filter.
 	Subscribe func(v packet.Version, c packet.ReasonCode)
-	// Panicked tells of a panic, with its stack: in the Handler, in a Session, in another hook, or in
-	// what the server itself does. It goes no further than the connection, which gives back all that it
+	// Panicked tells of a panic, with the stack of its place: in the Handler, in a Session, in another hook,
+	// or in what the server itself does. It goes no further than the connection, which gives back all that it
 	// holds. Where Session.Publish panicked the message fails with UnspecifiedError, and where
 	// Session.Reserve did there is no room for it. Anywhere else the connection ends as Faulted, unless
 	// it was about to end already.

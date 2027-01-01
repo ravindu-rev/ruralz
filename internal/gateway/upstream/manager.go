@@ -26,6 +26,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/balance"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/health"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -132,6 +133,9 @@ type Manager struct {
 	// hedges counts the hedges that run, each on a goroutine of its own, which its leg
 	// cancels and Run waits for.
 	hedges hedgeCount
+	// faults hears of a panic on a goroutine of the others, such as that of a timer
+	// or of the client of a broker, which Run ends with.
+	faults goroutine.Group
 	// legs pools the legs' working state.
 	legs sync.Pool
 	// outs pools the outgoing request headers (outHeader), each reused
@@ -205,9 +209,9 @@ func NewManager(o Options) *Manager {
 	}
 	m.hedges.none.L = &m.hedges.mu
 	m.services = discovery.NewServices(discovery.ServicesOptions{
-		Slices: o.EndpointSlices, Unavailable: o.EndpointSlicesUnavailable, Clock: m.clk, Rand: m.rand,
+		Slices: o.EndpointSlices, Unavailable: o.EndpointSlicesUnavailable, Clock: m.clk, Rand: m.rand, Log: m.log,
 	})
-	m.prober = health.NewProber(health.ProberConfig{Clock: m.clk, Rand: m.rand, Status: m.status})
+	m.prober = health.NewProber(health.ProberConfig{Clock: m.clk, Rand: m.rand, Status: m.status, Log: m.log})
 	m.traceProbe = httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{})
 	return m
 }
@@ -253,6 +257,10 @@ func (m *Manager) poke() {
 // most, 8 building at a time per Node), the end of each client of a message
 // broker that another one replaced (one goroutine each) and the Prober. It
 // returns after every goroutine it started has stopped.
+//
+// A panic in any of them ends the others, and goes on in Run
+// (docs/architecture/03-data-plane.md "Goroutines"). The requests that are in flight
+// still have their hedges and the clients of their messages, so it waits for neither.
 func (m *Manager) Run(ctx context.Context) error {
 	if !m.running.CompareAndSwap(false, true) {
 		return ErrRunning
@@ -261,18 +269,23 @@ func (m *Manager) Run(ctx context.Context) error {
 	m.ends.run(true)
 	defer m.sweep() //nolint:contextcheck // what is left closes at once, under a context that has ended.
 	defer m.ends.run(false)
-	var wg sync.WaitGroup
-	defer wg.Wait()
+	var ending goroutine.Group
+	m.serve(ctx, &ending)
+	ending.Wait()
 	// Run started no hedge, but nobody else waits for those that outlast their legs.
-	defer m.hedges.wait()
+	m.hedges.wait()
+	return nil
+}
+
+// serve is Run but for its end. The clients of brokers close on ending.
+func (m *Manager) serve(ctx context.Context, ending *goroutine.Group) {
+	defer m.endBrokers(ctx, ending)
+	work, wctx := goroutine.NewGroup(ctx)
+	defer work.Stop()
+	work.Go(func() { m.prober.Run(wctx) })
+	work.Go(func() { m.services.Run(wctx) })
+	work.Go(func() { m.faults.Watch(wctx) })
 	runs := map[discovery.Provider]context.CancelFunc{}
-	defer func() {
-		for _, stop := range runs {
-			stop()
-		}
-	}()
-	wg.Go(func() { m.prober.Run(ctx) })
-	wg.Go(func() { m.services.Run(ctx) })
 	var timer clock.Timer
 	defer func() {
 		if timer != nil {
@@ -280,9 +293,9 @@ func (m *Manager) Run(ctx context.Context) error {
 		}
 	}()
 	for {
-		m.syncSources(ctx, &wg, runs)
-		m.endBrokers(ctx, &wg)
-		next, ok := m.rebuild(ctx, &wg)
+		m.syncSources(wctx, work, runs)
+		m.endBrokers(ctx, ending)
+		next, ok := m.rebuild(wctx, work)
 		var due <-chan time.Time
 		if ok {
 			if timer == nil {
@@ -294,8 +307,8 @@ func (m *Manager) Run(ctx context.Context) error {
 			due = timer.C()
 		}
 		select {
-		case <-ctx.Done():
-			return nil
+		case <-wctx.Done():
+			return
 		case <-m.wake:
 		case <-due:
 		}
@@ -304,7 +317,7 @@ func (m *Manager) Run(ctx context.Context) error {
 
 // syncSources runs the active source of every runtime whose Endpoints can
 // change and stops the runs of sources no runtime uses any more.
-func (m *Manager) syncSources(ctx context.Context, wg *sync.WaitGroup, runs map[discovery.Provider]context.CancelFunc) {
+func (m *Manager) syncSources(ctx context.Context, work *goroutine.Group, runs map[discovery.Provider]context.CancelFunc) {
 	type want struct {
 		rt  *runtime
 		src discovery.Provider
@@ -328,7 +341,7 @@ func (m *Manager) syncSources(ctx context.Context, wg *sync.WaitGroup, runs map[
 		sctx, stop := context.WithCancel(ctx)
 		runs[w.src] = stop
 		rt, src := w.rt, w.src
-		wg.Go(func() {
+		work.Go(func() {
 			src.Run(sctx, func(ds *discovery.Set) { m.onDiscovery(rt, src, ds) })
 		})
 	}
@@ -347,17 +360,17 @@ func (m *Manager) onDiscovery(rt *runtime, src discovery.Provider, ds *discovery
 	if !rt.onDiscovery(src, ds) {
 		return
 	}
+	defer m.poke()
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	if s := m.active; s != nil {
 		m.applyPlanLocked(s, m.planLocked(s))
 	}
-	m.mu.Unlock()
-	m.poke()
 }
 
 // rebuild starts the due balancer rebuilds and returns when the next one is
 // due.
-func (m *Manager) rebuild(ctx context.Context, wg *sync.WaitGroup) (time.Time, bool) {
+func (m *Manager) rebuild(ctx context.Context, work *goroutine.Group) (time.Time, bool) {
 	var entries []*balancerEntry
 	m.mu.Lock()
 	for _, rt := range m.runtimes {
@@ -383,7 +396,7 @@ func (m *Manager) rebuild(ctx context.Context, wg *sync.WaitGroup) (time.Time, b
 			continue
 		}
 		b.building.Store(true)
-		wg.Go(func() {
+		work.Go(func() {
 			defer m.poke()
 			defer b.building.Store(false)
 			_, _ = b.bal.Rebuild(ctx, m.gate, m.clk.Now())
@@ -428,11 +441,16 @@ func (m *Manager) Compile(ctx context.Context, in Input) (*Set, error) {
 	}
 	m.compileMu.Lock()
 	defer m.compileMu.Unlock()
-	s := &Set{m: m, ups: make(map[string]*Upstream, len(sts)), fwd: newForwarding(in.TrustedProxies)}
+	s, built := &Set{m: m, ups: make(map[string]*Upstream, len(sts)), fwd: newForwarding(in.TrustedProxies)}, false
+	defer func() { //nolint:contextcheck // as sweep in Run.
+		if !built {
+			_ = s.Close()
+		}
+	}()
 	if err := m.build(ctx, s, sts, &in); err != nil {
-		_ = s.Close() //nolint:contextcheck // as sweep in Run.
 		return nil, err
 	}
+	built = true
 	return s, nil
 }
 
@@ -451,10 +469,7 @@ func (m *Manager) build(ctx context.Context, s *Set, sts []settings, in *Input) 
 		if u.fresh {
 			// The first source of a new Upstream serves at once: no snapshot
 			// uses the runtime yet.
-			u.rt.mu.Lock()
-			u.rt.provider, u.pending, u.fresh = u.pending, nil, false
-			u.rt.publishLocked(u.rt.provider.Current())
-			u.rt.mu.Unlock()
+			u.rt.install(u)
 		}
 	}
 	plan := m.planLocked(s)
@@ -463,16 +478,11 @@ func (m *Manager) build(ctx context.Context, s *Set, sts []settings, in *Input) 
 			continue
 		}
 		v, fallback := plan.VirtualNodes(u.rt.name)
-		u.rt.mu.Lock()
-		b, err := u.rt.balancerLocked(u.alg, v, fallback)
-		if err == nil {
-			b.refs++
-			u.bal = b
-		}
-		u.rt.mu.Unlock()
+		b, err := u.rt.balancer(u.alg, v, fallback)
 		if err != nil {
 			return err
 		}
+		u.bal = b
 	}
 	s.plan = plan
 	return nil
@@ -492,10 +502,11 @@ func (m *Manager) prepare(s *Set, sts []settings, in *Input) error {
 
 // refreshPending resolves the new sources of s, at most maxRefreshes at a
 // time. It runs without the Manager's lock: an outage of DNS or of the
-// Kubernetes API must not stall rebuilds, replans or Status.
+// Kubernetes API must not stall rebuilds, replans or Status. A panic in one of them
+// goes on here once all of them have ended.
 func refreshPending(ctx context.Context, s *Set) {
-	var wg sync.WaitGroup
-	defer wg.Wait()
+	var refreshes goroutine.Group
+	defer refreshes.Wait()
 	slots := make(chan struct{}, maxRefreshes)
 	for _, u := range s.sorted() {
 		src := u.pending
@@ -503,7 +514,7 @@ func refreshPending(ctx context.Context, s *Set) {
 			continue
 		}
 		slots <- struct{}{}
-		wg.Go(func() {
+		refreshes.Go(func() {
 			defer func() { <-slots }()
 			src.Refresh(ctx)
 		})
@@ -607,6 +618,7 @@ func (m *Manager) newSource(st *settings, prev *discovery.Set) (discovery.Provid
 		Status:   m.status,
 		Previous: prev,
 		Services: m.services,
+		Log:      m.log,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("upstream %q: %w", st.name, err)

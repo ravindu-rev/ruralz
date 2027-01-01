@@ -12,6 +12,7 @@ import (
 	"github.com/tetratelabs/wazero/api"
 	"github.com/tetratelabs/wazero/experimental"
 
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 )
 
@@ -51,7 +52,12 @@ func (p *pool) newInstance(ctx context.Context) (*instance, error) {
 	defer cancel()
 	timer := startTimer(p.e.clk, limit, cancel)
 	defer timer.stop()
-	inst := &instance{p: p, mem: newLinearMemory(uint64(p.pages) * pageBytes)}
+	inst, started := &instance{p: p, mem: newLinearMemory(uint64(p.pages) * pageBytes)}, false
+	defer func() {
+		if !started && inst.mod != nil {
+			inst.close(ctx)
+		}
+	}()
 	c := &call{e: p.e, b: p.configurer(), configuring: true, reqCtx: ictx, timer: timer, inst: inst}
 	start := inst.startGuest
 	if p.pw != nil {
@@ -77,12 +83,20 @@ func (p *pool) newInstance(ctx context.Context) (*instance, error) {
 		err = c.startError(errOverdue)
 	}
 	if err != nil {
-		if inst.mod != nil {
-			inst.close(ctx)
-		}
 		return nil, err
 	}
+	started = true
 	return inst, nil
+}
+
+// startInstance is newInstance for the pool manager, for whom a panic is one more way in
+// which an instance does not start.
+func (p *pool) startInstance(ctx context.Context) (inst *instance, err error) {
+	err = goroutine.Try(func() (err error) {
+		inst, err = p.newInstance(ctx)
+		return err
+	})
+	return inst, err
 }
 
 // startGuest starts a guest of Plugin ABI v1 and configures it: a WASI

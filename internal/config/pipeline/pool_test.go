@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 // TestParallelRunsEveryItem covers the pool: every item runs once, on at
@@ -48,6 +50,17 @@ func TestParallelRunsEveryItem(t *testing.T) {
 		if int(peak.Load()) > workers {
 			t.Errorf("%d workers: %d items ran at once", workers, peak.Load())
 		}
+	}
+}
+
+// TestParallelPanicOutsideAnItem: a panic of a worker outside the items, as in
+// the clock that it reads between them, goes on in the caller too.
+func TestParallelPanicOutsideAnItem(t *testing.T) {
+	for _, workers := range []int{1, 3} {
+		goroutinetest.EachUse(t, func(use func()) {
+			p := &Pipeline{workers: workers, now: func() time.Time { use(); return time.Time{} }, yieldAfter: time.Hour}
+			_ = p.parallel(t.Context(), 4, func(*worker, int) {})
+		})
 	}
 }
 

@@ -12,7 +12,12 @@ import (
 	"net"
 	"sync"
 	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
+
+// errReader ends the lines of a peer whose reader panicked.
+var errReader = errors.New("handover: reading the connection panicked")
 
 // line is one message line read from a peer, or the error that ended the
 // reading.
@@ -29,25 +34,26 @@ type line struct {
 // sends enough to fill the socket's buffer, and each write ends when its
 // context does.
 type peer struct {
-	c    net.Conn
-	in   chan line
-	quit chan struct{}
-	done chan struct{}
-	once sync.Once
-	wmu  sync.Mutex
+	c       net.Conn
+	in      chan line
+	quit    chan struct{}
+	reading goroutine.Group
+	once    sync.Once
+	wmu     sync.Mutex
 }
 
 // newPeer starts reading c; close stops it.
 func newPeer(c net.Conn) *peer {
-	p := &peer{c: c, in: make(chan line), quit: make(chan struct{}), done: make(chan struct{})}
-	go p.read()
+	p := &peer{c: c, in: make(chan line), quit: make(chan struct{})}
+	p.reading.Go(p.read)
 	return p
 }
 
 // read reads lines of at most MaxMessage bytes until an error, handing
-// each over on in.
+// each over on in, the error last.
 func (p *peer) read() {
-	defer close(p.done)
+	over := errReader
+	defer func() { p.deliver(line{err: over}) }()
 	br := bufio.NewReaderSize(p.c, MaxMessage+1)
 	for {
 		b, err := br.ReadSlice('\n')
@@ -55,7 +61,7 @@ func (p *peer) read() {
 			if errors.Is(err, bufio.ErrBufferFull) {
 				err = fmt.Errorf("%w: a message is longer than %d bytes", ErrProtocol, MaxMessage)
 			}
-			p.deliver(line{err: err})
+			over = err
 			return
 		}
 		if !p.deliver(line{b: bytes.Clone(b[:len(b)-1])}) {
@@ -93,12 +99,12 @@ func (p *peer) send(ctx context.Context, v any) error {
 	return nil
 }
 
-// close closes the connection and waits for the reader goroutine; it is
-// idempotent.
+// close closes the connection and waits for the reader goroutine, whose panic
+// goes on here; it is idempotent.
 func (p *peer) close() {
 	p.once.Do(func() {
 		close(p.quit)
 		_ = p.c.Close()
 	})
-	<-p.done
+	p.reading.Wait()
 }

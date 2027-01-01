@@ -22,6 +22,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/reload"
 	"github.com/ravindu-rev/ruralz/internal/gateway/rollout"
 	"github.com/ravindu-rev/ruralz/internal/gateway/source"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -200,8 +201,10 @@ type Session struct {
 	revoked                 chan *revocation
 
 	mu sync.Mutex
-	// cancel ends everything Serve runs; nil before Serve.
-	cancel context.CancelFunc
+	// cancel ends everything Serve runs, and serving is its goroutines; both
+	// are nil before Serve.
+	cancel  context.CancelFunc
+	serving *goroutine.Group
 	// stream is the open stream, nil between two.
 	stream *stream
 	// attached is set while a stream is established; since is when the Node
@@ -272,21 +275,23 @@ func New(cfg Config) (*Session, error) {
 func (s *Session) Attach(l Loader) { s.loader = l }
 
 // Serve runs the Session's goroutines until ctx ends or Stop, once Start
-// let it dial. A second Serve returns ErrRunning.
+// let it dial. A second Serve returns ErrRunning. A panic of a goroutine ends
+// the others and goes on in Serve: the Session is no source any more.
 func (s *Session) Serve(ctx context.Context) error {
 	if s.loader == nil {
 		return fmt.Errorf("%w: no loader is attached", ErrConfig)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	s.mu.Lock()
-	if s.cancel != nil {
-		s.mu.Unlock()
+	serving, ctx := goroutine.NewGroup(ctx)
+	if !s.begin(serving, cancel) {
 		return ErrRunning
 	}
-	s.cancel = cancel
-	s.mu.Unlock()
 	defer close(s.ended)
+	defer s.endWait()
+	// Stop leaves an Enrollment on its way until the goodbye wait passed:
+	// its one-time token may be spent already.
+	defer serving.Wait()
 	select {
 	case <-s.started:
 	case <-s.stopped:
@@ -294,37 +299,57 @@ func (s *Session) Serve(ctx context.Context) error {
 	case <-ctx.Done():
 		return nil
 	}
-	var wg sync.WaitGroup
-	wg.Go(func() { s.deliveries(ctx) })
-	wg.Go(func() { s.revocations(ctx) })
-	wg.Go(func() { s.enrollments(ctx) })
+	serving.Go(func() { s.deliveries(ctx) })
+	serving.Go(func() { s.revocations(ctx) })
+	serving.Go(func() { s.enrollments(ctx) })
 	s.dial(ctx)
-	// Stop leaves an Enrollment on its way until the goodbye wait passed:
-	// its one-time token may be spent already.
-	wg.Wait()
-	s.mu.Lock()
-	s.endWaitLocked()
-	s.mu.Unlock()
 	return nil
+}
+
+// begin notes what Serve runs, and reports false when it ran before.
+func (s *Session) begin(serving *goroutine.Group, cancel context.CancelFunc) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cancel != nil {
+		return false
+	}
+	s.serving, s.cancel = serving, cancel
+	return true
 }
 
 // Start lets the Session dial, and starts the boot wait: the process holds
 // the data directory lock. Later calls do nothing.
 func (s *Session) Start() {
 	s.startOnce.Do(func() {
-		s.mu.Lock()
-		s.since, s.waiting = s.clk.Now(), true
-		s.bootTimer = s.clk.AfterFunc(s.cfg.BootWait, s.endBoot)
-		s.mu.Unlock()
+		s.startWait()
 		close(s.started)
 	})
 }
 
-// endBoot ends the boot wait of a Node no delivery came for.
+// startWait starts the boot wait.
+func (s *Session) startWait() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.since, s.bootTimer = s.clk.Now(), s.clk.AfterFunc(s.cfg.BootWait, s.endBoot)
+	s.waiting = true
+}
+
+// endBoot ends the boot wait of a Node no delivery came for. It is the callback
+// of bootTimer, whose panic ends Serve as one of its goroutines does.
 func (s *Session) endBoot() {
+	defer goroutine.Catch(s.fault)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.endBootLocked()
+}
+
+// fault makes f a fault of what Serve runs.
+func (s *Session) fault(f goroutine.Fault) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.serving != nil {
+		s.serving.Fail(f)
+	}
 }
 
 // endBootLocked ends the boot wait, if it runs: a Node without a stream is
@@ -333,6 +358,13 @@ func (s *Session) endBootLocked() {
 	if s.endWaitLocked() && !s.attached && !s.stopping() {
 		s.degradedLocked(true)
 	}
+}
+
+// endWait ends the boot wait of a Session that is no longer served.
+func (s *Session) endWait() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.endWaitLocked()
 }
 
 // endWaitLocked ends the boot wait, and reports whether it ran.
@@ -465,16 +497,22 @@ func (s *Session) AdminPort(ctx context.Context) (int, bool) {
 // offer hands a verified delivery to the loader, or keeps it for the boot
 // that waits for one. The first ends the boot wait.
 func (s *Session) offer(ld source.Load) {
-	s.mu.Lock()
-	boots := !s.bootOver
-	if boots {
-		s.first = &ld
-	}
-	s.endBootLocked()
-	s.mu.Unlock()
-	if !boots {
+	if !s.keep(&ld) {
 		s.loader.Offer(ld)
 	}
+}
+
+// keep ends the boot wait and keeps ld for the boot, or reports that no boot
+// waits for a load any more.
+func (s *Session) keep(ld *source.Load) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	boots := !s.bootOver
+	if boots {
+		s.first = ld
+	}
+	s.endBootLocked()
+	return boots
 }
 
 // Reload dials the first address at once when the Node is detached, and

@@ -98,12 +98,12 @@ func (d *Driver) requestScripts(ctx context.Context, sh *shard) {
 		sh.loading.Store(false)
 		return
 	}
-	go d.loadScripts(context.WithoutCancel(ctx), sh)
+	ctx = context.WithoutCancel(ctx)
+	d.goRun(func() { d.loadScripts(ctx, sh) })
 }
 
 // loadScripts runs SCRIPT LOAD on sh until no request is left.
 func (d *Driver) loadScripts(ctx context.Context, sh *shard) {
-	defer d.goEnd()
 	for {
 		sh.again.Store(false)
 		d.loadScript(ctx, sh)

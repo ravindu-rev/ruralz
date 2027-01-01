@@ -13,6 +13,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // Reader is what a protocol does for a Consumer, which calls it on one
@@ -36,6 +37,7 @@ type Reader[T any] interface {
 // the other, and lets Work do the messages that they bring. A message that Work
 // has outlives the session which brought it.
 type Consumer[T any] struct {
+	set  *messaging.Connection
 	link *messaging.Link
 	clk  clock.Clock
 	rand rand.Source
@@ -73,15 +75,15 @@ func Consume[T any](s *ingress.Subscription, r Reader[T]) *Consumer[T] {
 	ctx, stop := context.WithCancel(context.Background())    //nolint:gosec // G118: Close calls it.
 	work := s.Work
 	c := &Consumer[T]{
-		link: messaging.NewLink(&s.Connection), clk: s.Clock, rand: s.Rand,
+		set: &s.Connection, link: messaging.NewLink(&s.Connection), clk: s.Clock, rand: s.Rand,
 		work: func(d *ingress.Delivery) bool { return work(working, d) }, cut: cut,
 		stop: stop, ended: make(chan struct{}), changed: make(chan struct{}, 1),
 		working: map[*Job[T]]struct{}{}, idle: make(chan struct{}),
 	}
 	go func() {
 		defer close(c.ended)
+		defer c.beside.Wait()
 		c.keep(ctx, r)
-		c.beside.Wait()
 	}()
 	return c
 }
@@ -94,12 +96,16 @@ func Again(why *messaging.Error) messaging.Pace {
 	return messaging.Reconnect()
 }
 
+// keep calls the sessions until the source is closed. A panic in one ends that session
+// alone. After one between two sessions the source connects no more, so that goes to
+// messaging.Link.Fail.
 func (c *Consumer[T]) keep(ctx context.Context, r Reader[T]) {
+	defer goroutine.Catch(c.link.Fail)
 	defer c.link.Close()
 	var tries messaging.Tries
 	for {
 		c.since = time.Time{}
-		err := try(func() error { return r.Session(ctx, c) })
+		err := c.set.Try(func() error { return r.Session(ctx, c) })
 		missed := c.parted()
 		if ctx.Err() != nil {
 			return
@@ -132,13 +138,14 @@ func (c *Consumer[T]) parted() (missed bool) {
 	return missed
 }
 
-// over reports whether the source closes and needs no other session.
+// over reports whether the source closes and needs no other session. After a panic in
+// Owes nobody knows, and a source that closes does not wait for that.
 func (c *Consumer[T]) over(r Reader[T]) bool {
 	if !c.Leaving() {
 		return false
 	}
 	owes := false
-	_ = try(func() error { owes = r.Owes(c); return nil })
+	_ = c.set.Try(func() error { owes = r.Owes(c); return nil })
 	return !owes
 }
 
@@ -176,7 +183,10 @@ func (c *Consumer[T]) Down(why *messaging.Error) { c.link.Down(why) }
 // its session, and the consumer waits for it when it closes. A panic in f goes to
 // fail.
 func (c *Consumer[T]) Go(f func(), fail func(cause error)) {
-	c.beside.Go(func() { Guard(f, fail) })
+	c.beside.Go(func() {
+		defer goroutine.Catch(func(f goroutine.Fault) { fail(c.set.Panicked(f)) })
+		f()
+	})
 }
 
 // Sight is what a session has to know of Work.
@@ -293,9 +303,11 @@ func (c *Consumer[T]) Take(m *ingress.Message, of T) *Job[T] {
 	return j
 }
 
+// run has Work do j, which a panic in Work leaves not done.
 func (c *Consumer[T]) run(j *Job[T], m *ingress.Message) {
+	defer goroutine.Catch(c.link.Fail)
 	done := false
-	err := try(func() error {
+	err := c.set.Try(func() error {
 		done = c.work(&ingress.Delivery{Message: m, Stop: j.stop, Pause: func(paused bool) { c.pause(j, paused) }})
 		return nil
 	})

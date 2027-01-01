@@ -51,15 +51,14 @@ type runner struct {
 // readiness, then serves until a stop request or the child's exit. The
 // private directory is removed once the child has exited.
 func (r *runner) run(ctx context.Context) error {
-	err := r.runChild(ctx)
-	if r.sup.Child != nil && !r.sup.Child.Exited() {
-		// An error after the launch: stop the child before leaving.
-		r.sup.Shutdown()
-	}
-	if rmErr := r.ws.Remove(); rmErr != nil {
-		_ = r.errw.Line("warning: " + rmErr.Error())
-	}
-	return err
+	defer func() {
+		if err := r.ws.Remove(); err != nil {
+			_ = r.errw.Line("warning: " + err.Error())
+		}
+	}()
+	// An error or a panic after the launch: stop the child before leaving.
+	defer r.sup.Shutdown()
+	return r.runChild(ctx)
 }
 
 // runChild is run until the child has exited or must be stopped.

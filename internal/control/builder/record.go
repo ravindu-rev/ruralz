@@ -26,6 +26,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/sourcetree"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/ulid"
@@ -104,9 +106,23 @@ func (b *Builder) Stands(env fleet.Environment, last fleet.Build, source fleet.S
 // with the same outcome, Build returns that one and records nothing.
 //
 // Nothing is recorded without a signing key, RZ-CP-014, or when the
-// Control Store takes no write; the caller tries again. Any other error is
-// Render's.
-func (b *Builder) Build(ctx context.Context, env fleet.Environment, c Change) (fleet.Build, error) {
+// Control Store takes no write; the caller tries again. So it does after a panic,
+// which is logged and ends this build alone: no Bundle that the code cannot take
+// keeps the other Environments from their builds. Any other error is Render's.
+func (b *Builder) Build(ctx context.Context, env fleet.Environment, c Change) (built fleet.Build, err error) {
+	err = goroutine.Try(func() (err error) {
+		built, err = b.build(ctx, env, c)
+		return err
+	})
+	if fault := faultlog.Of(err); fault != nil {
+		b.log.ErrorContext(ctx, "Revision build panic recovered", append([]any{catalog.KeyEnvironment, env.Name}, fault...)...)
+		return fleet.Build{}, fmt.Errorf("builder: build for Environment %s: %w", env.Name, err)
+	}
+	return built, err
+}
+
+// build builds and records as Build does.
+func (b *Builder) build(ctx context.Context, env fleet.Environment, c Change) (fleet.Build, error) {
 	if _, err := b.o.Signer(); err != nil {
 		return fleet.Build{}, err
 	}

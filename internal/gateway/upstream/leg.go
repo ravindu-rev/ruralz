@@ -495,14 +495,14 @@ func (ls *legState) sleep(ctx context.Context) error {
 
 // attempt runs one attempt StartAttempt counted. A panic in there, for which the
 // request handler answers, costs the Upstream neither the slot nor the connection
-// of the attempt, and leaves no span open: a Caller reads what a client and an
-// Upstream have written.
+// of the attempt, nor the Endpoint its health, and leaves no span open: a Caller reads
+// what a client and an Upstream have written.
 func (ls *legState) attempt(ctx context.Context, a *resilience.Attempt, shares bool) (next step, resp *snapshot.UpstreamResponse, err error) {
 	var end attemptEnd
 	returned := false
 	defer func() {
 		if !returned {
-			end.finish()
+			ls.broke(&end)
 		}
 	}()
 	if shares {
@@ -512,6 +512,16 @@ func (ls *legState) attempt(ctx context.Context, a *resilience.Attempt, shares b
 	}
 	returned = true
 	return next, resp, err
+}
+
+// broke ends the attempt that holds end after a panic. One in the round trip, or on a
+// goroutine that served it, leaves the connection with the leg.
+func (ls *legState) broke(end *attemptEnd) {
+	if end.conn == nil {
+		end.conn = ls.conn.Swap(nil)
+	}
+	ls.ha.Cancel()
+	end.finish()
 }
 
 // try is the attempt whose end is end: the bulkhead slot, the Endpoint pick,
@@ -1568,15 +1578,23 @@ func (e *attemptEnd) part() {
 	bye.After(held.leave)
 }
 
-// leave ends all of the attempt but its span: release, the connection's count,
-// the attempt duration (connect to last byte) and the attempt context. The goodbye of
-// the Upstream keeps what loads that (part).
+// leave ends all of the attempt but its span: release, the connection's count, the
+// attempt context and the pool, and then the attempt duration (connect to last byte).
+// The goodbye of the Upstream keeps what loads that (part).
 func (e *attemptEnd) leave() {
 	e.part()
 	e.release()
 	if e.conn != nil {
 		e.conn.end()
 		e.conn = nil
+	}
+	if e.dl != nil {
+		e.dl.Cancel()
+		e.dl = nil
+	}
+	if e.pool != nil {
+		e.pool.done()
+		e.pool = nil
 	}
 	if !e.start.IsZero() {
 		now := e.rt.m.clk.Now()
@@ -1587,14 +1605,6 @@ func (e *attemptEnd) leave() {
 			e.metrics.AttemptDuration.Record(e.stripe, d)
 		}
 		e.start = time.Time{}
-	}
-	if e.dl != nil {
-		e.dl.Cancel()
-		e.dl = nil
-	}
-	if e.pool != nil {
-		e.pool.done()
-		e.pool = nil
 	}
 }
 

@@ -29,6 +29,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
@@ -854,6 +855,25 @@ func TestRunChildExitsOnItsOwn(t *testing.T) {
 	}
 	if code := d.inv.wait(t); code != command.ExitNoResult || !strings.Contains(d.inv.stderr.String(), "ruralz dev run: ruralzd exited: signal: killed\n") {
 		t.Errorf("dev run = exit %d\n%s", code, d.inv.stderr)
+	}
+}
+
+// TestRunFault: a panic of the command while ruralzd serves ends it as an internal
+// error, once ruralzd has drained and the private directory is gone.
+func TestRunFault(t *testing.T) {
+	src := writeFile(t, t.TempDir(), "bundle.yaml", devBundle(upstream(t), "one"))
+	d := startDevRun(t, func(o *Options) {
+		o.Clock = goroutinetest.OnUse(o.Clock, goroutinetest.PanicIn("(*runner).serve("))
+	}, src, "--ephemeral-ports")
+	d.waitServing()
+	d.drive("the Drain", func() bool { return strings.Contains(d.inv.stderr.String(), drainRecord) })
+	d.driveNode("the stop", d.exited)
+	code, stderr := d.inv.wait(t), d.inv.stderr.String()
+	if code != command.ExitNoResult || !strings.Contains(stderr, "\nruralz dev run: internal error: "+goroutinetest.Value+"\n") || !strings.Contains(stderr, goroutinetest.Place) {
+		t.Errorf("dev run = exit %d, want 2 with the internal error\n%s", code, stderr)
+	}
+	if entries, _ := os.ReadDir(d.tmp); len(entries) != 0 {
+		t.Errorf("the private directory stays: %v", entries)
 	}
 }
 

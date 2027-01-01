@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
 )
 
@@ -107,7 +108,7 @@ func TestReasonsWithoutAServer(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			text := "postgresql://someone:s3cret@127.0.0.1:" + tc.port + "/store" + tc.query
-			d, err := openDatabase(t.Context(), func() (string, error) { return text, nil }, migrations(), clocktest.New(testStart))
+			d, err := openDatabase(t.Context(), func() (string, error) { return text, nil }, migrations(), clocktest.New(testStart), goroutine.Fault.Raise)
 			if err != nil {
 				t.Fatalf("openDatabase: %v", err)
 			}
@@ -134,14 +135,14 @@ func second[T any](_ T, err error) error { return err }
 func TestUnreadableConnectionString(t *testing.T) {
 	withoutEnvironment(t)
 	unreadable := errors.New("open postgres-url: permission denied")
-	if _, err := openDatabase(t.Context(), func() (string, error) { return "", unreadable }, migrations(), clocktest.New(testStart)); !errors.Is(err, unreadable) {
+	if _, err := openDatabase(t.Context(), func() (string, error) { return "", unreadable }, migrations(), clocktest.New(testStart), goroutine.Fault.Raise); !errors.Is(err, unreadable) {
 		t.Errorf("openDatabase without its connection string = %v, want the reason", err)
 	}
-	if _, err := openDatabase(t.Context(), func() (string, error) { return "postgresql://db.example.test/store", nil }, migrations(), clocktest.New(testStart)); !errors.Is(err, errURLPlain) {
+	if _, err := openDatabase(t.Context(), func() (string, error) { return "postgresql://db.example.test/store", nil }, migrations(), clocktest.New(testStart), goroutine.Fault.Raise); !errors.Is(err, errURLPlain) {
 		t.Errorf("openDatabase of a plain connection = %v, want %v", err, errURLPlain)
 	}
 	text, err := "postgresql://someone:s3cret@127.0.0.1:1/store", error(nil) //nolint:gosec // G101: a password of no database.
-	d, oerr := openDatabase(t.Context(), func() (string, error) { return text, err }, migrations(), clocktest.New(testStart))
+	d, oerr := openDatabase(t.Context(), func() (string, error) { return text, err }, migrations(), clocktest.New(testStart), goroutine.Fault.Raise)
 	if oerr != nil {
 		t.Fatalf("openDatabase: %v", oerr)
 	}
@@ -160,7 +161,7 @@ func TestUnreadableConnectionString(t *testing.T) {
 // transaction becomes.
 func TestReasonOfAnError(t *testing.T) {
 	withoutEnvironment(t)
-	d, err := openDatabase(t.Context(), func() (string, error) { return "postgresql://someone:s3cret@127.0.0.1/store", nil }, migrations(), clocktest.New(testStart))
+	d, err := openDatabase(t.Context(), func() (string, error) { return "postgresql://someone:s3cret@127.0.0.1/store", nil }, migrations(), clocktest.New(testStart), goroutine.Fault.Raise)
 	if err != nil {
 		t.Fatalf("openDatabase: %v", err)
 	}

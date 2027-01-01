@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
@@ -365,18 +367,19 @@ func (r *Relay) fetch(ctx context.Context, a *artifact, o object) error {
 // ask runs fn against a's repository as one of at most MaxFetches at once,
 // within signing.FetchTimeout, and counts its result.
 func (r *Relay) ask(ctx context.Context, a *artifact, k kind, d revision.Digest, fn func(ctx context.Context, repo *signing.Repository) error) error {
-	repo, err := r.o.Registry(a.ref.Registry, a.ref.Repository)
-	if err != nil {
-		err = fmt.Errorf("%w: %w", errNotAllowed, err)
-	} else {
+	err := r.try(ctx, func() error {
+		repo, err := r.o.Registry(a.ref.Registry, a.ref.Repository)
+		if err != nil {
+			return fmt.Errorf("%w: %w", errNotAllowed, err)
+		}
 		select {
 		case r.slots <- struct{}{}:
 		case <-ctx.Done():
 			return fmt.Errorf("relay: %w", ctx.Err())
 		}
-		err = repo.Within(ctx, signing.FetchTimeout, func(ctx context.Context) error { return fn(ctx, repo) })
-		<-r.slots
-	}
+		defer func() { <-r.slots }()
+		return repo.Within(ctx, signing.FetchTimeout, func(ctx context.Context) error { return fn(ctx, repo) })
+	})
 	if err != nil && ctx.Err() != nil {
 		return err
 	}
@@ -402,37 +405,62 @@ type flight struct {
 
 // do runs fn unless a run for key is in flight or failed less than
 // FailureHold ago, whose result it returns. The run outlives ctx, so the
-// Node that asked first may leave, and ends with the relay.
+// Node that asked first may leave, and ends with the relay. One that panics
+// has failed.
 func (r *Relay) do(ctx context.Context, key string, fn func(ctx context.Context) error) error {
-	r.mu.Lock()
-	f := r.flights[key]
-	if f == nil || f.ended && !r.clk.Now().Before(f.until) {
-		if r.stopped {
-			r.mu.Unlock()
-			return errStopped
-		}
-		run, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		f = &flight{done: make(chan struct{}), cancel: cancel}
-		r.flights[key] = f
-		r.wg.Go(func() {
-			defer cancel()
-			err := fn(run)
-			r.mu.Lock()
-			f.err = err
-			if err == nil {
-				delete(r.flights, key)
-			} else {
-				f.ended, f.until = true, r.clk.Now().Add(FailureHold)
-			}
-			r.mu.Unlock()
-			close(f.done)
-		})
+	f, err := r.flight(ctx, key, fn)
+	if err != nil {
+		return err
 	}
-	r.mu.Unlock()
 	select {
 	case <-f.done:
 		return f.err
 	case <-ctx.Done():
 		return fmt.Errorf("relay: %w", ctx.Err())
 	}
+}
+
+// flight returns the run for key that do waits for.
+func (r *Relay) flight(ctx context.Context, key string, fn func(ctx context.Context) error) (*flight, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	f := r.flights[key]
+	if f != nil && (!f.ended || r.clk.Now().Before(f.until)) {
+		return f, nil
+	}
+	if r.stopped {
+		return nil, errStopped
+	}
+	run, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	f = &flight{done: make(chan struct{}), cancel: cancel}
+	r.flights[key] = f
+	r.fetches.Go(func() {
+		defer cancel()
+		r.land(key, f, r.try(run, func() error { return fn(run) }))
+	})
+	return f, nil
+}
+
+// land gives the run for key its result.
+func (r *Relay) land(key string, f *flight, err error) {
+	defer close(f.done)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	f.err = err
+	if err == nil {
+		delete(r.flights, key)
+		return
+	}
+	f.ended, f.until = true, r.clk.Now().Add(FailureHold)
+}
+
+// try runs fn. A panic of it is logged without its value, which may hold a
+// credential, and is a failure like another.
+func (r *Relay) try(ctx context.Context, fn func() error) error {
+	err := goroutine.Try(fn)
+	if fault := faultlog.Of(err); fault != nil {
+		r.log.ErrorContext(ctx, "Plugin pull relay panic recovered", fault...)
+		return errPanicked
+	}
+	return err
 }

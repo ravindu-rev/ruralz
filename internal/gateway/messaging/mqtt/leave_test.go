@@ -18,9 +18,11 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress/ingresstest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/messagingtest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/wire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/wire/wiretest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 // opened reports whether nobody has closed c.
@@ -706,16 +708,20 @@ func TestAFaultWhileTheLibraryReads(t *testing.T) {
 			s := play(t, b)
 			l := newLine(s.Clock, time.Second)
 			way := s.Producer("a:1").Connection
+			panics := messagingtest.Hear(&way)
 			d := dialer{Connection: &way, takes: forConsumer, receive: 1, largest: largestPacket}
 			if err := d.open(t.Context(), "a:1", l, &faulty{newDesk(l, nil), tc.at}); err != nil {
 				t.Fatal(err)
 			}
 			wiretest.Soon(t, b.peers, "a connection").later(tc.says)
 			wiretest.Soon(t, l.wire.Done(), "an end of the connection")
-			if why := l.Why(); why.Kind != resilience.KindReset || !strings.Contains(why.Error(), "a fault of the client") {
-				t.Errorf("Why = %v, want the fault", why)
+			why := l.Why()
+			if why.Kind != resilience.KindReset {
+				t.Errorf("Why = %v, want a reset", why)
 			}
+			goroutinetest.CheckError(t, why)
 			l.close(t.Context())
+			panics.Once(t, why)
 		})
 	}
 }
@@ -728,7 +734,7 @@ type faulty struct {
 
 func (f *faulty) fails(at string) {
 	if f.at == at {
-		panic("a fault of the client")
+		goroutinetest.Panic()
 	}
 }
 

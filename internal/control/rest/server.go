@@ -30,7 +30,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
@@ -43,6 +42,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/netaddr"
 	"github.com/ravindu-rev/ruralz/internal/portlimit"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
@@ -155,7 +156,8 @@ type Server struct {
 
 	fwdLn  *connListener
 	fwdSrv *http.Server
-	fwdWG  sync.WaitGroup
+	// fwd is the goroutine that serves fwdLn.
+	fwd goroutine.Group
 }
 
 // handler serves one operation.
@@ -236,12 +238,12 @@ func New(o Options) (*Server, error) {
 	}
 	s.fwdLn = newConnListener()
 	s.fwdSrv = &http.Server{
-		Handler:           s.forwarded,
+		Handler:           faultlog.Handler(o.Logger, s.forwarded),
 		ReadHeaderTimeout: readHeaderTimeout,
 		MaxHeaderBytes:    maxHeaderBytes,
 		ErrorLog:          slog.NewLogLogger(o.Logger.Handler(), slog.LevelDebug),
 	}
-	s.fwdWG.Go(func() { _ = s.fwdSrv.Serve(s.fwdLn) })
+	s.fwd.Go(func() { _ = s.fwdSrv.Serve(s.fwdLn) })
 	return s, nil
 }
 
@@ -255,10 +257,14 @@ const (
 // last call, which the leader audits once a minute as session.failed.
 func (s *Server) TakeFailures() int { return s.throttle.takeMinute() }
 
+// Run watches the goroutine that serves the forwarded requests until ctx ends: its
+// panic goes on in Run. Close ends it, not ctx.
+func (s *Server) Run(ctx context.Context) { s.fwd.Watch(ctx) }
+
 // Close stops serving forwarded requests.
 func (s *Server) Close() {
 	_ = s.fwdSrv.Close()
-	s.fwdWG.Wait()
+	s.fwd.Wait()
 }
 
 // opHandler is a mux route's operation: the mux matches it, fills the
@@ -320,6 +326,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, forwarded bool) {
 	sw.Header().Set(HeaderRequestID, st.id)
 	whole := false
 	defer func() { s.ended(ctx, st.name, sw, trace.End, whole) }()
+	defer goroutine.Catch(faultlog.Abort(ctx, s.o.Logger))
 	if matched {
 		s.mux.ServeHTTP(sw, r.WithContext(context.WithValue(ctx, stateKey{}, st)))
 	} else {

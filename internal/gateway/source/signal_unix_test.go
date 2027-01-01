@@ -16,7 +16,7 @@ import (
 // and Reload runs.
 func TestRealSIGHUPReloads(t *testing.T) {
 	r := &countingReloader{}
-	stop := NotifySIGHUP(r)
+	stop := NotifySIGHUP(r, unheard(t))
 	defer stop()
 	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
 		t.Fatal(err)

@@ -5,6 +5,7 @@ package stream
 
 import (
 	"context"
+	"errors"
 
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
@@ -26,25 +27,34 @@ type traced struct {
 	t Tracer
 }
 
+// errPanicked is how the span of an RPC ends that panics.
+var errPanicked = errors.New("the RPC panicked")
+
 // Enroll serves the unary RPC.
-func (h traced) Enroll(ctx context.Context, source string, req *controlv1.EnrollRequest) (*controlv1.EnrollResponse, error) {
+func (h traced) Enroll(ctx context.Context, source string, req *controlv1.EnrollRequest) (resp *controlv1.EnrollResponse, err error) {
 	rctx, end := h.t.StartRPC(ctx, tracing.RPC{Header: controlstream.RequestHeader(ctx), Method: controlstream.MethodEnroll, Client: source})
-	resp, err := h.s.Enroll(rctx, source, req)
-	e := rpcEnd(err)
-	if err == nil {
-		e.Cluster, e.Node = resp.GetCluster(), req.GetNodeId()
-	}
-	end(e)
+	err = errPanicked
+	defer func() {
+		e := rpcEnd(err)
+		if err == nil {
+			e.Cluster, e.Node = resp.GetCluster(), req.GetNodeId()
+		}
+		end(e)
+	}()
+	resp, err = h.s.Enroll(rctx, source, req)
 	return resp, err
 }
 
 // Stream serves one Node's stream, whose span lasts as long as it.
-func (h traced) Stream(ctx context.Context, p controlstream.Peer, conn controlstream.ServerStream) error {
+func (h traced) Stream(ctx context.Context, p controlstream.Peer, conn controlstream.ServerStream) (err error) {
 	rctx, end := h.t.StartRPC(ctx, tracing.RPC{Header: controlstream.RequestHeader(ctx), Method: controlstream.MethodStream, Client: p.Source})
-	err := h.s.Stream(rctx, p, conn)
-	e := rpcEnd(err)
-	e.Cluster, e.Node = p.Cluster, p.NodeID
-	end(e)
+	err = errPanicked
+	defer func() {
+		e := rpcEnd(err)
+		e.Cluster, e.Node = p.Cluster, p.NodeID
+		end(e)
+	}()
+	err = h.s.Stream(rctx, p, conn)
 	return err
 }
 

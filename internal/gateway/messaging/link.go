@@ -14,6 +14,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // Pace spreads the tries of something that fails: the pause after the first try
@@ -66,6 +67,7 @@ type Link struct {
 	clk     clock.Clock
 	rand    rand.Source
 	onState func(State)
+	onFault func(goroutine.Fault)
 
 	mu    sync.Mutex
 	state State
@@ -77,7 +79,10 @@ type Link struct {
 
 // NewLink returns the link of a client that is not connected yet.
 func NewLink(c *Connection) *Link {
-	return &Link{clk: c.Clock, rand: c.Rand, onState: c.OnState, up: make(chan struct{}), closed: make(chan struct{})}
+	return &Link{
+		clk: c.Clock, rand: c.Rand, onState: c.OnState, onFault: c.OnFault,
+		up: make(chan struct{}), closed: make(chan struct{}),
+	}
 }
 
 // State returns the current state.
@@ -124,6 +129,18 @@ func (l *Link) Close() {
 	if !l.isClosed() {
 		close(l.closed)
 	}
+}
+
+// Fail closes the link over f, a panic after which nobody connects any more, and
+// tells of it (Connection.OnFault). It is for a deferred goroutine.Catch of the
+// goroutine that holds the connections of the client
+// (docs/architecture/03-data-plane.md "Goroutines").
+func (l *Link) Fail(f goroutine.Fault) {
+	l.Close()
+	if l.onFault == nil {
+		f.Raise()
+	}
+	l.onFault(f)
 }
 
 func (l *Link) isClosed() bool {
@@ -179,8 +196,9 @@ func (l *Link) Wait(ctx context.Context, most time.Duration) error {
 // opens a connection, calls up once it is signed in, stays as long as the
 // connection lasts and returns why it ended. Between two sessions Keep waits at
 // the pace Reconnect, or SignInAgain after a refused sign-in, as Tries says with
-// the time that the session was connected.
+// the time that the session was connected. A panic in it goes to Fail.
 func (l *Link) Keep(ctx context.Context, session func(ctx context.Context, up func()) error) {
+	defer goroutine.Catch(l.Fail)
 	defer l.Close()
 	var tries Tries
 	for ctx.Err() == nil {

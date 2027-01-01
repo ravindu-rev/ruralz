@@ -18,6 +18,12 @@ import (
 type Replica interface {
 	Store
 
+	// Run watches the goroutines of the store until ctx ends: a panic of one
+	// goes on in Run, whose caller stops the replica. They end with Shutdown,
+	// not with ctx. The library of a driver starts goroutines of its own, and a
+	// panic there ends the process.
+	Run(ctx context.Context)
+
 	// Waiting says, for an operator, what this replica needs from outside
 	// before its Control Store can load, such as a database that does not
 	// answer; "" when it needs nothing, or has loaded.

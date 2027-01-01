@@ -19,6 +19,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -176,7 +177,9 @@ func (p *publisher) options() []kgo.Opt {
 	return opts
 }
 
-// unlock releases what was freed under the lock, outside of it.
+// unlock releases what was freed under the lock, outside of it. The goroutine may be
+// one of the library, or work for other messages than these, so a panic of a release
+// ends nothing else.
 func (p *publisher) unlock() {
 	freed := p.freed
 	p.freed = nil
@@ -186,7 +189,7 @@ func (p *publisher) unlock() {
 	}
 	defer p.leaves(len(freed))
 	for _, release := range freed {
-		release()
+		_ = p.set.Try(func() error { release(); return nil })
 	}
 }
 
@@ -488,6 +491,7 @@ func (p *publisher) free(r *record) {
 
 // wrote is told by the library that a part of a produce request went out to node.
 func (p *publisher) wrote(node int32) {
+	defer goroutine.Catch(p.told)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if s := p.senders[node]; s != nil {

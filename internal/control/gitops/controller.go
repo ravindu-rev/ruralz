@@ -22,6 +22,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -151,6 +153,11 @@ func New(o Options) (*Controller, error) {
 
 // Run runs the Git source for one leader term and returns once ctx ended
 // and everything it started has stopped. One Run runs at a time.
+//
+// A fetch that panics has failed, and so has the step of a pass that does: the
+// log has the stack, and they run again after their backoff
+// (docs/architecture/04-control-plane-and-gitops.md "Faults"). Any other panic of
+// what Run started goes on in Run.
 func (c *Controller) Run(ctx context.Context) {
 	// What an earlier term fetched may be older than what the leader after
 	// it built.
@@ -159,8 +166,9 @@ func (c *Controller) Run(ctx context.Context) {
 		b.state = state{}
 	}
 	c.mu.Unlock()
-	t := &term{c: c, polls: map[config.Repository]func(){}, retries: map[string]*retry{}}
-	defer t.stop()
+	polling, ctx := goroutine.NewGroup(ctx)
+	defer polling.Stop()
+	t := &term{c: c, polling: polling, polls: map[config.Repository]func(){}, retries: map[string]*retry{}}
 	t.run(ctx)
 }
 
@@ -235,8 +243,12 @@ func backoff(first, limit time.Duration, n int) time.Duration {
 }
 
 // fetch fetches a branch with the history down to the commits recorded
-// before.
-func (c *Controller) fetch(ctx context.Context, b *branch) (string, error) {
+// before. A panic is a failed fetch.
+func (c *Controller) fetch(ctx context.Context, b *branch) (tip string, err error) {
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		c.log.ErrorContext(ctx, "Git fetch panic recovered", append([]any{catalog.KeyRepository, b.settings.URL, catalog.KeyBranch, b.settings.Branch}, faultlog.Attrs(f)...)...)
+		tip, err = "", errcode.Wrap(CodeFetch, f.Err())
+	})
 	known, err := c.known(b.settings)
 	if err != nil {
 		return "", errcode.Wrap(CodeFetch, err)

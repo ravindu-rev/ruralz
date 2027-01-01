@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
 	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt/packet"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
@@ -124,6 +126,39 @@ func TestFaultOverOneDevice(t *testing.T) {
 		r.hears(d, "DISCONNECT 0x80", devicetest.Closed)
 		r.counted(emit.DisconnectFault)
 		r.faulty()
+	})
+}
+
+// carried is the Filter of a Policy that waits for another goroutine, which has a fault.
+type carried struct{}
+
+func (carried) Keeps(*filter.Grant, time.Time) filter.Standing {
+	goroutinetest.Caught(goroutinetest.Panic).Raise()
+	return filter.Kept
+}
+
+// TestFaultOfAnotherGoroutine: the log has the type and the place of a fault as they were where it happened, also
+// when a message, or the look at a sign-in, had to wait for that goroutine.
+func TestFaultOfAnotherGoroutine(t *testing.T) {
+	logged := func(r *rig) {
+		r.t.Helper()
+		s := r.logs.take()
+		if !strings.Contains(s, "panic_type=string") || !strings.Contains(s, goroutinetest.Place) {
+			r.t.Errorf("the log has %q, want the type and the place of the fault", s)
+		}
+	}
+	alone(t, func(_ *testing.T, r *rig) {
+		r.runner.Answer(func(context.Context, *ingress.Arrival) ingress.Ending {
+			goroutinetest.Caught(goroutinetest.Panic).Raise()
+			return ingress.Ending{}
+		})
+		d := r.open(v5)
+		d.Publish(1, "t", "")
+		r.hears(d, "PUBACK 1 0x80")
+		logged(r)
+		r.reload(func(p *plan) { p.listener(first, func(m *snapshot.ListenerMQTT) { m.Keeper = carried{} }) })
+		r.hears(d, "DISCONNECT 0x80", devicetest.Closed)
+		logged(r)
 	})
 }
 

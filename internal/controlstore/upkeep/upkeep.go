@@ -19,6 +19,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // Config is what a driver gives its Keeper.
@@ -107,11 +108,11 @@ func New(cfg Config) *Keeper {
 // retention and, where a timed soak may be set, the finalize without an
 // operator.
 func (k *Keeper) Lead(ctx context.Context) {
-	var wg sync.WaitGroup
-	defer wg.Wait()
-	wg.Go(func() { k.auditLoop(ctx) })
+	loops, ctx := goroutine.NewGroup(ctx)
+	defer loops.Wait()
+	loops.Go(func() { k.auditLoop(ctx) })
 	if k.cfg.TimedFinalizeAudit != nil {
-		wg.Go(func() { k.timedSoakLoop(ctx) })
+		loops.Go(func() { k.timedSoakLoop(ctx) })
 	}
 }
 

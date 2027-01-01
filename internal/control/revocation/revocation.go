@@ -47,6 +47,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/revocation"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
@@ -217,15 +218,16 @@ func New(o Options) (*Service, error) {
 }
 
 // Run keeps the copy, the credentials of the recorded Revisions and, on a
-// follower, the leader's marks current until ctx is done.
+// follower, the leader's marks current until ctx is done. A panic of one loop
+// ends the others, and goes on in Run.
 func (s *Service) Run(ctx context.Context) {
-	var wg sync.WaitGroup
-	wg.Go(func() { s.loop(ctx, 0, 0, s.follow) })
-	wg.Go(func() { s.loop(ctx, holdingsSpacing, holdingsRetry, s.readHoldings) })
+	loops, ctx := goroutine.NewGroup(ctx)
+	loops.Go(func() { s.loop(ctx, 0, 0, s.follow) })
+	loops.Go(func() { s.loop(ctx, holdingsSpacing, holdingsRetry, s.readHoldings) })
 	if s.o.SendStatus != nil {
-		wg.Go(func() { s.fetchLoop(ctx) })
+		loops.Go(func() { s.fetchLoop(ctx) })
 	}
-	wg.Wait()
+	loops.Wait()
 }
 
 // loop calls step at once, again after each change of the Control Store or

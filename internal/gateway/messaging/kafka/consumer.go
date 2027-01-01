@@ -23,7 +23,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
-	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 const (
@@ -156,7 +156,10 @@ func OpenConsumer(set ingress.Subscription) (ingress.Consumer, error) {
 	c.net = net
 	ctx, cancel := context.WithCancel(context.Background())
 	c.cancel = cancel
-	c.tasks.Go(func() { c.run(ctx) })
+	c.tasks.Go(func() {
+		defer goroutine.Catch(c.link.Fail)
+		c.run(ctx)
+	})
 	return c, nil
 }
 
@@ -175,6 +178,7 @@ func newConsumer(set ingress.Subscription) *consumer {
 		c.log = slog.New(slog.DiscardHandler)
 	}
 	c.room = c.newRoom()
+	c.press.set = &c.set.Connection
 	c.link = messaging.NewLink(&c.set.Connection)
 	work, quit := context.WithCancel(context.Background())
 	c.quit = quit
@@ -225,7 +229,8 @@ func (c *consumer) toil(ctx context.Context, stir <-chan struct{}, next func() (
 
 // run keeps the consumer at work until ctx ends. A panic on one of its goroutines may
 // have left any of it half done, so that the consumer begins anew then, at the pace
-// of a broker that is away.
+// of a broker that is away. After one of run itself nobody would begin anew, so that
+// goes to messaging.Link.Fail.
 func (c *consumer) run(ctx context.Context) {
 	for tries := 1; ; tries++ {
 		begun := c.clk.Now()
@@ -237,7 +242,6 @@ func (c *consumer) run(ctx context.Context) {
 		if c.clk.Since(begun) > 2*pause {
 			tries = 0
 		}
-		c.log.ErrorContext(ctx, "an event source of Kafka panicked; it begins anew", catalog.KeyError, why.Error())
 		c.reset(why)
 		if c.clk.Sleep(ctx, pause) != nil {
 			return
@@ -248,12 +252,13 @@ func (c *consumer) run(ctx context.Context) {
 // live runs the goroutines of the consumer until ctx ends, or one of them panics,
 // and returns why once all have ended.
 func (c *consumer) live(ctx context.Context) error {
+	var tasks sync.WaitGroup
+	defer tasks.Wait()
 	ctx, abort := context.WithCancelCause(ctx)
 	defer abort(nil)
-	var tasks sync.WaitGroup
 	start := func(f func(ctx context.Context)) {
 		tasks.Go(func() {
-			defer c.caught()
+			defer goroutine.Catch(c.caught)
 			f(ctx)
 		})
 	}
@@ -277,7 +282,7 @@ func (c *consumer) live(ctx context.Context) error {
 // reset forgets all that the consumer knows, after a panic that may have left any of
 // it half done. Work may still have records, of which nothing is committed.
 func (c *consumer) reset(why error) {
-	defer c.caught()
+	defer goroutine.Catch(c.caught)
 	c.mu.Lock()
 	defer c.unlock()
 	lanes, id := c.lanes, c.group.id
@@ -321,7 +326,7 @@ func (c *consumer) reachable(s messaging.State) {
 
 // lost is told that a connection to node has ended.
 func (c *consumer) lost(node int32) {
-	defer c.caught()
+	defer goroutine.Catch(c.caught)
 	c.mu.Lock()
 	defer c.unlock()
 	now := c.clk.Now()
@@ -338,12 +343,10 @@ func (c *consumer) lost(node int32) {
 
 // answers reads the answer to a fetch.
 func (c *consumer) answers(node int32, version int16, from *io.LimitedReader) (err error) {
-	defer func() {
-		if v := recover(); v != nil {
-			err = fault(v)
-			c.fail(err)
-		}
-	}()
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		err = c.set.Panicked(f)
+		c.fail(err)
+	})
 	var take func(version int16, from *io.LimitedReader) error
 	c.with(func() {
 		if f := c.fetchers[node]; f != nil {
@@ -380,12 +383,10 @@ func (c *consumer) judged() (tell bool) {
 		return false
 	}
 	c.changed = false
-	defer func() {
-		if v := recover(); v != nil {
-			tell = false
-			c.fail(fault(v))
-		}
-	}()
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		tell = false
+		c.caught(f)
+	})
 	c.judge(c.clk.Now())
 	return true
 }
@@ -398,13 +399,9 @@ func (c *consumer) fail(why error) {
 	}
 }
 
-// caught, deferred, makes a panic on a goroutine one after which the consumer begins
-// anew.
-func (c *consumer) caught() {
-	if v := recover(); v != nil {
-		c.fail(fault(v))
-	}
-}
+// caught, with goroutine.Catch, makes a panic on a goroutine one after which the
+// consumer begins anew.
+func (c *consumer) caught(f goroutine.Fault) { c.fail(c.set.Panicked(f)) }
 
 // tell has OnState hear the state that holds now.
 func (c *consumer) tell() {
@@ -562,7 +559,7 @@ func (c *consumer) start(l *lane) {
 // attempt has Work do what the record of l asks for, until it is done with it or has
 // to give it back.
 func (c *consumer) attempt(ctx context.Context, l *lane, it *item) {
-	defer c.caught()
+	defer goroutine.Catch(c.caught)
 	done := false
 	defer func() { c.finished(l, it, done) }()
 	d := &ingress.Delivery{Message: it.message(l.topic, l.part), Stop: l.stop, Pause: func(paused bool) { c.pause(l, it, paused) }}
@@ -582,13 +579,11 @@ func (c *consumer) attempt(ctx context.Context, l *lane, it *item) {
 
 // try calls Work, whose panic is one that gives the record back.
 func (c *consumer) try(ctx context.Context, d *ingress.Delivery) (done bool) {
-	defer func() {
-		if v := recover(); v != nil {
-			done = false
-			c.log.ErrorContext(ctx, "the work on a record panicked; it begins again", catalog.KeyError, fault(v).Error())
-		}
-	}()
-	return c.set.Work(ctx, d)
+	_ = c.set.Try(func() error {
+		done = c.set.Work(ctx, d)
+		return nil
+	})
+	return done
 }
 
 func isClosed(c <-chan struct{}) bool {
@@ -628,7 +623,7 @@ func (c *consumer) finished(l *lane, it *item, done bool) {
 
 // pause says that Work stops at its record of l, or goes on with it.
 func (c *consumer) pause(l *lane, it *item, paused bool) {
-	defer c.caught()
+	defer goroutine.Catch(c.caught)
 	c.mu.Lock()
 	defer c.unlock()
 	if l.work != it || l.paused == paused {
@@ -648,7 +643,7 @@ func (c *consumer) Close(ctx context.Context) { c.stop.Do(func() { c.end(ctx) })
 
 func (c *consumer) end(ctx context.Context) {
 	func() {
-		defer c.caught()
+		defer goroutine.Catch(c.caught)
 		c.mu.Lock()
 		defer c.unlock()
 		c.closing = true

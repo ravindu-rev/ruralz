@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -47,9 +48,12 @@ type Config struct {
 }
 
 // Engine keeps the event sources of the active Revision. Its methods are safe for
-// concurrent use and none but Wait waits for anything.
+// concurrent use and none but Run and Wait waits for anything.
 type Engine struct {
 	c Config
+	// work has the goroutine of each source and one for each consumer on its way out. It
+	// hears of the faults that end none of these alone.
+	work goroutine.Group
 
 	mu sync.Mutex
 	// revised is closed once another Revision is active.
@@ -80,6 +84,15 @@ func New(c Config) *Engine {
 	}
 }
 
+// Run watches the goroutines of the sources until ctx ends. A fault that has no message, no
+// consumer and no look at a source to end with is one of the Node, and goes on in Run: a
+// Drain follows, in which the sources end as in any other
+// (docs/architecture/03-data-plane.md "Faults").
+func (e *Engine) Run(ctx context.Context) error {
+	e.work.Watch(ctx)
+	return nil
+}
+
 // Refresh is told that another snapshot is active, and brings the sources in line with
 // it.
 func (e *Engine) Refresh() {
@@ -95,7 +108,7 @@ func (e *Engine) Refresh() {
 			if e.sources[name] == nil {
 				s := newSource(e, name)
 				e.sources[name] = s
-				go s.run()
+				e.work.Go(s.run)
 			}
 		}
 	}
@@ -145,21 +158,29 @@ func (e *Engine) drainLocked() {
 	e.restLocked()
 }
 
-// Wait returns once Drain has ended every source, or with an error once ctx has ended.
+// Wait returns once Drain has ended every source with its goroutines, or with an error once
+// ctx has ended.
 func (e *Engine) Wait(ctx context.Context) error {
 	select {
 	case <-e.left:
-		return nil
 	default:
+		select {
+		case <-e.left:
+		case <-ctx.Done():
+			return e.notEnded(ctx.Err())
+		}
 	}
-	select {
-	case <-e.left:
-		return nil
-	case <-ctx.Done():
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		return fmt.Errorf("eventsource: %d sources have not ended: %w", len(e.sources), ctx.Err())
+	if err := e.work.WaitContext(ctx); err != nil {
+		return e.notEnded(err)
 	}
+	return nil
+}
+
+// notEnded is why Wait did not wait for the last source.
+func (e *Engine) notEnded(err error) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return fmt.Errorf("eventsource: %d sources have not ended: %w", len(e.sources), err)
 }
 
 // revision returns a channel that is closed once another Revision is active.
@@ -184,9 +205,21 @@ func (e *Engine) forget(s *source) bool {
 	if snap := e.c.Snapshots.Active(); !e.draining && snap != nil && snap.EventSources[s.name] != nil {
 		return false
 	}
+	e.removeLocked(s)
+	return true
+}
+
+// remove removes s, which has nothing left after a fault, whatever the active Revision has.
+func (e *Engine) remove(s *source) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.removeLocked(s)
+}
+
+// removeLocked is the end of s. e.mu is held.
+func (e *Engine) removeLocked(s *source) {
 	delete(e.sources, s.name)
 	e.restLocked()
-	return true
 }
 
 // restLocked closes left once it is time. e.mu is held.

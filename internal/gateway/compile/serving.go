@@ -19,6 +19,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/forward"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/internal/gateway/websocket"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
 	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -162,9 +163,10 @@ func (b *build) webSocketServing(rt *v1alpha1.Route, res *hub.Resource) (serving
 // many Routes than for one.
 type sharers []*websocket.Server
 
-// Close implements io.Closer.
+// Close implements io.Closer. A panic of one goes on here once all of them
+// ended.
 func (s sharers) Close() error {
-	var ended sync.WaitGroup
+	var ended goroutine.Group
 	for _, srv := range s {
 		ended.Go(func() { _ = srv.Close() })
 	}

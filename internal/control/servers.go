@@ -19,6 +19,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/console"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/portlimit"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
@@ -55,7 +56,7 @@ var errNotLoaded = errors.New("the Control Store of this replica is not loaded y
 func (r *replica) serveHTTP() error {
 	newServer := func(h http.Handler, component string) *http.Server {
 		return &http.Server{
-			Handler: h, ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout, MaxHeaderBytes: maxHeaderBytes,
+			Handler: faultlog.Handler(r.rt.Logger(component), h), ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout, MaxHeaderBytes: maxHeaderBytes,
 			ErrorLog: slog.NewLogLogger(r.rt.ErrorLog(component), slog.LevelDebug),
 		}
 	}
@@ -103,23 +104,23 @@ func (r *replica) serveHTTP() error {
 		}
 	}
 	apiLn, streamLn, adminLn := r.lns[0], r.lns[1], r.lns[2]
-	r.serveOn(r.api, apiLn, true)
-	r.serveOn(r.stream, streamLn, true)
+	r.serveOn(componentAPI, r.api, apiLn, true)
+	r.serveOn(componentStream, r.stream, streamLn, true)
 	if r.adminTLS != nil {
 		// Serving completes the server's configuration, so it gets its own.
 		r.admin.TLSConfig = r.adminTLS.Clone()
-		r.serveOn(r.admin, adminLn, true)
+		r.serveOn(componentAdmin, r.admin, adminLn, true)
 	} else {
-		r.serveOn(r.admin, adminLn, false)
+		r.serveOn(componentAdmin, r.admin, adminLn, false)
 	}
 	r.bound.Store(true)
 	return nil
 }
 
-// serveOn serves srv on ln, over TLS with tlsOn, until its Shutdown. The
-// replica fails with a server that ends before.
-func (r *replica) serveOn(srv *http.Server, ln net.Listener, tlsOn bool) {
-	r.wg.Go(func() {
+// serveOn serves srv, that of component, on ln, over TLS with tlsOn, until its
+// Shutdown. The replica fails with a server that ends before.
+func (r *replica) serveOn(component string, srv *http.Server, ln net.Listener, tlsOn bool) {
+	r.run(component, func() {
 		var err error
 		if tlsOn {
 			err = srv.ServeTLS(ln, "", "")
@@ -127,10 +128,7 @@ func (r *replica) serveOn(srv *http.Server, ln net.Listener, tlsOn bool) {
 			err = srv.Serve(ln)
 		}
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			select {
-			case r.failed <- err:
-			default:
-			}
+			r.failWith(err)
 		}
 	})
 }

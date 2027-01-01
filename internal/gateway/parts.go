@@ -67,7 +67,7 @@ func (n *node) eventSources(h *handler.Handler) *eventsource.Engine {
 // with the Node, and not with ctx, the context of its start.
 func (n *node) graphEngine(ctx context.Context) *graphql.Engine {
 	own, end := context.WithCancel(context.WithoutCancel(ctx))
-	n.onClose(end)
+	n.onClose("supergraphs", end)
 	return graphql.NewEngine(own, graphql.EngineConfig{
 		Clock: n.clk, Budget: n.budget, Units: n.units, Logger: n.rt.Logger(componentGraphQL),
 	})
@@ -149,7 +149,7 @@ type sourcesSwitch struct{ engine *eventsource.Engine }
 
 // Commit returns at once.
 func (s sourcesSwitch) Commit(context.Context) error {
-	s.engine.Refresh() //nolint:contextcheck // the sources end their clients on goroutines of their own, past the activation.
+	s.engine.Refresh()
 	return nil
 }
 

@@ -21,6 +21,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/identity"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -176,21 +178,21 @@ func (m *Manager) Name() string { return componentName }
 
 // Run fetches due key sets until ctx is done, then cancels the fetches in
 // flight and returns after their goroutines exited. Only one Run may be
-// active at a time (ErrRunning).
+// active at a time (ErrRunning). A panic of a fetch is a fetch that failed;
+// one where its outcome is recorded goes on in Run
+// (docs/architecture/03-data-plane.md "Goroutines").
 func (m *Manager) Run(ctx context.Context) error {
 	if !m.running.CompareAndSwap(false, true) {
 		return ErrRunning
 	}
 	defer m.running.Store(false)
-	var wg sync.WaitGroup
+	defer m.client.CloseIdleConnections()
+	fetches, ctx := goroutine.NewGroup(ctx)
+	defer fetches.Wait()
 	slots := make(chan struct{}, MaxConcurrentFetches)
-	defer func() {
-		wg.Wait()
-		m.client.CloseIdleConnections()
-	}()
 	changed := m.applyRevoked(ctx)
 	for {
-		next := m.dispatch(ctx, &wg, slots)
+		next := m.dispatch(ctx, fetches, slots)
 		var (
 			t  clock.Timer
 			tc <-chan time.Time
@@ -218,10 +220,25 @@ func (m *Manager) Run(ctx context.Context) error {
 // dispatch starts the due fetches that fit in the free slots, in due order,
 // and returns when the next entry not yet due is; zero when none. Due
 // entries left without a slot wait for a completion's wake.
-func (m *Manager) dispatch(ctx context.Context, wg *sync.WaitGroup, slots chan struct{}) (earliest time.Time) {
+func (m *Manager) dispatch(ctx context.Context, fetches *goroutine.Group, slots chan struct{}) (earliest time.Time) {
+	due, earliest := m.takeDue(slots)
+	for _, e := range due {
+		fetches.Go(func() {
+			defer m.signal()
+			defer func() { <-slots }()
+			m.complete(ctx, e, m.fetch(ctx, e))
+		})
+	}
+	return earliest
+}
+
+// takeDue returns the due entries that fit in the free slots, in due order,
+// each with a slot and its fetch counted as in flight, and when the next
+// entry not yet due is; zero when none.
+func (m *Manager) takeDue(slots chan<- struct{}) (due []*entry, earliest time.Time) {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	now := m.clock.Now()
-	var due []*entry
 	for _, e := range m.entries {
 		switch {
 		case e.inflight:
@@ -247,17 +264,7 @@ func (m *Manager) dispatch(ctx context.Context, wg *sync.WaitGroup, slots chan s
 		e.nudgeAt.Store(now.Add(RefreshInterval).UnixNano())
 		started = append(started, e)
 	}
-	m.mu.Unlock()
-	for _, e := range started {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			m.complete(ctx, e, m.fetch(ctx, e))
-			<-slots
-			m.signal()
-		}()
-	}
-	return earliest
+	return started, earliest
 }
 
 // applyRevoked takes the keys revoked since they were fetched out of the
@@ -365,8 +372,21 @@ type result struct {
 	retryAfter time.Time
 }
 
-// fetch gets and parses e's document.
-func (m *Manager) fetch(ctx context.Context, e *entry) result {
+// fetch gets and parses e's document. A panic on the way is the failure of
+// this fetch.
+func (m *Manager) fetch(ctx context.Context, e *entry) (r result) {
+	err := goroutine.Try(func() error {
+		r = m.get(ctx, e)
+		return nil
+	})
+	if err != nil {
+		return result{err: e.fetchError(err)}
+	}
+	return r
+}
+
+// get is fetch without its guard.
+func (m *Manager) get(ctx context.Context, e *entry) result {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.src.URL, http.NoBody)
 	if err != nil {
 		return result{err: e.fetchError(err)}
@@ -452,14 +472,10 @@ func (m *Manager) complete(ctx context.Context, e *entry, r result) {
 		if r.retryAfter.After(e.next) {
 			e.next = r.retryAfter
 		}
+		m.logFailure(ctx, r.err, e.failing)
 		if !e.failing {
 			e.failing = true
 			m.setStale(e, true)
-			m.log.WarnContext(ctx, "jwks fetch failed", slog.String(catalog.KeyComponent, componentName),
-				slog.String(catalog.KeyError, r.err.Error()))
-		} else {
-			m.log.DebugContext(ctx, "jwks fetch failed again", slog.String(catalog.KeyComponent, componentName),
-				slog.String(catalog.KeyError, r.err.Error()))
 		}
 	}
 	if e.raced() && r.keys != nil && (r.keys.revoked > 0 || len(e.revoked) > 0) {
@@ -469,6 +485,21 @@ func (m *Manager) complete(ctx context.Context, e *entry, r result) {
 	e.changed = nil
 	close(e.done)
 	e.done = make(chan struct{})
+}
+
+// logFailure reports a fetch that failed with err, after another one that
+// failed when again is set: a panic with its stack, each time.
+func (m *Manager) logFailure(ctx context.Context, err error, again bool) {
+	attrs := []any{catalog.KeyComponent, componentName, catalog.KeyError, err.Error()}
+	stack := faultlog.Of(err)
+	switch {
+	case stack != nil:
+		m.log.ErrorContext(ctx, "jwks fetch panic recovered", append(attrs, stack...)...)
+	case again:
+		m.log.DebugContext(ctx, "jwks fetch failed again", attrs...)
+	default:
+		m.log.WarnContext(ctx, "jwks fetch failed", attrs...)
+	}
 }
 
 // setStale raises or clears jwks_stale for e. Callers hold m.mu.

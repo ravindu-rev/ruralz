@@ -666,8 +666,9 @@ func TestLoadPanicIsAFault(t *testing.T) {
 	r.l.Offer(source.Load{Err: &source.PanicError{Value: "stage F", Stack: []byte("goroutine 1 [running]:\n")}})
 	waitFor(t, "the rejection", func() bool { return r.metrics.rejections("RZ-CFG-045") == 1 })
 	recs := r.logs.find("fault while activating")
-	if len(recs) != 1 || recs[0].level != 8 || recs[0].attrs["stack"] != "goroutine 1 [running]:\n" {
-		t.Fatalf("fault records %+v, want one error record with the stack", recs)
+	if len(recs) != 1 || recs[0].level != 8 || recs[0].attrs["stack"] != "goroutine 1 [running]:\n" ||
+		recs[0].attrs["error"] != "source: the load panicked with a value of type string" {
+		t.Fatalf("fault records %+v, want one error record with the type of the panic and the stack", recs)
 	}
 }
 
@@ -719,8 +720,8 @@ func TestCompilePanicIsRecovered(t *testing.T) {
 		t.Fatal("the Node stopped serving A")
 	}
 	recs := r.logs.find("fault while activating")
-	if len(recs) != 1 || recs[0].attrs["stack"] == nil {
-		t.Fatalf("records %+v, want the stack", recs)
+	if len(recs) != 1 || recs[0].attrs["stack"] == nil || recs[0].attrs["error"] != "panicked with a value of type string" {
+		t.Fatalf("records %+v, want the type of the panic and the stack", recs)
 	}
 	// Deterministic once reproduced: not retried.
 	r.clk.Advance(2 * RetryMax)

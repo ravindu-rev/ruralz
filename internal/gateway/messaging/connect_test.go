@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
 )
 
@@ -160,6 +161,55 @@ func TestConnectBoundsTheHandshake(t *testing.T) {
 		t.Errorf("Connect = %v, want the cause of its context", err)
 	}
 	<-closed
+}
+
+// TestSecureFault checks that a panic while a connection is secured closes it, and goes
+// on in whoever connects.
+func TestSecureFault(t *testing.T) {
+	t.Parallel()
+	ca, err := pki.NewCA(pki.CAOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := ca.Server("127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverTLS, err := leaf.ServerTLS(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := server(t, func(c net.Conn) { _, _ = io.Copy(io.Discard, tls.Server(c, serverTLS)) })
+	for name, settings := range map[string]func(host string) *tls.Config{
+		"at its settings": func(string) *tls.Config {
+			goroutinetest.Panic()
+			return nil
+		},
+		"in the handshake": func(host string) *tls.Config {
+			return &tls.Config{RootCAs: ca.Pool(), ServerName: host, MinVersion: tls.VersionTLS12, VerifyConnection: func(tls.ConnectionState) error {
+				goroutinetest.Panic()
+				return nil
+			}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c, closed := connection(), make(chan struct{}, 1)
+			c.TLS = settings
+			dial := c.Dial
+			c.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+				conn, err := dial(ctx, network, address)
+				if err != nil {
+					return nil, err
+				}
+				return &watched{Conn: conn, closed: closed}, nil
+			}
+			goroutinetest.Check(t, goroutinetest.Caught(func() { _, _ = c.Connect(t.Context(), address) }))
+			if len(closed) != 1 {
+				t.Error("the panic leaves the connection open")
+			}
+		})
+	}
 }
 
 // A server of NATS speaks before TLS begins, so the client starts TLS on a

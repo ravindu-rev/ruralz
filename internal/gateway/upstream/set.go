@@ -116,11 +116,23 @@ func (s *Set) yield(next *Set) {
 // too. The clients of brokers that it alone had close in the background, once
 // their messages are confirmed (leaveBrokers). It is idempotent and returns nil.
 func (s *Set) Close() error {
+	replaced, open := s.release()
+	if !open {
+		return nil
+	}
+	s.m.poke()
+	s.leaveBrokers(replaced)
+	return nil
+}
+
+// release gives back what s holds besides the clients of brokers, and returns when
+// another snapshot took its place. open is false for a Set that is closed already.
+func (s *Set) release() (replaced time.Time, open bool) {
 	m := s.m
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	if s.closed {
-		m.mu.Unlock()
-		return nil
+		return time.Time{}, false
 	}
 	s.closed = true
 	if s.activated {
@@ -132,11 +144,7 @@ func (s *Set) Close() error {
 	if m.active == s {
 		m.active = nil
 	}
-	replaced := s.replaced
-	m.mu.Unlock()
-	m.poke()
-	s.leaveBrokers(replaced)
-	return nil
+	return s.replaced, true
 }
 
 // releaseLocked drops every reference s holds. Manager.mu is held.

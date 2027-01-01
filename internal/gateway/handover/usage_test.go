@@ -9,18 +9,32 @@ import (
 	"slices"
 	"sync"
 	"testing"
+
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 // fakeCeiling records the external usage set on a ceiling.
 type fakeCeiling struct {
-	mu  sync.Mutex
-	set []int64
+	mu     sync.Mutex
+	set    []int64
+	broken bool
 }
 
 func (c *fakeCeiling) SetExternal(n int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.broken {
+		c.broken = false
+		goroutinetest.Panic()
+	}
 	c.set = append(c.set, n)
+}
+
+// breakNext has the next SetExternal panic.
+func (c *fakeCeiling) breakNext() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.broken = true
 }
 
 // last returns the last value set, or -1.

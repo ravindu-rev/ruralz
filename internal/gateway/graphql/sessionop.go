@@ -15,6 +15,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	gql "github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/graphql/syntax"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -72,18 +73,12 @@ var _ taker = (*operation)(nil)
 
 // run runs the operation until it is over. ctx is its own.
 func (o *operation) run(ctx context.Context) {
-	defer func() {
-		if v := recover(); v != nil {
-			o.s.broke(faultOf(v))
-		}
-	}()
+	defer goroutine.Catch(o.s.broke)
 	// Whatever does not come to its end is a fault.
 	o.code = codeFault
-	defer func() {
-		o.count(emit.OperationFailed)
-		o.s.finish(ctx, o.op, o.status, o.code)
-		o.release()
-	}()
+	defer o.release()
+	defer func() { o.s.finish(ctx, o.op, o.status, o.code) }()
+	defer o.count(emit.OperationFailed)
 	if gen, err := o.perform(ctx); gen != nil {
 		o.replied(ctx, gen)
 	} else if err != nil {

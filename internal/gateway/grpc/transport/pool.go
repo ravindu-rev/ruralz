@@ -20,6 +20,7 @@ import (
 	"google.golang.org/grpc/mem"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 const (
@@ -44,6 +45,7 @@ var (
 	errSilent    = errors.New("the server sent no SETTINGS frame in time")
 	errNoPreface = errors.New("the server does not speak HTTP/2 or closed the connection")
 	errOneDial   = errors.New("transport: the pool opens the connections")
+	errFault     = errors.New("a fault of the Node")
 )
 
 // Options are the settings of a Pool; every field is required, except that a
@@ -64,6 +66,11 @@ type Options struct {
 	IdleTimeout time.Duration
 	// MaxHeaderBytes caps the header and the trailer of a response.
 	MaxHeaderBytes uint32
+	// Fault hears of a panic on a goroutine of a connection, which ends that connection
+	// alone: the calls on it fail as when the network does, and those that wait for one
+	// that opens as when nobody takes it
+	// (docs/architecture/03-data-plane.md "Goroutines"). nil hears nothing.
+	Fault func(goroutine.Fault)
 }
 
 // Pool sends calls to one Endpoint over the connections it opens, shares and
@@ -141,13 +148,26 @@ type grant struct {
 }
 
 // NewPool returns a Pool without a connection.
-func NewPool(o Options) *Pool { return &Pool{o: o, buffers: buffers()} }
+func NewPool(o Options) *Pool {
+	if o.Fault == nil {
+		o.Fault = func(goroutine.Fault) {}
+	}
+	return &Pool{o: o, buffers: buffers()}
+}
 
 // CloseIdleConnections closes the connections without a call and gives up the
 // ones being opened that nobody waits for.
 func (p *Pool) CloseIdleConnections() {
+	for _, m := range p.dropIdle() {
+		m.quit()
+	}
+}
+
+// dropIdle takes the connections without a call out of the pool, and gives up the
+// ones being opened that nobody waits for.
+func (p *Pool) dropIdle() (idle []*member) {
 	p.mu.Lock()
-	var idle []*member
+	defer p.mu.Unlock()
 	for _, m := range slices.Clone(p.members) {
 		if m.placed == 0 {
 			p.dropLocked(m)
@@ -160,10 +180,7 @@ func (p *Pool) CloseIdleConnections() {
 		}
 		return d.planned == 0
 	})
-	p.mu.Unlock()
-	for _, m := range idle {
-		m.quit()
-	}
+	return idle
 }
 
 // place returns a place for one more call on a connection that is none of not,
@@ -172,16 +189,10 @@ func (p *Pool) place(ctx context.Context, not []*member) (grant, error) {
 	if ctx.Err() != nil {
 		return grant{}, context.Cause(ctx)
 	}
-	p.mu.Lock()
-	if m := p.roomLocked(not); m != nil {
-		g := p.takeLocked(m)
-		p.mu.Unlock()
+	g, w := p.ask(ctx, not)
+	if w == nil {
 		return g, nil
 	}
-	w := &waiter{not: not, got: make(chan grant, 1)}
-	p.waiters = append(p.waiters, w)
-	p.planLocked(ctx, w)
-	p.mu.Unlock()
 	select {
 	case g := <-w.got:
 		return g, g.err
@@ -189,6 +200,19 @@ func (p *Pool) place(ctx context.Context, not []*member) (grant, error) {
 		p.unplace(w)
 		return grant{}, context.Cause(ctx)
 	}
+}
+
+// ask returns a place on a connection that has room, or the waiter that waits for one.
+func (p *Pool) ask(ctx context.Context, not []*member) (grant, *waiter) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if m := p.roomLocked(not); m != nil {
+		return p.takeLocked(m), nil
+	}
+	w := &waiter{not: not, got: make(chan grant, 1)}
+	p.planLocked(ctx, w)
+	p.waiters = append(p.waiters, w)
+	return grant{}, w
 }
 
 // unplace takes back what a waiter that left was given or promised.
@@ -273,35 +297,63 @@ func (p *Pool) serveLocked() {
 	}
 }
 
-// run opens the connection of d and stays with it until it ended.
+// run opens the connection of d and stays with it until it ended, which a panic ends
+// too.
 func (p *Pool) run(ctx context.Context, d *dialing) {
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		p.o.Fault(f)
+		p.refuse(d, &net.OpError{Op: "dial", Net: "tcp", Err: errFault})
+	})
+	defer d.cancel()
 	m, err := p.connect(ctx)
+	if err != nil {
+		p.refuse(d, err)
+		return
+	}
 	d.cancel()
+	stay, quit := context.WithCancel(context.WithoutCancel(ctx))
+	m.quit = quit
+	defer func() {
+		quit()
+		p.leave(m)
+		m.close()
+	}()
+	if !p.join(ctx, d, m) {
+		return
+	}
+	// The connection leaves the pool when the server says that it closes it, or
+	// closes it. What grpc-go keeps for it goes only once the calls on it are
+	// over: they may still read what the server had sent them by then.
+	m.cc.WaitForStateChange(stay, connectivity.Ready)
+	p.leave(m)
+	<-stay.Done()
+}
+
+// refuse gives up d, a connection that did not open because of err, and tells the calls
+// that count on it, of which there are none once it was open.
+func (p *Pool) refuse(d *dialing, err error) {
 	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.dials = slices.DeleteFunc(p.dials, func(o *dialing) bool { return o == d })
+	for i := 0; i < len(p.waiters); {
+		if p.waiters[i].dial != d {
+			i++
+			continue
+		}
+		p.unwaitLocked(i).got <- grant{err: err}
+	}
+}
+
+// join has m, the connection that d opened, take calls, those that wait first. It
+// reports false when CloseIdleConnections gave the connection up meanwhile.
+func (p *Pool) join(ctx context.Context, d *dialing, m *member) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	i := slices.Index(p.dials, d)
 	if i < 0 {
-		// CloseIdleConnections gave it up.
-		p.mu.Unlock()
-		if err == nil {
-			m.close()
-		}
-		return
+		return false
 	}
 	p.dials = slices.Delete(p.dials, i, i+1)
-	if err != nil {
-		for i := 0; i < len(p.waiters); {
-			if p.waiters[i].dial == d {
-				p.unwaitLocked(i).got <- grant{err: err}
-			} else {
-				i++
-			}
-		}
-		p.mu.Unlock()
-		return
-	}
-	stay, quit := context.WithCancel(context.WithoutCancel(ctx))
-	defer quit()
-	m.quit = quit
 	p.members = append(p.members, m)
 	p.serveLocked()
 	for _, w := range p.waiters {
@@ -311,15 +363,7 @@ func (p *Pool) run(ctx context.Context, d *dialing) {
 		}
 	}
 	p.restLocked(m)
-	p.mu.Unlock()
-
-	// The connection leaves the pool when the server says that it closes it, or
-	// closes it. What grpc-go keeps for it goes only once the calls on it are
-	// over: they may still read what the server had sent them by then.
-	m.cc.WaitForStateChange(stay, connectivity.Ready)
-	p.leave(m)
-	<-stay.Done()
-	m.close()
+	return true
 }
 
 // close ends the connection, on which no call is left, and what grpc-go keeps for it.
@@ -337,13 +381,18 @@ func (p *Pool) connect(ctx context.Context) (*member, error) {
 	}
 	ready, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	c := newConn(raw, p.serve, func() { cancel(errNoPreface) })
+	c := newConn(raw, p.serve, func() { cancel(errNoPreface) }, p.o.Fault)
 	cc, err := grpc.NewClient("passthrough:///endpoint", p.dialOptions(c)...)
 	if err != nil {
 		_ = c.Close()
 		return nil, &PrefaceError{err: err}
 	}
-	m := &member{c: c, cc: cc, opening: make(chan struct{}, 1)}
+	m, open := &member{c: c, cc: cc, opening: make(chan struct{}, 1)}, false
+	defer func() {
+		if !open {
+			m.close()
+		}
+	}()
 	t := p.o.Clock.AfterFunc(p.o.PrefaceTimeout, func() { cancel(errSilent) })
 	defer t.Stop()
 	cc.Connect()
@@ -351,13 +400,13 @@ func (p *Pool) connect(ctx context.Context) (*member, error) {
 		s := cc.GetState()
 		switch s {
 		case connectivity.Ready:
+			open = true
 			return m, nil
 		case connectivity.TransientFailure, connectivity.Shutdown:
 			cancel(errNoPreface)
 		case connectivity.Idle, connectivity.Connecting:
 		}
 		if !cc.WaitForStateChange(ready, s) {
-			m.close()
 			return nil, &PrefaceError{err: context.Cause(ready)}
 		}
 	}
@@ -409,26 +458,35 @@ func (p *Pool) dropLocked(m *member) {
 
 // leave takes m out of the pool and closes it once its last call ended.
 func (p *Pool) leave(m *member) {
-	p.mu.Lock()
-	p.dropLocked(m)
-	idle := m.placed == 0
-	p.mu.Unlock()
-	if idle {
+	if p.drop(m) {
 		m.quit()
 	}
 }
 
+// drop takes m out of the pool, and reports whether its last call ended.
+func (p *Pool) drop(m *member) (idle bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.dropLocked(m)
+	return m.placed == 0
+}
+
 // settle takes back a call's place on m.
 func (p *Pool) settle(m *member) {
-	p.mu.Lock()
-	m.placed--
-	p.serveLocked()
-	over := m.leaving && m.placed == 0
-	p.restLocked(m)
-	p.mu.Unlock()
-	if over {
+	if p.settled(m) {
 		m.quit()
 	}
+}
+
+// settled is settle but for the end of the connection: it reports that the connection is
+// to be closed.
+func (p *Pool) settled(m *member) (over bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	m.placed--
+	p.serveLocked()
+	p.restLocked(m)
+	return m.leaving && m.placed == 0
 }
 
 // restLocked starts the idle time of a connection without a call.
@@ -446,13 +504,19 @@ func (p *Pool) restLocked(m *member) {
 
 // expire closes a connection whose idle time is over.
 func (p *Pool) expire(m *member) {
-	p.mu.Lock()
-	over := m.placed == 0 && !m.leaving && !p.o.Clock.Now().Before(m.restEnd)
-	if over {
-		p.dropLocked(m)
-	}
-	p.mu.Unlock()
-	if over {
+	defer goroutine.Catch(m.c.broke)
+	if p.rested(m) {
 		m.quit()
 	}
+}
+
+// rested takes m out of the pool when its idle time is over, and reports whether it is.
+func (p *Pool) rested(m *member) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if m.placed > 0 || m.leaving || p.o.Clock.Now().Before(m.restEnd) {
+		return false
+	}
+	p.dropLocked(m)
+	return true
 }

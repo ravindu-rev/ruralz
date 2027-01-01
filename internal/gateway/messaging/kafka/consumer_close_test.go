@@ -211,17 +211,18 @@ func TestConsumerClosesAfterWork(t *testing.T) {
 // without that.
 func TestConsumerClosesAfterAPanic(t *testing.T) {
 	bubble(t, 1, topics(1, "orders"), func(t *testing.T, r *rig) {
+		r.falls = true
 		n := r.join()
 		n.connected()
 		n.c.with(func() { n.c.room = nil }) // for who beats time
-		r.until("fallen", func() bool { return len(n.logged()) > 0 })
+		n.fallen()
 		began := time.Now()
 		n.close(0)
 		if took := time.Since(began); took >= messaging.Reconnect().Least {
 			t.Errorf("it closes after %v, want at once", took)
 		}
-		if got := n.logged(); len(got) != 1 {
-			t.Errorf("the log says %+v, want one line", got)
+		if got := n.panics.Count(); got != 1 {
+			t.Errorf("the consumer told of %d panics, want 1", got)
 		}
 	})
 }

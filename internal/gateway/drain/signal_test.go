@@ -7,8 +7,14 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 // fakeSignals records what notify registers, stops and ignores.
@@ -50,7 +56,7 @@ func TestNotifyForwardsStopSignals(t *testing.T) {
 	f := &fakeSignals{}
 	r := newRig(t)
 	r.run(t.Context())
-	stop := notify(r.d, f.hooks())
+	stop := notify(r.d, unheard(t), f.hooks())
 	f.mu.Lock()
 	registered, ignored, ch := slices.Clone(f.registered), slices.Clone(f.ignored), f.ch
 	f.mu.Unlock()
@@ -74,4 +80,41 @@ func TestNotifyForwardsStopSignals(t *testing.T) {
 	if f.stops != 1 {
 		t.Errorf("unregistered %d times, want 1", f.stops)
 	}
+}
+
+// unheard fails the test when the forwarding panics.
+func unheard(t *testing.T) func(goroutine.Fault) {
+	return func(f goroutine.Fault) { t.Errorf("the forwarding panicked: %v", f) }
+}
+
+// brokenClock is a clock whose readings panic once broken is set.
+type brokenClock struct {
+	*clocktest.Fake
+	broken atomic.Bool
+}
+
+func (c *brokenClock) Now() time.Time {
+	if c.broken.Load() {
+		goroutinetest.Panic()
+	}
+	return c.Fake.Now()
+}
+
+// TestNotifyFaultIsHeard has the forwarding of a stop signal panic: its owner hears
+// of it, with the Drainer free for what the owner does next, and stop returns.
+func TestNotifyFaultIsHeard(t *testing.T) {
+	f := &fakeSignals{}
+	clk := &brokenClock{}
+	r := newRig(t, func(r *rig, c *Config) { clk.Fake, c.Clock = r.clk, clk })
+	heard := make(chan goroutine.Fault, 1)
+	stop := notify(r.d, func(f goroutine.Fault) {
+		clk.broken.Store(false)
+		r.d.Fail(f.Err())
+		heard <- f
+	}, f.hooks())
+	clk.broken.Store(true)
+	f.ch <- syscall.SIGTERM
+	fault := recv(t, "the fault", heard)
+	goroutinetest.Check(t, &fault)
+	stop()
 }

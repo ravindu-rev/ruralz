@@ -6,7 +6,6 @@ package eventsource
 import (
 	"errors"
 	"fmt"
-	"runtime/debug"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -15,6 +14,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -87,14 +87,14 @@ var errNoRoom = errors.New("limits.maxBufferedBytes has no room for maxFetchByte
 func (s *source) open(snap *snapshot.Snapshot, src *snapshot.EventSource, asks asks) (c *consumer, err error) {
 	opened := &consumer{s: s, reads: readsOf(src), asks: asks, stripe: s.e.c.Snapshots.ConnStripe(), leaves: make(chan struct{})}
 	defer func() {
-		if v := recover(); v != nil {
-			s.log.fault(v, debug.Stack())
-			c, err = nil, errFault
-		}
 		if err != nil {
 			opened.giveBack()
 		}
 	}()
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		c, err = nil, errFault
+		s.log.fault(f)
+	})
 	open := s.e.c.Consumers[src.Protocol]
 	if open == nil {
 		return nil, fmt.Errorf("the Node has no consumer for the protocol %s", src.Protocol)
@@ -112,7 +112,7 @@ func (s *source) open(snap *snapshot.Snapshot, src *snapshot.EventSource, asks a
 		MaxValueBytes: snap.Gateway.Limits.MaxRequestBodyBytes, MaxHeaderBytes: snap.Gateway.Limits.MaxRequestHeaderBytes,
 		Work: opened.work, Dropped: opened.dropped, Logger: s.log.log,
 	}
-	sub.OnState = opened.onState
+	sub.OnState, sub.OnRecover = opened.onState, s.log.fault
 	if opened.client, err = open(sub); err != nil {
 		return nil, err
 	}
@@ -128,7 +128,7 @@ func (c *consumer) onState(st messaging.State) {
 // dropped implements ingress.Subscription.Dropped. Nobody gets the message, so that is its
 // end.
 func (c *consumer) dropped(topic string, size int64) {
-	defer c.recovered()
+	defer goroutine.Catch(c.s.log.fault)
 	c.s.metrics.Load().Messages[emit.IngressDropped].Add(c.stripe, 1)
 	c.s.log.dropped(topic, size)
 }
@@ -164,22 +164,15 @@ func (c *consumer) fits(snap *snapshot.Snapshot) bool {
 // close closes the client, whose messages that are at work have until then, and gives back
 // what c had, also when the client has a fault.
 func (c *consumer) close(then time.Time) {
-	defer c.recovered()
+	defer goroutine.Catch(c.s.log.fault)
 	defer func() {
 		c.gone.Store(true)
 		c.s.look(false)
 	}()
 	defer c.giveBack()
-	defer c.recovered()
+	defer goroutine.Catch(c.s.log.fault)
 	close(c.leaves)
 	c.s.e.close(c, then)
-}
-
-// recovered is deferred, and ends a panic of the function that defers it.
-func (c *consumer) recovered() {
-	if v := recover(); v != nil {
-		c.s.log.fault(v, debug.Stack())
-	}
 }
 
 // giveBack gives back what c has of the Node.

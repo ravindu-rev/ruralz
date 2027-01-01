@@ -14,6 +14,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/lkg"
 	"github.com/ravindu-rev/ruralz/internal/gateway/rollout"
 	"github.com/ravindu-rev/ruralz/internal/gateway/source"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -333,16 +335,18 @@ func (l *Loader) writeDelivered(ctx context.Context, lock *nodedir.Lock) {
 		l.mismatched(ctx, rev.Digest, "the active Revision in memory")
 		return
 	case active:
-		if err = l.keep(ctx); err != nil {
-			break
-		}
-		held := rec
-		if promoted {
-			held = rec.WithPromotion(promotion)
-		}
-		err = l.cfg.LKG.WriteDelivered(lock, rev, held, promoted)
+		err = l.tryWrite(func() error {
+			if err := l.keep(ctx); err != nil {
+				return err
+			}
+			held := rec
+			if promoted {
+				held = rec.WithPromotion(promotion)
+			}
+			return l.cfg.LKG.WriteDelivered(lock, rev, held, promoted)
+		})
 	case resigned:
-		err = l.cfg.LKG.UpdatePromotion(lock, last, promotion)
+		err = l.tryWrite(func() error { return l.cfg.LKG.UpdatePromotion(lock, last, promotion) })
 	default:
 		return
 	}
@@ -365,15 +369,20 @@ func (l *Loader) writeDelivered(ctx context.Context, lock *nodedir.Lock) {
 // reports each digest that no longer matches, which the Nack of RZ-CFG-027
 // without a nonce carries. A file of the active Revision is written again
 // from memory at once; a damaged active form waits for the Snapshot that
-// reconciles it.
+// reconciles it. A panic of the reading of lkg/ is a failed reading.
 func (l *Loader) rehash(ctx context.Context) {
 	l.mu.Lock()
 	rev := l.active
 	l.mu.Unlock()
 	memory := !rev.Digest.IsZero() && revision.Sum(rev.Content) != rev.Digest
-	files, err := l.cfg.LKG.Rehash()
+	var files []revision.Digest
+	err := goroutine.Try(func() (err error) {
+		files, err = l.cfg.LKG.Rehash()
+		return err
+	})
 	if err != nil {
-		l.log.WarnContext(ctx, "Last-Known-Good files could not all be re-hashed", catalog.KeyError, err.Error())
+		l.log.WarnContext(ctx, "Last-Known-Good files could not all be re-hashed",
+			append([]any{catalog.KeyError, err.Error()}, faultlog.Of(err)...)...)
 	}
 	var bad []revision.Digest
 	if memory {

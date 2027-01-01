@@ -14,6 +14,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -135,11 +136,7 @@ func (s *sender) stir() {
 
 // send is the goroutine of s.
 func (p *publisher) send(ctx context.Context, s *sender) {
-	defer func() {
-		if v := recover(); v != nil {
-			_ = p.fell(s, v)
-		}
-	}()
+	defer goroutine.Catch(func(f goroutine.Fault) { _ = p.fell(s, f) })
 	t := p.clk.NewTimer(time.Hour)
 	defer t.Stop()
 	for {

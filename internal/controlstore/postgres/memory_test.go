@@ -700,6 +700,7 @@ func (a *access) dropOldMail(ctx context.Context, age time.Duration) error {
 }
 
 func (a *access) close() {
+	_, _ = a.fate("close")
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.closed = true

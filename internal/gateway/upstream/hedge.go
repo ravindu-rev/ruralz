@@ -6,11 +6,8 @@ package upstream
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
-	"runtime/debug"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -22,6 +19,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/balance"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -109,12 +108,17 @@ func (ls *legState) hedgeLater(ctx context.Context, end *attemptEnd) {
 
 // onHedge is the timer's function: it starts the race, on a goroutine of its own. It
 // does nothing when the first attempt is being answered, when it runs late for another
-// leg of the same state, or when the Upstream has one Endpoint alone.
+// leg of the same state, or when the Upstream has one Endpoint alone. After a panic the
+// first attempt goes on alone.
 func (ls *legState) onHedge() {
 	h := &ls.hedge
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.ctx == nil || h.race != nil || ls.u.rt.m.clk.Now().Before(h.due) || ls.u.bal.bal.Len() < 2 {
+	if h.ctx == nil || h.race != nil {
+		return
+	}
+	defer goroutine.Catch(func(f goroutine.Fault) { ls.u.rt.m.hedgeBroke(h.ctx, ls.u.name, f) })
+	if ls.u.rt.m.clk.Now().Before(h.due) || ls.u.bal.bal.Len() < 2 {
 		return
 	}
 	r := newRace(ls, h.first)
@@ -230,7 +234,7 @@ type race struct {
 	// first attempt has ended.
 	gen *filter.Response
 	// fault is the panic that the leg waits for in the place of an outcome.
-	fault *snapshot.Fault
+	fault *goroutine.Fault
 
 	// The rest is the hedge's own: its timing and end, the Endpoint, whose health
 	// follows it when tracked says so, and the leg as its Policies see it.
@@ -285,13 +289,11 @@ func newRace(ls *legState, first *resilience.Deadline) *race {
 // the leg.
 func (r *race) run(ctx context.Context) {
 	defer r.m.hedges.done()
+	// A panic where broke gives back what the hedge had is one of the hedge alone.
+	defer goroutine.Catch(func(f goroutine.Fault) { r.m.hedgeBroke(ctx, r.upstream, f) })
 	r.hs = r.m.getLeg()
 	defer r.m.putLeg(r.hs)
-	defer func() {
-		if v := recover(); v != nil {
-			r.broke(ctx, v)
-		}
-	}()
+	defer goroutine.Catch(func(f goroutine.Fault) { r.broke(ctx, f) })
 	sctx, req, ok := r.start(ctx)
 	if !ok {
 		return
@@ -417,9 +419,9 @@ func (r *race) judge(ctx, sctx context.Context, resp *http.Response, err error) 
 // hand leaves the end of the hedge to the leg. The first attempt is over for that: its
 // round trip, or what the leg still reads of an answer that it does not return.
 func (r *race) hand() {
+	defer close(r.ended)
 	r.state = hedgeHanded
 	r.first.Cancel()
-	close(r.ended)
 }
 
 // settle goes on with the leg after the round trip of its first attempt, for which r
@@ -511,7 +513,7 @@ func (r *race) take(end *attemptEnd) attemptOutcome {
 	r.turn.Lock()
 	defer r.turn.Unlock()
 	if r.fault != nil {
-		panic(*r.fault)
+		r.fault.Raise()
 	}
 	r.taken = true
 	r.ls.lastAttempt, *r.ls.fleg = r.last, r.fleg
@@ -593,19 +595,16 @@ func (r *race) close() {
 	}
 }
 
-// broke ends the hedge after the panic v, a fault of the Node. It is the request's
+// broke ends the hedge after the panic f, a fault of the Node. It is the request's
 // fault when the leg waits for the hedge, which panics with it in turn. Otherwise the
-// first attempt goes on, and the log has the fault.
-func (r *race) broke(ctx context.Context, v any) {
-	f, ok := v.(snapshot.Fault)
-	if !ok {
-		f = snapshot.Fault{Value: v, Stack: debug.Stack()}
-	}
+// first attempt goes on, and the log has the fault. What the hedge held goes back last,
+// since the leg waits for nothing of that.
+func (r *race) broke(ctx context.Context, f goroutine.Fault) {
 	r.turn.Lock()
 	defer r.turn.Unlock()
 	if r.state != hedgeHanded {
-		r.hs.ha.Cancel()
-		r.end.finish()
+		defer r.end.finish()
+		defer r.hs.ha.Cancel()
 	}
 	switch {
 	case r.over:
@@ -618,10 +617,12 @@ func (r *race) broke(ctx context.Context, v any) {
 	case r.state == hedgeSent:
 		r.state = hedgeFailed
 	}
-	r.m.log.LogAttrs(ctx, slog.LevelError, "hedge panic recovered",
-		slog.String(catalog.KeyUpstream, r.upstream),
-		slog.String(catalog.KeyPanicType, fmt.Sprintf("%T", f.Value)),
-		slog.String(catalog.KeyStack, string(f.Stack)))
+	r.m.hedgeBroke(ctx, r.upstream, f)
+}
+
+// hedgeBroke logs the panic of a hedge that an Upstream's leg goes on without.
+func (m *Manager) hedgeBroke(ctx context.Context, upstream string, f goroutine.Fault) {
+	m.log.ErrorContext(ctx, "hedge panic recovered", append([]any{catalog.KeyUpstream, upstream}, faultlog.Attrs(f)...)...)
 }
 
 // headers records that the header of the answer to the hedge, a unary call, has come:

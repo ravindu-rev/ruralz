@@ -6,13 +6,11 @@ package mirror
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
-	"runtime/debug"
 	"sync"
 	"time"
 
@@ -20,6 +18,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -352,17 +352,14 @@ type leg struct {
 
 // run sends the leg on its goroutine, within the Route deadline: once a
 // streamed body's copy completed, one attempt to the mirror's Upstream,
-// whose result it counts.
+// whose result it counts. A leg that panics has failed, and ends alone
+// (docs/architecture/03-data-plane.md "Goroutines").
 func (l *leg) run(ctx context.Context) {
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		l.r.log.ErrorContext(ctx, "mirror leg panic recovered", append([]any{catalog.KeyUpstream, l.m.Upstream}, faultlog.Attrs(f)...)...)
+	})
 	result := emit.MirrorFailed
-	defer func() {
-		if v := recover(); v != nil {
-			l.r.log.ErrorContext(ctx, "mirror leg panic recovered", catalog.KeyUpstream, l.m.Upstream,
-				catalog.KeyPanicType, fmt.Sprintf("%T", v), catalog.KeyStack, string(debug.Stack()))
-			result = emit.MirrorFailed
-		}
-		l.end(result)
-	}()
+	defer func() { l.end(result) }()
 	if !l.deadline.IsZero() {
 		t := l.r.clk.AfterFuncAt(l.deadline, func() { l.cancel(context.DeadlineExceeded) })
 		defer t.Stop()
@@ -404,23 +401,24 @@ func (l *leg) request(ctx context.Context) *http.Request {
 	return req.WithContext(ctx)
 }
 
-// end counts the leg's result and gives back what it holds.
+// end counts the leg's result and gives back what it holds, also after a panic of
+// the count.
 func (l *leg) end(result int) {
+	defer l.free()
 	count(l.m, result, l.stripe)
-	l.free()
 }
 
 // free gives back what the leg holds: its slot, its share of the body copy, its
-// pin and its context.
+// pin and its context. A panic in one of these steps leaves none of the others out.
 func (l *leg) free() {
-	l.m.InFlight.Add(-1)
-	if cp := l.tmpl.copy; cp != nil {
-		cp.release()
+	if l.cancel != nil {
+		defer l.cancel(nil)
 	}
 	if l.pinned {
-		l.r.pins.Unpin(l.snap, l.stripe, &l.rec)
+		defer l.r.pins.Unpin(l.snap, l.stripe, &l.rec)
 	}
-	if l.cancel != nil {
-		l.cancel(nil)
+	if cp := l.tmpl.copy; cp != nil {
+		defer cp.release()
 	}
+	l.m.InFlight.Add(-1)
 }

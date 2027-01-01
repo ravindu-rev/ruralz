@@ -1022,6 +1022,7 @@ const (
 	KeyReason       = "reason"
 	KeyPhase        = "phase"
 	KeyPanicType    = "panic_type"
+	KeyPanicText    = "panic_text" // of an error that the Go runtime raised
 	KeyStack        = "stack"
 	KeyErrorType    = "error_type"
 	KeyMetric       = "metric" // a metric family name

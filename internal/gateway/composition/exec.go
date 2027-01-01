@@ -20,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -40,12 +41,10 @@ const (
 func (r *run) exec(ctx context.Context, i int) {
 	st, res := &r.c.steps[i], &r.res[i]
 	res.executed = true
-	defer func() {
-		if v := recover(); v != nil {
-			r.logPanic(ctx, st, v)
-			r.fail(ctx, i, errcode.Wrap(CodeStepFailed, errPanic), nil, failOwn)
-		}
-	}()
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		r.logPanic(ctx, st, f)
+		r.fail(ctx, i, errcode.Wrap(CodeStepFailed, errPanic), nil, failOwn)
+	})
 	path, query, kind, err := r.target(ctx, st)
 	if err != nil {
 		r.fail(ctx, i, err, nil, kind)
@@ -153,12 +152,10 @@ func (r *run) target(ctx context.Context, st *step) (path, query string, kind fa
 // evalPath evaluates a step's pathExpression; a fault in the evaluation is
 // a runtime error.
 func (r *run) evalPath(ctx context.Context, st *step) (s string, err error) {
-	defer func() {
-		if v := recover(); v != nil {
-			r.logPanic(ctx, st, v)
-			s, err = "", errPanic
-		}
-	}()
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		r.logPanic(ctx, st, f)
+		s, err = "", errPanic
+	})
 	return st.pathExpr.EvalString(&r.vars)
 }
 

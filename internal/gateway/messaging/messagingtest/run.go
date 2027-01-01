@@ -17,6 +17,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -24,7 +26,7 @@ import (
 type Bench struct {
 	// Open is the client's.
 	Open messaging.Open
-	// Producer reaches the broker, with acks all. Run sets OnState.
+	// Producer reaches the broker, with acks all. Run sets OnState and OnFault.
 	Producer messaging.Producer
 	// Clock is the clock of Producer.
 	Clock *clocktest.Fake
@@ -67,6 +69,8 @@ func Run(t *testing.T, bench func(t *testing.T) *Bench) {
 		{"a closing client waits for the messages under way", closes},
 		{"a closing client gives up at the end of its context", givesUp},
 		{"acks none waits for no confirmation", waitsForNobody},
+		{"a client goes on after a panic at a message", goesOnAfterAPanic},
+		{"a client tells of a panic after which it connects no more", tellsOfAPanic},
 	} {
 		t.Run(tc.name, func(t *testing.T) { tc.run(t, bench(t)) })
 	}
@@ -88,6 +92,12 @@ type client struct {
 
 func open(t *testing.T, b *Bench) *client {
 	t.Helper()
+	return openWith(t, b, func(messaging.State) {})
+}
+
+// openWith opens a client whose OnState ends with then.
+func openWith(t *testing.T, b *Bench, then func(s messaging.State)) *client {
+	t.Helper()
 	c := &client{b: b, told: make(chan struct{})}
 	p := b.Producer
 	p.OnState = func(s messaging.State) {
@@ -96,6 +106,7 @@ func open(t *testing.T, b *Bench) *client {
 		c.states = append(c.states, s)
 		close(c.told)
 		c.told = make(chan struct{})
+		then(s)
 	}
 	pub, err := b.Open(p)
 	if err != nil {
@@ -473,6 +484,77 @@ func givesUp(t *testing.T, b *Bench) {
 	}
 	if p.end(t) == nil {
 		t.Error("Publish succeeded without a confirmation")
+	}
+}
+
+// goesOnAfterAPanic has the connection panic as the client writes a message, with a value
+// that stands for a part of it. That costs the client the connection and what is under
+// way on it, as any other loss does. It tells of the panic once, and nobody gets the value.
+func goesOnAfterAPanic(t *testing.T, b *Bench) {
+	if b.Producer.Dial == nil {
+		return // The broker in memory has no connection.
+	}
+	panics := Hear(&b.Producer.Connection)
+	Spoil(&b.Producer.Connection)
+	c := open(t, b)
+	c.connected(t)
+	p := c.publish(t.Context(), b.message(goroutinetest.Value))
+	if b.Repeats {
+		b.Start() // Its time goes on for the next connection.
+		if err := p.end(t); err != nil {
+			t.Errorf("Publish = %v, want that the message arrives over the next connection", err)
+		}
+	} else {
+		if k, _ := kindOf(p.end(t)); k != resilience.KindReset {
+			t.Errorf("Publish = %v, want a reset", p.err)
+		}
+		c.await(t, "away", func(s messaging.State) bool { return !s.Connected })
+		c.connected(t)
+	}
+	if err := c.publish(t.Context(), b.message("next")).end(t); err != nil {
+		t.Errorf("Publish over the next connection = %v", err)
+	}
+	c.Close(t.Context())
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	panics.Once(t, p.err, c.states)
+}
+
+// tellsOfAPanic has the goroutine that connects panic as it tells that the broker is
+// away. OnFault hears of it, and a message that comes after that finds no connection,
+// though the broker is back.
+func tellsOfAPanic(t *testing.T, b *Bench) {
+	b.Stop()
+	faults := make(chan goroutine.Fault, 2)
+	b.Producer.OnFault = func(f goroutine.Fault) { faults <- f }
+	c := openWith(t, b, func(messaging.State) { goroutinetest.Panic() })
+	c.await(t, "away", func(s messaging.State) bool { return s.Err != nil })
+	select {
+	case f := <-faults:
+		goroutinetest.Check(t, &f)
+	case <-time.After(patience):
+		t.Fatal("OnFault never heard of the panic")
+	}
+	b.Start()
+	p := c.publish(t.Context(), b.message("late"))
+	for deadline, over := time.After(patience), false; !over; {
+		select {
+		case <-p.ended:
+			over = true
+		case <-time.After(5 * time.Millisecond):
+			b.Clock.Advance(b.Producer.ConnectTimeout)
+		case <-deadline:
+			t.Fatal("the publish never ended")
+		}
+	}
+	if k, _ := kindOf(p.end(t)); k != resilience.KindConnect {
+		t.Errorf("Publish = %v, want a connect error", p.err)
+	}
+	goroutinetest.Within(t, "Close", func() { c.Close(t.Context()) })
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(faults) != 0 || len(c.states) != 1 {
+		t.Errorf("the client told of %d panics more and of the states %+v, want nothing after the first", len(faults), c.states)
 	}
 }
 

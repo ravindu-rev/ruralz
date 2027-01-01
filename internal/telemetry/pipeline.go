@@ -28,6 +28,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/tracing"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
 )
@@ -197,7 +198,7 @@ func (r *Runtime) newPipeline(ctx context.Context, s Settings) (*pipeline, error
 	reader := p.meterProvider(r)
 	p.push = newMetricPusher(reader,
 		&releasingExporter{Exporter: metrics, inner: r.meter.Producer(), report: report(signalMetrics), retry: retry},
-		r.clk, r.metricInterval)
+		r.clk, r.metricInterval, r.running.Fail)
 	logs, err := otlploggrpc.New(ctx,
 		otlploggrpc.WithGRPCConn(conn), otlploggrpc.WithTimeout(0),
 		otlploggrpc.WithRetry(otlploggrpc.RetryConfig{Enabled: false}),
@@ -205,7 +206,7 @@ func (r *Runtime) newPipeline(ctx context.Context, s Settings) (*pipeline, error
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("telemetry: OTLP log exporter: %w", err), spans.Shutdown(ctx), p.push.shutdown(ctx), p.mp.Shutdown(ctx), conn.Close())
 	}
-	p.proc = newLogProcessor(&retryingLogs{Exporter: logs, retry: retry}, r.clk, &r.drops, report(signalLogs))
+	p.proc = newLogProcessor(&retryingLogs{Exporter: logs, retry: retry}, r.clk, &r.drops, report(signalLogs), r.running.Fail)
 	p.loggerProvider(r)
 	p.access = &accessBridge{p: p.proc}
 	return p, nil
@@ -247,14 +248,21 @@ func (p *pipeline) provide(ctx context.Context, r *Runtime) error {
 // closes the connection and stops following the TLS secrets. The span
 // exporter is shut down by its owner first. The logs are flushed before
 // the provider shuts down, since a queued access record is encoded through
-// the provider, which emits nothing once it stops.
+// the provider, which emits nothing once it stops. A panic of one step is its
+// error.
 func (p *pipeline) shutdown(ctx context.Context) error {
 	p.current.Store(false)
-	err := errors.Join(p.push.shutdown(ctx), p.mp.Shutdown(ctx), p.lp.ForceFlush(ctx), p.lp.Shutdown(ctx), p.conn.Close())
+	var errs []error
+	for _, step := range []func(context.Context) error{
+		p.push.shutdown, p.mp.Shutdown, p.lp.ForceFlush, p.lp.Shutdown,
+		func(context.Context) error { return p.conn.Close() },
+	} {
+		errs = append(errs, goroutine.Try(func() error { return step(ctx) }))
+	}
 	if p.tls != nil {
 		p.tls.Close()
 	}
-	return err
+	return errors.Join(errs...)
 }
 
 // metricPusher pushes the collection /metrics reads to the OTLP metric
@@ -277,14 +285,15 @@ type metricPusher struct {
 }
 
 // newMetricPusher starts the push loop. The timer exists before the loop
-// runs, so a clock advanced right after construction still fires it.
-func newMetricPusher(reader *sdkmetric.ManualReader, exp *releasingExporter, clk clock.Clock, interval time.Duration) *metricPusher {
+// runs, so a clock advanced right after construction still fires it. fault hears
+// of a panic that ends the loop.
+func newMetricPusher(reader *sdkmetric.ManualReader, exp *releasingExporter, clk clock.Clock, interval time.Duration, fault func(goroutine.Fault)) *metricPusher {
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &metricPusher{
 		reader: reader, exp: exp, clk: clk, interval: interval, timer: clk.NewTimer(interval),
 		stop: make(chan struct{}), done: make(chan struct{}), ctx: ctx, cancel: cancel,
 	}
-	go m.run()
+	goroutine.Go(m.run, fault)
 	return m
 }
 
@@ -313,12 +322,16 @@ func (m *metricPusher) setReader(reader *sdkmetric.ManualReader) {
 	m.mu.Unlock()
 }
 
-// pushNow collects once and exports the collection within ctx.
+// pushNow collects once and exports the collection within ctx. A panic of the
+// collection is a failed export.
 func (m *metricPusher) pushNow(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var rm metricdata.ResourceMetrics
-	if err := m.reader.Collect(ctx, &rm); err != nil {
+	if err := goroutine.Try(func() error { return m.reader.Collect(ctx, &rm) }); err != nil {
+		if _, ok := errors.AsType[goroutine.Fault](err); ok {
+			m.exp.report(err)
+		}
 		return fmt.Errorf("telemetry: metric collection: %w", err)
 	}
 	return m.exp.Export(ctx, &rm)

@@ -79,7 +79,7 @@ func (d *dialer) open(ctx context.Context, address string, l *line, s side) erro
 	if err != nil {
 		return err
 	}
-	l.wire = wire.New(over, over, nil)
+	l.wire = wire.New(d.Connection, over, over, nil)
 	l.watch = &watch{from: l.wire, takes: d.takes, largest: d.largest, to: s}
 	err = wire.Exchange(ctx, d.Connection, l.wire.Fail, func() error {
 		lib := paho.NewClient(paho.ClientConfig{
@@ -138,7 +138,7 @@ type handed struct {
 
 // Read implements net.Conn.
 func (h handed) Read(p []byte) (n int, err error) {
-	wire.Guard(func() { n, err = h.watch.Read(p) }, h.Fail)
+	h.Guard(func() { n, err = h.watch.Read(p) })
 	if err != nil {
 		h.Fail(err)
 	}
@@ -163,7 +163,7 @@ type book struct {
 
 // PacketReceived implements session.SessionManager.
 func (b book) PacketReceived(p *packets.ControlPacket, _ chan<- *packets.Publish) (err error) {
-	wire.Guard(func() { err = b.side.hear(p.Content) }, b.over.Fail)
+	b.over.Guard(func() { err = b.side.hear(p.Content) })
 	return err
 }
 
@@ -221,7 +221,7 @@ func (pinger) PacketSent() {}
 func (pinger) PacketReceived() {}
 
 // PingResp implements paho.Pinger.
-func (p pinger) PingResp() { wire.Guard(p.side.ponged, p.over.Fail) }
+func (p pinger) PingResp() { p.over.Guard(p.side.ponged) }
 
 // SetDebug implements paho.Pinger.
 func (pinger) SetDebug(log.Logger) {}

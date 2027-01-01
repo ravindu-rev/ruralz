@@ -7,8 +7,9 @@ import (
 	"context"
 	"fmt"
 	"runtime/debug"
-	"sync"
 	"sync/atomic"
+
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // workPanic is a panic raised by a unit of work, carried to the goroutine
@@ -31,6 +32,10 @@ func (p *workPanic) Unwrap() error {
 	err, _ := p.value.(error)
 	return err
 }
+
+// Fault returns the panic value and the stack of the goroutine that panicked
+// (goroutine.Recovered).
+func (p *workPanic) Fault() (value any, stack []byte) { return p.value, p.stack }
 
 // capture calls fn and returns the panic it raised, or its error.
 func capture(fn func() error) (wp *workPanic, err error) {
@@ -74,7 +79,7 @@ func run(ctx context.Context, n, workers int, fn func(worker, i int) error) erro
 	panics := make([]*workPanic, n)
 	var next atomic.Int64
 	var failed atomic.Bool
-	var wg sync.WaitGroup
+	var wg goroutine.Group
 	for w := range min(workers, n) {
 		wg.Go(func() {
 			for !failed.Load() {

@@ -16,6 +16,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -365,7 +367,12 @@ func (d *Drainer) kick() {
 // the boot drains at once: the timeline counts from the trigger. Later
 // calls wait for the first and return its code.
 func (d *Drainer) Run(ctx context.Context) int {
-	d.once.Do(func() { d.code = d.run(ctx) })
+	d.once.Do(func() {
+		// A panic between the actions ends the Drain there.
+		d.code = setting.ExitRuntime
+		defer d.caught(ctx, "drain")
+		d.code = d.run(ctx)
+	})
 	return d.code
 }
 
@@ -516,6 +523,7 @@ func (d *Drainer) finish(ctx context.Context, deadline time.Time) int {
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
+		defer d.caught(ctx, "end the work")
 		d.endWork(ectx, deadline)
 	}()
 	bound := d.clk.NewTimerAt(deadline.Add(EndBound))
@@ -567,6 +575,7 @@ func (d *Drainer) step(ctx context.Context, s Step, latest time.Time) <-chan str
 	go func() {
 		defer close(over)
 		defer end()
+		defer d.caught(sctx, s.Name)
 		d.safely(sctx, s.Name, s.Run)
 	}()
 	select {
@@ -626,23 +635,28 @@ func (d *Drainer) endWork(ctx context.Context, deadline time.Time) {
 }
 
 // safely runs one action of the Drain and reports whether it succeeded: an
-// error is logged and the Drain goes on; a panic is logged with the step's
-// name, makes the exit code setting.ExitRuntime, and the Drain goes on.
+// error is logged, a panic caught, and the Drain goes on.
 func (d *Drainer) safely(ctx context.Context, name string, f func(context.Context) error) (ok bool) {
-	defer func() {
-		if v := recover(); v != nil {
-			d.mu.Lock()
-			d.failed = true
-			d.mu.Unlock()
-			d.log.ErrorContext(ctx, "drain step panicked", "step", name, catalog.KeyError, fmt.Sprint(v))
-			ok = false
-		}
-	}()
+	defer d.caught(ctx, name)
 	if err := f(ctx); err != nil {
 		d.log.WarnContext(ctx, "drain step failed", "step", name, catalog.KeyError, err.Error())
 		return false
 	}
 	return true
+}
+
+// caught, deferred around an action of the Drain, keeps a panic of the action
+// from the Drain: it is logged with the action's name and the stack of its place,
+// and makes the exit code setting.ExitRuntime.
+func (d *Drainer) caught(ctx context.Context, name string) {
+	f := goroutine.Recovered(recover())
+	if f == nil {
+		return
+	}
+	d.mu.Lock()
+	d.failed = true
+	d.mu.Unlock()
+	d.log.ErrorContext(ctx, "drain step panicked", append([]any{"step", name}, faultlog.Attrs(*f)...)...)
 }
 
 // waitUntil waits until at on the clock; false when the Drain jumped to

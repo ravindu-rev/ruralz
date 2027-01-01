@@ -13,11 +13,11 @@ import (
 	"math/big"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/revocation"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -37,7 +37,8 @@ const (
 // Cluster, revokes the certificates of revoked Nodes, signs the feeds anew
 // after the online key or the storeEpoch changed, and collects entries.
 // Every step is computed from committed state, so a new leader goes on
-// where the last one stopped.
+// where the last one stopped. A panic of one half ends the other, and goes on
+// in Lead.
 func (s *Service) Lead(ctx context.Context) {
 	s.leading.Store(true)
 	defer func() {
@@ -45,10 +46,10 @@ func (s *Service) Lead(ctx context.Context) {
 		s.entries.Store(0)
 		s.served.Store(0)
 	}()
-	var wg sync.WaitGroup
-	wg.Go(func() { s.markLoop(ctx) })
+	marks, ctx := goroutine.NewGroup(ctx)
+	defer marks.Stop()
+	marks.Go(func() { s.markLoop(ctx) })
 	s.loop(ctx, keepSpacing, keepIdle, newKeeper(s).step)
-	wg.Wait()
 }
 
 // keeper is what a leader knows of its work during one term.

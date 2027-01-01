@@ -23,11 +23,11 @@ import (
 // once it applied every entry committed before the election do leader
 // services start (ADR-0006 "Consensus").
 func (s *Store) leadershipLoop() {
+	defer s.endLeadership()
 	ch := s.r.LeaderCh()
 	for {
 		select {
 		case <-s.ctx.Done():
-			s.endLeadership()
 			return
 		case isLeader := <-ch:
 			gen := s.endLeadership()
@@ -68,18 +68,26 @@ func (s *Store) becomeLeader(gen uint64) {
 	if s.r.State() != hraft.Leader || s.r.CurrentTerm() != term {
 		return
 	}
-	s.mu.Lock()
-	if s.leadGen != gen || s.halted != nil || s.closed {
-		s.mu.Unlock()
+	lead := s.publish(gen, term)
+	if lead == nil {
 		return
 	}
-	lead := &leadState{term: term, barrier: s.machine.Index(), lost: make(chan struct{})}
-	s.lead = lead
-	close(s.leadChanged)
-	s.leadChanged = make(chan struct{})
-	s.mu.Unlock()
 	s.log.Info("leader services start")
 	s.leaderServices(lead)
+}
+
+// publish publishes the leadership of a term, unless it ended since gen, or the
+// store did.
+func (s *Store) publish(gen, term uint64) *leadState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.leadGen != gen || s.halted != nil || s.closed {
+		return nil
+	}
+	s.lead = &leadState{term: term, barrier: s.machine.Index(), lost: make(chan struct{})}
+	close(s.leadChanged)
+	s.leadChanged = make(chan struct{})
+	return s.lead
 }
 
 // leadership returns the published leadership, or nil.

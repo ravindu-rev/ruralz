@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"runtime/debug"
 	"strings"
 	"sync"
 
@@ -20,6 +19,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/websocket"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	gql "github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/graphql/planner"
 	"github.com/ravindu-rev/ruralz/internal/graphql/supergraph"
@@ -205,14 +206,11 @@ func (f *feeds) failed(ctx context.Context, at string, err error) {
 // errPanic is the cause of a request to a subgraph that a fault of the Node ended.
 var errPanic = errors.New("graphql: the request to the subgraph panicked")
 
-// logPanic records a recovered fault of a request to the subgraph g: the type of
-// the panic's value, never its text, which may hold data of the request, and the
-// stack.
+// logPanic records the recovered fault v of a request to the subgraph g: the type
+// of the panic's value, never its text, which may hold data of the request, and the
+// stack of the goroutine where it happened.
 func (s *Supergraph) logPanic(ctx context.Context, g *subgraph, v any) {
-	s.feeds.log.LogAttrs(ctx, slog.LevelError, "subgraph request panic recovered",
-		slog.String(catalog.KeyResourceKind, string(v1alpha1.KindRoute)),
-		slog.String(catalog.KeyResourceName, s.feeds.route),
-		slog.String(catalog.KeyUpstream, g.upstream),
-		slog.String(catalog.KeyPanicType, fmt.Sprintf("%T", v)),
-		slog.String(catalog.KeyStack, string(debug.Stack())))
+	s.feeds.log.ErrorContext(ctx, "subgraph request panic recovered", append([]any{
+		catalog.KeyResourceKind, string(v1alpha1.KindRoute), catalog.KeyResourceName, s.feeds.route, catalog.KeyUpstream, g.upstream,
+	}, faultlog.Attrs(*goroutine.Recovered(v))...)...)
 }

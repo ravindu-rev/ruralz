@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime"
+	"slices"
 	"sync"
 
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
@@ -53,6 +54,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/forward"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/mirror"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost"
@@ -117,6 +119,9 @@ type node struct {
 	log     *slog.Logger
 	rt      *telemetry.Runtime
 	dir     *nodedir.Dir
+	// stderr gets what the process log no longer takes: a panic after the
+	// Drain's last step.
+	stderr io.Writer
 	// nodeID is the node.id of the data directory at start; id returns the
 	// one the Node has now.
 	nodeID ulid.ULID
@@ -191,7 +196,13 @@ type node struct {
 	holderSrv *handover.Holder
 	succ      *handover.Successor
 	// closers run in reverse order when the Node ends.
-	closers []func()
+	closers []closer
+}
+
+// closer closes one part of the Node that the build opened.
+type closer struct {
+	part  string
+	close func()
 }
 
 // sdnotifyInterval is the watchdog interval the service manager asks for
@@ -222,7 +233,7 @@ func fail(format string, args ...any) *refusal {
 // start builds a Node from its settings and starts it, up to the boot: it
 // returns the Node, or nil and the exit code after writing why to stderr.
 func start(ctx context.Context, p process, clk clock.Clock, s setting.Settings, vars subst.Source, stdout, stderr io.Writer) (*node, int) {
-	n := &node{p: p, clk: clk, s: s, vars: vars, version: buildinfo.Get().Version}
+	n := &node{p: p, clk: clk, s: s, vars: vars, version: buildinfo.Get().Version, stderr: stderr}
 	if r := n.build(ctx, stdout); r != nil {
 		_, _ = fmt.Fprintf(stderr, "ruralzd: %v\n", r.err)
 		if n.log != nil {
@@ -234,26 +245,44 @@ func start(ctx context.Context, p process, clk clock.Clock, s setting.Settings, 
 	return n, ExitOK
 }
 
-// onClose adds f to what the Node runs when it ends, in reverse order.
-func (n *node) onClose(f func()) {
+// onClose adds f, which closes part, to what the Node runs when it ends, in
+// reverse order.
+func (n *node) onClose(part string, f func()) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.closers = append(n.closers, f)
+	n.closers = append(n.closers, closer{part: part, close: f})
 }
 
-// close runs the closers, last added first, once.
-func (n *node) close(ctx context.Context) {
+// close runs the closers, last added first, once, and reports whether each
+// returned: one that panics keeps none of the others from closing.
+func (n *node) close(ctx context.Context) bool {
 	n.mu.Lock()
 	cs := n.closers
 	n.closers = nil
 	n.mu.Unlock()
-	for i := len(cs) - 1; i >= 0; i-- {
-		cs[i]()
+	closed := true
+	for _, c := range slices.Backward(cs) {
+		closed = n.end(ctx, c.part, c.close) && closed
 	}
 	if n.rt != nil {
 		// Flush what the process logged; a Drain already did.
-		_ = n.rt.Shutdown(context.WithoutCancel(ctx))
+		closed = n.end(ctx, "telemetry", func() { _ = n.rt.Shutdown(context.WithoutCancel(ctx)) }) && closed
 	}
+	return closed
+}
+
+// end runs f, a step of the Node's end that stops part, on the goroutine that
+// calls it, and reports whether f returned. A panic goes to the process log,
+// which ends with the Drain, and to standard error.
+func (n *node) end(ctx context.Context, part string, f func()) (returned bool) {
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		if n.log != nil {
+			logPanic(ctx, n.log, part, f)
+		}
+		_, _ = fmt.Fprintf(n.stderr, "ruralzd: %s: %v\n", part, f)
+	})
+	f()
+	return true
 }
 
 // build constructs every part of the Node; on a refusal what it opened is
@@ -426,7 +455,7 @@ func (n *node) takeLock(ctx context.Context) *refusal {
 	if !n.lock.Take(nl) {
 		return fail("%s: the data-directory lock could not be recorded", setting.EnvDataDir)
 	}
-	n.onClose(func() { _ = n.lock.Release() })
+	n.onClose("data-directory lock", func() { _ = n.lock.Release() })
 	rec, err := nodedir.NewHolder(n.nodeID, n.version)
 	if err != nil {
 		n.log.WarnContext(ctx, "holder.json record incomplete", catalog.KeyError, err.Error())
@@ -499,7 +528,7 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	n.stores = manager.New(ctx, manager.Config{
 		Deps: storeDeps, Openers: manager.Openers{Memory: memory.Open, Redis: redis.Open},
 	})
-	n.onClose(func() { _ = n.stores.Close(context.WithoutCancel(ctx)) })
+	n.onClose("state stores", func() { _ = n.stores.Close(context.WithoutCancel(ctx)) })
 	n.budget = body.NewBudget(body.DefaultMaxBufferedBytes, nm.BufferedBytes)
 	n.ups = upstream.NewManager(n.upstreamOptions(guard))
 	n.units = admission.NewUnits(admission.DefaultUnits)
@@ -510,6 +539,7 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	exchanges := exchange.NewPool(n.exchangeDeps(celc))
 	exec := executor.New(executor.Deps{Clock: n.p.wall, Tracer: rt.Tracer(), Logger: rt.Logger(componentFilter)})
 	n.streams = stream.NewRegistry(clk, n.p.rand)
+	n.streams.SetLogger(rt.Logger(componentHandler))
 	n.retirer = retire.New(retire.Config{
 		Clock: clk, Wall: n.p.wall, Logger: rt.Logger(componentRetire), Stripes: meter.Stripes(), NewStripe: meter.NewStripe,
 		RetiredSnapshots: nm.Config.RetiredSnapshots, RetirementEnded: nm.Config.RetirementEnded, Status: rt,
@@ -564,7 +594,7 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	if err != nil {
 		return fail("listeners: %w", err)
 	}
-	n.onClose(func() { _ = n.set.Close() }) //nolint:contextcheck // a closer, run when the Node ends: Set.Close stops every listener at once.
+	n.onClose("listeners", func() { _ = n.set.Close() }) //nolint:contextcheck // a closer, run when the Node ends: Set.Close stops every listener at once.
 	n.store, err = lkg.New(lkg.Config{
 		Dir: n.dir, Version: n.version, MaxBytes: n.pipe.Limits().MaxSourceBytes, Clock: clk,
 		Logger: rt.Logger(componentLKG), Status: rt,
@@ -606,7 +636,7 @@ func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub 
 	if err != nil {
 		return fail("admin socket: %w", err)
 	}
-	n.onClose(func() { _ = n.adminSock.Close() })
+	n.onClose("admin sockets", func() { _ = n.adminSock.Close() })
 	n.watcher, err = n.buildSource(ctx, guard, func(ld source.Load) { loader.Offer(ld) }) //nolint:contextcheck // the source calls its Sink on its own goroutine, after the build.
 	if err != nil {
 		return refuse("configuration source: %w", err)

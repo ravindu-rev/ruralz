@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 const (
@@ -42,7 +44,8 @@ var (
 // the library does not wait for when it closes, so the client counts it. Its
 // methods are safe for concurrent use.
 type lines struct {
-	clk clock.Clock
+	// set is that of the client, which is told of a panic.
+	set *messaging.Connection
 	// watch is told that a connection has ended, and reads the answers to fetches.
 	watch watch
 
@@ -56,8 +59,8 @@ type lines struct {
 	none chan struct{}
 }
 
-func newLines(clk clock.Clock, w watch) *lines {
-	return &lines{clk: clk, watch: w, open: map[*line]struct{}{}, cuts: map[int32]int{}, none: make(chan struct{})}
+func newLines(set *messaging.Connection, w watch) *lines {
+	return &lines{set: set, watch: w, open: map[*line]struct{}{}, cuts: map[int32]int{}, none: make(chan struct{})}
 }
 
 // cut says that node has ended a connection.
@@ -112,16 +115,16 @@ func (ls *lines) add(conn net.Conn) *line {
 	if t, ok := conn.(*tls.Conn); ok {
 		l.under = t.NetConn()
 	}
-	l.bound = ls.clk.AfterFunc(signInTimeout, func() {
+	l.bound = ls.set.Clock.AfterFunc(signInTimeout, func() {
 		l.late.Store(true)
-		_ = l.under.Close()
+		l.shut()
 	})
 	ls.mu.Lock()
 	ls.open[l] = struct{}{}
 	closed := ls.closed
 	ls.mu.Unlock()
 	if closed {
-		_ = l.under.Close()
+		l.shut()
 	}
 	l.listen()
 	return l
@@ -143,7 +146,7 @@ func (ls *lines) close() {
 	ls.settle()
 	ls.mu.Unlock()
 	for _, l := range open {
-		_ = l.under.Close()
+		l.shut()
 	}
 	<-ls.none
 }
@@ -156,6 +159,9 @@ func (ls *lines) close() {
 // The answer to a fetch never reaches the library, which would make room for all of
 // it at once, by the size that the broker tells. The client reads it from the
 // connection as far as it has room, and the library gets an answer without content.
+//
+// The library calls a line on goroutines of its own, and has nobody there who would
+// notice a panic. One of the connection ends that connection, as an error does.
 type line struct {
 	net.Conn
 	ls *lines
@@ -202,18 +208,14 @@ func (l *line) listen() {
 func (l *line) hear(there chan struct{}) {
 	defer l.ls.end()
 	defer close(there)
-	var (
-		n   int
-		err error
-	)
-	defer func() {
-		if v := recover(); v != nil {
-			n, err = 0, fault(v)
-		}
-		l.ahead, l.err = l.buf[:n], err
-		l.broke(err)
-	}()
-	n, err = l.Conn.Read(l.buf[:])
+	defer goroutine.Catch(func(f goroutine.Fault) { l.heard(0, l.ls.set.Panicked(f)) })
+	l.heard(l.Conn.Read(l.buf[:]))
+}
+
+// heard takes the next n bytes, or why nothing more arrives.
+func (l *line) heard(n int, err error) {
+	l.ahead, l.err = l.buf[:n], err
+	l.broke(err)
 }
 
 // broke ends l where nothing more arrives because of err.
@@ -229,9 +231,12 @@ func (l *line) broke(err error) {
 	}
 }
 
+// shut ends the connection at once, without the last words of TLS.
+func (l *line) shut() { _ = l.ls.set.Try(l.under.Close) }
+
 // end ends l, over which nothing can go out any more because of why.
 func (l *line) end(why error) {
-	_ = l.under.Close()
+	l.shut()
 	if !l.over.CompareAndSwap(nil, &why) {
 		return
 	}
@@ -257,14 +262,18 @@ func (l *line) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-func (l *line) Write(p []byte) (int, error) {
+// Write implements net.Conn.
+func (l *line) Write(p []byte) (n int, err error) {
 	if over := l.over.Load(); over != nil {
 		return 0, l.why(*over)
 	}
 	if l.ls.watch.answers != nil && l.node.Load() != nil {
 		l.due.Store(fetchIn(p))
 	}
-	n, err := l.Conn.Write(p)
+	err = l.ls.set.Try(func() (err error) {
+		n, err = l.Conn.Write(p)
+		return err
+	})
 	if err != nil {
 		l.end(err)
 	}
@@ -279,12 +288,13 @@ func (l *line) why(err error) error {
 	return err
 }
 
+// Close implements net.Conn.
 func (l *line) Close() error {
 	l.bound.Stop()
 	closed := net.ErrClosed
 	l.over.CompareAndSwap(nil, &closed)
 	defer l.ls.drop(l)
-	return l.Conn.Close()
+	return l.ls.set.Try(l.Conn.Close)
 }
 
 // asked is a fetch that went out over a line.
@@ -334,11 +344,7 @@ func (l *line) divert(a *asked) {
 
 // hand gives the answer to a to the client.
 func (l *line) hand(a *asked) (err error) {
-	defer func() {
-		if v := recover(); v != nil {
-			err = fault(v)
-		}
-	}()
+	defer goroutine.Catch(func(f goroutine.Fault) { err = l.ls.set.Panicked(f) })
 	from := behind{l}
 	var head [8]byte
 	if _, err := io.ReadFull(from, head[:]); err != nil {

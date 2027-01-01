@@ -24,6 +24,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -32,7 +33,7 @@ import (
 func pipe(t *testing.T, answers func(node int32, version int16, from *io.LimitedReader) error) (l *line, far net.Conn, lost func() []int32) {
 	t.Helper()
 	var all []int32
-	ls := newLines(clock.Real(), watch{lost: func(node int32) { all = append(all, node) }, answers: answers})
+	ls := newLines(&messaging.Connection{Clock: clock.Real()}, watch{lost: func(node int32) { all = append(all, node) }, answers: answers})
 	near, far := net.Pipe()
 	l = ls.add(near)
 	t.Cleanup(func() {
@@ -205,7 +206,7 @@ func TestLineAnswers(t *testing.T) {
 			return err
 		}, io.ErrUnexpectedEOF.Error()},
 		{"an answer of which the client needs no more", answered(id, body), false, func(io.Reader) error { return errEnough }, errEnough.Error()},
-		{"an answer on which the client panics", answered(id, body), false, func(io.Reader) error { panic("a fault") }, "panic: "},
+		{"an answer on which the client panics", answered(id, body), false, func(io.Reader) error { panic("a fault") }, "the client panicked with a value of type string"},
 	} {
 		for _, version := range []int16{11, 18} {
 			for _, piece := range []int{1, 1000} {
@@ -424,6 +425,7 @@ func (c brittle) Read(p []byte) (int, error) {
 // connection ends that connection alone, and not the process.
 func TestPanicWhileReading(t *testing.T) {
 	bubble(t, 1, topics(1, "orders"), func(t *testing.T, r *rig) {
+		r.falls = true
 		bomb := &explosive{}
 		dial := r.set.Dial
 		r.set.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -439,13 +441,12 @@ func TestPanicWhileReading(t *testing.T) {
 		bomb.armed.Store(true)
 		s := r.send("orders", "", "under way")
 		r.failed(s, resilience.KindReset, messaging.ReasonNone)
-		if text := fmt.Sprint(s.err); !strings.Contains(text, "index out of range [3]") || !strings.Contains(text, "kafka.brittle.Read:") {
-			t.Errorf("Publish = %q, want the panic and where it came from", text)
-		}
+		goroutinetest.CheckError(t, s.err)
 		r.must("orders", "", "after")
 		if got, want := values(r.stored()), []string{"before", "under way", "after"}; !slices.Equal(got, want) {
 			t.Errorf("the topic has %q, want %q", got, want)
 		}
 		r.wantStates("connected")
+		r.panics.Once(t, s.err, r.told())
 	})
 }

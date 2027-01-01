@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -558,19 +559,29 @@ func TestNewestHolderSecrets(t *testing.T) {
 
 // TestFetchPanicRecovered checks that a panicking Source fails that fetch
 // with ErrPanic instead of ending the process, and the Registry keeps
-// serving.
+// serving. The log has the stack; neither it nor the error shows the value
+// of the panic, which may hold a secret.
 func TestFetchPanicRecovered(t *testing.T) {
-	h := running(t)
+	h := newHarness(t)
+	log, logged := goroutinetest.NewLog()
+	h.reg.log = log
+	h.start()
 	var once atomic.Bool
 	src := newSource(func(ctx context.Context, n int, s secret.Store, start time.Time) (Credential, error) {
 		if once.CompareAndSwap(false, true) {
-			panic("source failure")
+			goroutinetest.Panic()
 		}
 		return issue(300*time.Second)(ctx, n, s, start)
 	})
 	l := h.acquire(testPolicy, testParams{}, src, nil)
-	if _, _, err := l.Get(t.Context(), emit.NoopExcluder()); !errors.Is(err, ErrPanic) {
-		t.Fatalf("Get = %v, want ErrPanic", err)
+	_, _, err := l.Get(t.Context(), emit.NoopExcluder())
+	if !errors.Is(err, ErrPanic) || reasonOf(err) != emit.RefreshInvalid || strings.Contains(err.Error(), goroutinetest.Value) {
+		t.Fatalf("Get = %v for reason %d, want ErrPanic for %d without the value of the panic", err, reasonOf(err), emit.RefreshInvalid)
+	}
+	h.waitFetches(1)
+	logged.Fault(t, MsgFetchPanicked, "policy="+testPolicy)
+	if n := l.failures.n.Load(); n != 1 || strings.Contains(logged.String(), goroutinetest.Value) || len(logged.Records(MsgFetchFailed)) != 0 {
+		t.Errorf("%d failures counted, want 1; the log is\n%s\nand must hold neither the value of the panic nor a second record", n, logged)
 	}
 	h.clk.Advance(MinFetchInterval)
 	get(t, l.Lease, "c-2")

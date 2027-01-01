@@ -15,6 +15,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // ComponentName is the Registry's filter.Component name.
@@ -114,40 +115,40 @@ func (r *Registry) Acquire(k Key, newSource func() Source, h Holder) *Lease {
 			hd.reasons[i] = nopCounter{}
 		}
 	}
+	l := &Lease{e: r.hold(k, newSource, hd), h: hd}
+	l.lastAge.Store(-1)
+	return l
+}
+
+// hold returns the entry of k, which it creates when there is none, with hd as
+// its newest holder.
+func (r *Registry) hold(k Key, newSource func() Source, hd *holder) *entry {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	e := r.entries[k]
 	if e == nil {
 		e = &entry{reg: r, key: k, src: newSource()}
 		r.entries[k] = e
 	}
-	e.mu.Lock()
-	e.holders = append(e.holders, hd)
-	e.mu.Unlock()
-	r.mu.Unlock()
-	l := &Lease{e: e, h: hd}
-	l.lastAge.Store(-1)
-	return l
+	e.hold(hd)
+	return e
 }
 
 // Run starts the fetches the entries need, a miss's at once and a refresh
 // at its time, each on a goroutine it owns, until ctx is done. It then
 // fails the misses no fetch serves yet, cancels the running fetches and
-// returns nil after they exited; later misses fail at once. A Run while
-// another is active returns ErrRunning.
+// returns nil after they exited; later misses fail at once. A panic where
+// the result of a fetch is recorded goes on in Run. A Run while another is
+// active returns ErrRunning.
 func (r *Registry) Run(ctx context.Context) error {
 	if !r.state.CompareAndSwap(stateIdle, stateRunning) && !r.state.CompareAndSwap(stateStopped, stateRunning) {
 		return ErrRunning
 	}
-	var fetches sync.WaitGroup
-	defer func() {
-		r.state.Store(stateStopped)
-		for _, e := range r.list() {
-			e.abandon(ErrStopped)
-		}
-		fetches.Wait()
-	}()
+	fetches, ctx := goroutine.NewGroup(ctx)
+	defer fetches.Wait()
+	defer r.stop()
 	for {
-		next := r.dispatch(ctx, &fetches)
+		next := r.dispatch(ctx, fetches)
 		var timer clock.Timer
 		var fire <-chan time.Time
 		if !next.IsZero() {
@@ -168,9 +169,18 @@ func (r *Registry) Run(ctx context.Context) error {
 	}
 }
 
+// stop has the misses fail from now on, those included that wait for a fetch Run
+// has not started.
+func (r *Registry) stop() {
+	r.state.Store(stateStopped)
+	for _, e := range r.list() {
+		e.abandon(ErrStopped)
+	}
+}
+
 // dispatch starts every due fetch and returns the earliest later refresh
 // time, zero when none is scheduled.
-func (r *Registry) dispatch(ctx context.Context, fetches *sync.WaitGroup) time.Time {
+func (r *Registry) dispatch(ctx context.Context, fetches *goroutine.Group) time.Time {
 	now := r.clock.Now()
 	var next time.Time
 	for _, e := range r.list() {
@@ -204,37 +214,23 @@ func (r *Registry) kick() {
 	}
 }
 
-// release unregisters h from e; the last holder closes e: its refresh is
-// unscheduled, a pending miss fails, a running fetch is canceled, and the
-// entry leaves the Registry, so a later Acquire of its key starts afresh.
+// release unregisters h from e, which the last holder closes, and then the
+// idle connections of its Source.
 func (r *Registry) release(e *entry, h *holder) {
-	r.mu.Lock()
-	e.mu.Lock()
-	if i := slices.Index(e.holders, h); i >= 0 {
-		e.holders = slices.Delete(e.holders, i, i+1)
-	}
-	last := len(e.holders) == 0 && !e.closed
-	running := false
-	if last {
-		e.closed = true
-		e.refreshAt = time.Time{}
-		if f := e.flight; f != nil {
-			if f.started {
-				f.cancel()
-				running = true
-			} else {
-				e.flight = nil
-				f.settle(nil, ErrClosed)
-			}
-		}
-	}
-	e.mu.Unlock()
-	if last && r.entries[e.key] == e {
-		delete(r.entries, e.key)
-	}
-	r.mu.Unlock()
-	if last && !running {
+	if last, running := r.unregister(e, h); last && !running {
 		// A running fetch closes them once it returns (finish).
 		e.src.CloseIdleConnections()
 	}
+}
+
+// unregister takes h off e; the last holder closes e (entry.release), which
+// then leaves the Registry, so a later Acquire of its key starts afresh.
+func (r *Registry) unregister(e *entry, h *holder) (last, running bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	last, running = e.release(h)
+	if last && r.entries[e.key] == e {
+		delete(r.entries, e.key)
+	}
+	return last, running
 }

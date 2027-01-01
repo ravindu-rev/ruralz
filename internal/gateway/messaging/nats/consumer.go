@@ -131,7 +131,7 @@ type reader struct {
 func (r *reader) Owes(c *wire.Consumer[*lease]) bool {
 	now := r.s.Clock.Now()
 	work := c.Look()
-	_ = r.returned(work.Returned, now) // A source that closes tells nobody of a panic.
+	_ = r.returned(work.Returned, now) // A panic in one of them has been told already.
 	if work.Working > 0 {
 		return true
 	}

@@ -18,6 +18,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest"
@@ -104,6 +105,8 @@ type talks struct {
 	// quiet has the Node leave a silent client alone, for a test in which a long time
 	// passes at once.
 	quiet bool
+	// clock, when set, makes the clock of the sessions from that of the Node.
+	clock func(clock.Clock) clock.Clock
 }
 
 // open returns the Node with the Bundle b. Its services open the connection of each
@@ -121,7 +124,7 @@ func (b talks) open(t *testing.T) *served {
 		}
 		return answer(s)
 	}, func(o *kitOptions) {
-		o.start, o.env = beyondDeadlines(), b.env
+		o.start, o.env, o.sessions = beyondDeadlines(), b.env, b.clock
 		if b.units > 0 {
 			o.units = b.units
 		}

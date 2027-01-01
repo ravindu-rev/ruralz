@@ -6,13 +6,13 @@ package kafka
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 // returning has the Work of a Node give the record with the value "bad" back each time
@@ -37,7 +37,7 @@ func (r *rig) returning(n *node, panics bool) (times func() []time.Time, cure fu
 		case good:
 			return next(ctx, d)
 		case panics:
-			panic("a fault of Work")
+			goroutinetest.Panic()
 		}
 		return false
 	}
@@ -60,6 +60,7 @@ func TestWorkGivesBack(t *testing.T) {
 	for _, panics := range []bool{false, true} {
 		t.Run(fmt.Sprintf("it panics: %t", panics), func(t *testing.T) {
 			bubble(t, 1, topics(2, "orders"), func(t *testing.T, r *rig) {
+				r.falls = panics
 				r.put("orders", 0, "good", "bad", "behind it")
 				n := r.node()
 				times, cure := r.returning(n, panics)
@@ -88,13 +89,11 @@ func TestWorkGivesBack(t *testing.T) {
 				if panics {
 					want = len(times())
 				}
-				if got := n.logged(); len(got) != want {
-					t.Errorf("the log has %d lines, want %d", len(got), want)
+				if got := n.panics.Count(); got != want {
+					t.Errorf("the consumer told of %d panics, want %d, one for each", got, want)
 				}
-				for _, l := range n.logged() {
-					if l.level != slog.LevelError || l.attrs["error"] == "" {
-						t.Errorf("the log says %+v, want the panic", l)
-					}
+				if all := n.logged(); len(all) > 0 {
+					t.Errorf("the log says %+v", all)
 				}
 			})
 		})
@@ -145,6 +144,7 @@ func TestWorkGivesBackUntilTheEnd(t *testing.T) {
 // the room counts them until then.
 func TestPanicWithRecordsAtWork(t *testing.T) {
 	bubble(t, 1, topics(3, "orders"), func(t *testing.T, r *rig) {
+		r.falls = true
 		for part := range int32(3) {
 			r.put("orders", part, "1", "2")
 		}
@@ -154,7 +154,7 @@ func TestPanicWithRecordsAtWork(t *testing.T) {
 		n.connected()
 		before := n.has(3)
 		n.c.with(func() { n.c.room = nil })
-		r.until("fallen", func() bool { return len(n.logged()) > 0 })
+		n.fallen()
 		r.settled()
 		for _, j := range before {
 			if j.wanted() {

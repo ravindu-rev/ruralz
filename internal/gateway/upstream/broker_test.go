@@ -99,11 +99,14 @@ func (f *brokers) run() {
 			f.t.Errorf("Run = %v", err)
 		}
 	})
-	waitFor(f.t, "the Manager to run", func() bool {
-		f.m.ends.mu.Lock()
-		defer f.m.ends.mu.Unlock()
-		return f.m.ends.running
-	})
+	waitFor(f.t, "Run", f.m.ends.hasRun)
+}
+
+// hasRun reports whether a Run closes the clients.
+func (e *ends) hasRun() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.running
 }
 
 // client returns the only client that the broker has.
@@ -344,8 +347,8 @@ func TestBrokerProducer(t *testing.T) {
 			if got := sayProducer(p); got != tc.want {
 				t.Errorf("the client is opened with\n%s, want\n%s", got, tc.want)
 			}
-			if p.Dial == nil || p.OnState == nil || p.Clock == nil || p.Rand == nil || (p.TLS != nil) != (tc.u.Spec.TLS != nil) {
-				t.Errorf("the client has Dial %t, OnState %t, Clock %t, Rand %t and TLS %t", p.Dial != nil, p.OnState != nil, p.Clock != nil, p.Rand != nil, p.TLS != nil)
+			if p.Dial == nil || p.OnState == nil || p.OnFault == nil || p.Clock == nil || p.Rand == nil || (p.TLS != nil) != (tc.u.Spec.TLS != nil) {
+				t.Errorf("the client has Dial %t, OnState %t, OnFault %t, Clock %t, Rand %t and TLS %t", p.Dial != nil, p.OnState != nil, p.OnFault != nil, p.Clock != nil, p.Rand != nil, p.TLS != nil)
 			}
 		})
 	}

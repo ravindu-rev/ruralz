@@ -4,11 +4,14 @@
 package eventsource
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +21,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -69,7 +73,7 @@ func TestSubscription(t *testing.T) {
 		r, p := puppeteer(t, kind)
 		r.activate(nil)
 		got := p.await(1).Subscription
-		if got.Work == nil || got.OnState == nil || got.Dropped == nil || got.Clock == nil {
+		if got.Work == nil || got.OnState == nil || got.OnRecover == nil || got.Dropped == nil || got.Clock == nil {
 			t.Error("the consumer lacks a function")
 		}
 		got.Logger.Warn("a consumer says something")
@@ -84,7 +88,7 @@ func TestSubscription(t *testing.T) {
 			t.Fatalf("the source has %+v", r.source)
 		}
 		want.Addresses, want.Node = []string{"a"}, "one"
-		want.Clock, got.OnState = got.Clock, nil
+		want.Clock, got.OnState, got.OnRecover = got.Clock, nil, nil
 		got.Work, got.Dropped, got.Logger = nil, nil, nil
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("the consumer gets %+v, want %+v", got, want)
@@ -721,6 +725,130 @@ func TestFaultOfAConsumerThatCloses(t *testing.T) {
 	}
 	if got := len(r.log.lines(t, msgFault)); got != 1 {
 		t.Errorf("the log has %d faults", got)
+	}
+}
+
+// breakable returns a rig on a clock that the test can break, and that clock.
+func breakable(t *testing.T, kind ingresstest.Kind) (*rig, *goroutinetest.Clock) {
+	t.Helper()
+	var clk *goroutinetest.Clock
+	r := newRig(t, kind, func(c *Config) {
+		clk = goroutinetest.NewClock(c.Clock)
+		c.Clock = clk
+	})
+	r.activate(nil)
+	r.await("the source to take messages", r.broker.Taking)
+	return r, clk
+}
+
+// TestFaultBetweenTwoLooks checks that a fault of the goroutine of a source is one of the Node
+// where it is none of a look at the source. The consumer of the source closes, as in the Drain
+// that follows, and the message that it works on goes on to its end.
+func TestFaultBetweenTwoLooks(t *testing.T) {
+	eachKind(t, func(t *testing.T, kind ingresstest.Kind) {
+		for name, drains := range map[string]bool{"during a Drain": true, "before it": false} {
+			t.Run(name, func(t *testing.T) {
+				r, clk := breakable(t, kind)
+				endings := r.block()
+				r.send("a")
+				r.runner.Await(t, 1)
+				// The source waits for a time once a second consumer did not start.
+				to := newWay(r.clk, "b")
+				to.refuse(errBadSecret)
+				clk.BreakWait()
+				r.activate(func(src *snapshot.EventSource) { src.Brokers = to })
+				r.breaks()
+				r.await("the consumer to close", func() bool { return len(r.orders().closing()) == 1 })
+				if drains {
+					r.drain()
+				}
+				endings <- ok()
+				if drains {
+					r.ended()
+				} else {
+					r.await("the source to be gone", func() bool { return r.orders() == nil })
+				}
+				if got := r.ends(emit.IngressDone); got != 1 {
+					t.Errorf("%d messages are done, want the one that was at work", got)
+				}
+			})
+		}
+	})
+}
+
+// TestFaultOfALine checks that a fault is one of the Node where the log tells, at the end of a
+// minute, how often something came, and that the source goes on until the Drain.
+func TestFaultOfALine(t *testing.T) {
+	r, clk := breakable(t, ingresstest.MQTT)
+	dropped := r.broker.Consumers()[0].Subscription.Dropped
+	for range 2 {
+		dropped("firmware", 70<<20)
+	}
+	clk.Break()
+	r.clk.Advance(time.Minute)
+	r.breaks()
+	r.send("a")
+	r.confirmed()
+}
+
+// TestFaultOfAClient checks that a panic from which the client of a broker recovers has a line
+// with the name of the source, and with the type and the place of the panic in the place of its
+// value, and that those which follow within a minute have one line at its end.
+func TestFaultOfAClient(t *testing.T) {
+	r := run(t, ingresstest.Kafka, nil)
+	sub := r.broker.Consumers()[0].Subscription
+	for range 3 {
+		if sub.Try(func() error { goroutinetest.Panic(); return nil }) == nil {
+			t.Error("the client has no error of the panic")
+		}
+	}
+	r.clk.Advance(time.Minute)
+	lines := r.log.lines(t, msgFault)
+	if len(lines) != 2 || lines[0]["count"] != 1.0 || lines[1]["count"] != 2.0 {
+		t.Fatalf("the log has %v, want a line for the first panic and one for the two others", lines)
+	}
+	for _, l := range lines {
+		if l["event_source"] != orders || l["panic_type"] != "string" || !strings.Contains(fmt.Sprint(l["stack"]), goroutinetest.Place) {
+			t.Errorf("the log has %v, want the source, and the type and the place of the panic", l)
+		}
+	}
+	if r.log.has(goroutinetest.Value) {
+		t.Error("the log has the value of a panic")
+	}
+	r.send("a")
+	r.confirmed()
+}
+
+// deafLog has a fault itself at each line about one.
+type deafLog struct{ slog.Handler }
+
+func (h deafLog) Handle(ctx context.Context, rec slog.Record) error {
+	if rec.Message == msgFault {
+		goroutinetest.Panic()
+	}
+	return h.Handler.Handle(ctx, rec)
+}
+
+func (h deafLog) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return deafLog{h.Handler.WithAttrs(attrs)}
+}
+
+// TestFaultThatTheLogDoesNotTake checks that the fault of a consumer which closes is one of the
+// Node where the log cannot take it, and that the consumer has given back what it had and the
+// source goes on all the same.
+func TestFaultThatTheLogDoesNotTake(t *testing.T) {
+	r := newRig(t, ingresstest.Kafka, func(c *Config) { c.Log = slog.New(deafLog{c.Log.Handler()}) })
+	p := r.withPuppets()
+	r.activate(nil)
+	first := p.await(1)
+	first.takes()
+	first.breaks()
+	r.activate(otherTopics)
+	r.breaks()
+	p.await(2).takes()
+	r.isDown(false)
+	if used, lent := r.budget.Used(), r.way.lent(); used != r.source.MaxFetchBytes || lent != 1 {
+		t.Errorf("%d bytes and %d leases are taken, want those of one consumer", used, lent)
 	}
 }
 

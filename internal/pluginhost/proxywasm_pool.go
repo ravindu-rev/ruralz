@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost/proxywasm"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -156,8 +157,9 @@ const (
 type pwWait struct {
 	got  chan *pwInstance
 	kind pwKind
-	// at is its place in the queue, nil once it has left that.
-	at *list.Element
+	// at is its place in queue, nil once it has left that.
+	at    *list.Element
+	queue *list.List
 }
 
 // The failures of a request that has a context in an instance.
@@ -165,6 +167,7 @@ var (
 	errInstanceBusy     = errors.New("the instance that has the request's context did not get to the call within limits.timeout")
 	errInstanceReplaced = errors.New("the instance that had the request's context was replaced: the request took longer than an instance waits for its last ones")
 	errInstanceLate     = errors.New("the call ended at its deadline, which closes the instance")
+	errInstanceFault    = errors.New("a fault of the Node in another call ended the instance that had the request's context")
 	errPauseEndless     = errors.New("the filter paused the request, and nothing can end that: it has no timer, and no callback for a body follows in this Plugin's spec.phases")
 	errPauseAbandoned   = errors.New("the filter paused the request and then stopped the timer by which it could go on with it")
 	errPauseOver        = errors.New("the filter paused the request for longer than it lasts")
@@ -300,6 +303,7 @@ func (p *pool) pwAge(pi *pwInstance) {
 		pi.draining, w.draining = true, pi
 		var drain clock.Timer
 		drain = p.e.clk.AfterFunc(drainTimeout, func() {
+			defer goroutine.Catch(p.e.filters.Fail)
 			p.mu.Lock()
 			if pi.drain == drain {
 				pi.overdue = true
@@ -350,11 +354,19 @@ func (p *pool) pwLeave(pi *pwInstance, code string, err error) {
 // pwEnter puts a new instance into service, or closes it in a pool that closed
 // meanwhile.
 func (p *pool) pwEnter(ctx context.Context, pi *pwInstance) {
-	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
+	if !p.pwAdd(pi) {
 		p.destroy(ctx, pi.inst)
 		return
+	}
+	p.pwStartTicks(ctx, pi)
+}
+
+// pwAdd counts pi among the instances in service; false in a pool that closed.
+func (p *pool) pwAdd(pi *pwInstance) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return false
 	}
 	w := p.pw
 	w.live++
@@ -363,8 +375,7 @@ func (p *pool) pwEnter(ctx context.Context, pi *pwInstance) {
 	w.all[pi] = struct{}{}
 	p.pwPlace(pi)
 	p.pwGrant()
-	p.mu.Unlock()
-	p.pwStartTicks(ctx, pi)
+	return true
 }
 
 // pwAcquire gives a call the run token of an instance and a compute slot: of pi, or,
@@ -372,52 +383,23 @@ func (p *pool) pwEnter(ctx context.Context, pi *pwInstance) {
 // belongs to. Until then the call is parked: it has no slot, and its own deadline has
 // not begun. code is that of the failure.
 func (p *pool) pwAcquire(ctx context.Context, pi *pwInstance, kind pwKind) (got *pwInstance, code string, err error) {
-	p.mu.Lock()
-	first := kind == pwFirst
-	if first {
-		p.pw.replaced = false
-	}
+	got, w, gone := p.pwAsk(pi, kind)
 	switch {
-	case first && p.pw.slots > 0 && len(p.pw.open) > 0:
-		pi = p.pw.open[0]
-		p.pwTake(pi, kind)
-		p.mu.Unlock()
-		return pi, "", nil
-	case !first && pi.gone:
-		p.mu.Unlock()
+	case got != nil:
+		return got, "", nil
+	case gone:
 		return nil, pi.lostCode, pi.lostErr
-	case !first && p.pw.slots > 0 && !pi.running && pi.waits.Len() == 0:
-		p.pwTake(pi, kind)
-		p.mu.Unlock()
-		return pi, "", nil
 	}
-	w := &pwWait{got: make(chan *pwInstance, 1), kind: kind}
-	queue, lost := &p.pw.fresh, (<-chan struct{})(nil)
-	if !first {
-		queue, lost = &pi.waits, pi.lost
-	}
-	w.at = queue.PushBack(w)
-	if !first {
-		p.pwPlace(pi)
-	}
-	p.mu.Unlock()
+	first, lost := kind == pwFirst, (<-chan struct{})(nil)
 	if first {
 		p.wake()
+	} else {
+		lost = pi.lost
 	}
 	if got, err = p.pwAwait(ctx, w, lost); got != nil {
 		return got, "", nil
 	}
-
-	p.mu.Lock()
-	gone, granted := !first && pi.gone, w.at == nil
-	if !granted {
-		queue.Remove(w.at)
-		w.at = nil
-		if !first {
-			p.pwPlace(pi)
-		}
-	}
-	p.mu.Unlock()
+	gone, granted := p.pwGiveUp(pi, w)
 	switch {
 	case gone:
 		return nil, pi.lostCode, pi.lostErr
@@ -432,6 +414,54 @@ func (p *pool) pwAcquire(ctx context.Context, pi *pwInstance, kind pwKind) (got 
 		return nil, CodeCapRefused, err
 	}
 	return nil, CodeNoInstance, p.pwComing(err)
+}
+
+// pwAsk gives a call at once what pwAcquire is to get it, when that is free. Otherwise it
+// is gone with the instance that it is for, or w waits in the queue.
+func (p *pool) pwAsk(pi *pwInstance, kind pwKind) (got *pwInstance, w *pwWait, gone bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	queue := &p.pw.fresh
+	if kind == pwFirst {
+		p.pw.replaced = false
+		if p.pw.slots > 0 && len(p.pw.open) > 0 {
+			pi = p.pw.open[0]
+			p.pwTake(pi, kind)
+			return pi, nil, false
+		}
+	} else {
+		if pi.gone {
+			return nil, nil, true
+		}
+		if p.pw.slots > 0 && !pi.running && pi.waits.Len() == 0 {
+			p.pwTake(pi, kind)
+			return pi, nil, false
+		}
+		queue = &pi.waits
+	}
+	w = &pwWait{got: make(chan *pwInstance, 1), kind: kind, queue: queue}
+	w.at = queue.PushBack(w)
+	if kind != pwFirst {
+		p.pwPlace(pi)
+	}
+	return nil, w, false
+}
+
+// pwGiveUp ends the wait of w, which got nothing until now. It says whether the instance
+// that the call is for, pi, is gone, and whether the call was granted one meanwhile.
+func (p *pool) pwGiveUp(pi *pwInstance, w *pwWait) (gone, granted bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	first := w.kind == pwFirst
+	gone, granted = !first && pi.gone, w.at == nil
+	if !granted {
+		w.queue.Remove(w.at)
+		w.at = nil
+		if !first {
+			p.pwPlace(pi)
+		}
+	}
+	return gone, granted
 }
 
 // pwAwait waits until w gets its instance, and returns none when the wait ends before
@@ -476,11 +506,19 @@ func (p *pool) pwAwait(ctx context.Context, w *pwWait, lost <-chan struct{}) (*p
 	}
 }
 
+// pwGuard is deferred by whoever has the run token of pi, for the time until over is set.
+// A panic of the host in that time ends the instance, and nobody waits for the token.
+func (p *pool) pwGuard(ctx context.Context, pi *pwInstance, over *bool) {
+	if !*over {
+		p.pwLose(ctx, pi, CodeTrap, errInstanceFault)
+	}
+}
+
 // pwRun calls the filter by f, for c and on pi, whose run token the caller has. The
 // call has the time of limits.timeout and goes to its end whatever becomes of its
-// request, since other requests have contexts in the same instance. took is the time
-// in the filter.
-func (p *pool) pwRun(ctx context.Context, pi *pwInstance, c *call, f func(ctx context.Context) (int32, error)) (o outcome, took time.Duration) {
+// request, since other requests have contexts in the same instance. The fault breaker
+// counts it, as a probe or not. took is the time in the filter.
+func (p *pool) pwRun(ctx context.Context, pi *pwInstance, c *call, probe bool, f func(ctx context.Context) (int32, error)) (o outcome, took time.Duration) {
 	cctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
 	pi.inst.mem.takeRefused()
@@ -494,7 +532,9 @@ func (p *pool) pwRun(ctx context.Context, pi *pwInstance, c *call, f func(ctx co
 	if err == nil {
 		pi.abandon()
 	}
-	return c.filterOutcome(action, err, pi.inst.mem.takeRefused()), took
+	o = c.filterOutcome(action, err, pi.inst.mem.takeRefused())
+	p.breaker.record(o.fault, probe)
+	return o, took
 }
 
 // filterOutcome classifies a call into a filter that returned err or an action, as
@@ -521,8 +561,7 @@ func (c *call) filterOutcome(action int32, err error, refused bool) outcome {
 // instance out of service when that did not survive the call. forgotten are the
 // requests that the filter has forgotten in it. It reports whether the instance goes
 // on.
-func (p *pool) pwSettle(ctx context.Context, pi *pwInstance, o outcome, probe bool, forgotten int) bool {
-	p.breaker.record(o.fault, probe)
+func (p *pool) pwSettle(ctx context.Context, pi *pwInstance, o outcome, forgotten int) bool {
 	switch {
 	case o.fault:
 		code := o.code
@@ -543,33 +582,43 @@ func (p *pool) pwSettle(ctx context.Context, pi *pwInstance, o outcome, probe bo
 // pwRelease takes back the run token of a healthy instance and gives it on. In a pool
 // that closed meanwhile the instance ends.
 func (p *pool) pwRelease(ctx context.Context, pi *pwInstance, forgotten int) {
-	p.mu.Lock()
-	pi.inst.calls++
-	p.pwUnpin(pi, forgotten)
-	if p.closed {
-		ended := p.pwRetire(pi, errPoolClosed)
-		p.mu.Unlock()
+	closed, ended, care := p.pwGiveOn(pi, forgotten)
+	if closed {
 		p.pwFarewell(ctx, pi, ended)
 		return
 	}
-	p.pwGiveBack(pi)
-	p.pwAge(pi)
-	p.pwPlace(pi)
-	p.pwGrant()
-	care := len(p.pw.care) > 0
-	p.mu.Unlock()
 	if care {
 		p.wake()
 	}
 	p.pwStartTicks(ctx, pi)
 }
 
+// pwGiveOn gives the run token of pi on after a call in which the filter has forgotten
+// that many requests. In a pool that is closed it retires pi, whose requests that are over
+// are ended. care says that the pool manager has something to do.
+func (p *pool) pwGiveOn(pi *pwInstance, forgotten int) (closed bool, ended []*pwContext, care bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	pi.inst.calls++
+	p.pwUnpin(pi, forgotten)
+	if p.closed {
+		return true, p.pwRetire(pi, errPoolClosed), false
+	}
+	p.pwGiveBack(pi)
+	p.pwAge(pi)
+	p.pwPlace(pi)
+	p.pwGrant()
+	return false, nil, len(p.pw.care) > 0
+}
+
 // pwLose closes an instance that did not survive a call, whose run token the caller
 // has. Every request with a context there gets code and err.
 func (p *pool) pwLose(ctx context.Context, pi *pwInstance, code string, err error) {
-	p.mu.Lock()
-	p.pwLeave(pi, code, err)
-	p.mu.Unlock()
+	func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.pwLeave(pi, code, err)
+	}()
 	p.pwClosed(ctx, pi)
 	p.replaceFaulted()
 }
@@ -588,29 +637,33 @@ func (p *pool) pwRetire(pi *pwInstance, err error) (ended []*pwContext) {
 // last callbacks before, for the requests that are over and for its root context.
 func (p *pool) pwFarewell(ctx context.Context, pi *pwInstance, ended []*pwContext) {
 	ctx = withoutRequest(ctx)
+	defer p.pwClosed(ctx, pi)
 	b := p.configurer()
 	c := p.newFilterCall(ctx, pi, b, nil, nil, 0)
-	o, _ := p.pwRun(ctx, pi, c, func(ctx context.Context) (int32, error) { return 0, pi.end(ctx, c, ended) })
-	p.breaker.record(o.fault, false)
+	o, _ := p.pwRun(ctx, pi, c, false, func(ctx context.Context) (int32, error) { return 0, pi.end(ctx, c, ended) })
 	if o.code != "" {
 		b.tel.failure(0, o.code)
 	}
-	p.pwClosed(ctx, pi)
 }
 
 // pwClosed closes an instance that has left the pool and takes back its run token. The
 // last one of a pool that is closed ends the hold of the pool on its digest.
 func (p *pool) pwClosed(ctx context.Context, pi *pwInstance) {
 	p.destroy(ctx, pi.inst)
+	if p.pwGone(pi) {
+		p.e.letGo(ctx, p)
+	}
+}
+
+// pwGone takes back the run token of an instance that is closed, and reports whether it
+// was the last one of a pool that is closed.
+func (p *pool) pwGone(pi *pwInstance) bool {
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.pwGiveBack(pi)
 	p.pw.live--
 	p.pwGrant()
-	last := p.closed && p.pw.live == 0
-	p.mu.Unlock()
-	if last {
-		p.e.letGo(ctx, p)
-	}
+	return p.closed && p.pw.live == 0
 }
 
 // pwLive reports whether an instance of the pool is not closed yet.
@@ -656,6 +709,8 @@ func (p *pool) pwInvoke(ctx context.Context, b *binding, x filter.Exchange, ph p
 		kind = pwFirst
 	}
 	pi, code, err := p.pwAcquire(ctx, pc.pi, kind)
+	over := err != nil
+	defer p.pwGuard(ctx, pi, &over)
 	b.tel.wait(s, p.e.clk.Since(t0))
 	if err != nil {
 		if pc.pi == nil || pc.pi.isLost() {
@@ -669,7 +724,7 @@ func (p *pool) pwInvoke(ctx context.Context, b *binding, x filter.Exchange, ph p
 	pc.pi, req.pc = pi, pc
 	pc.resumed = false
 	c := p.newFilterCall(ctx, pi, b, pc, x, ph)
-	o, took := p.pwRun(ctx, pi, c, func(ctx context.Context) (int32, error) {
+	o, took := p.pwRun(ctx, pi, c, pc.probe, func(ctx context.Context) (int32, error) {
 		if err := pi.adopt(ctx, c, pc); err != nil {
 			return 0, err
 		}
@@ -687,7 +742,8 @@ func (p *pool) pwInvoke(ctx context.Context, b *binding, x filter.Exchange, ph p
 	if ph == phase.OnLog {
 		forgotten = 1
 	}
-	if !p.pwSettle(ctx, pi, o, pc.probe, forgotten) {
+	over = true
+	if !p.pwSettle(ctx, pi, o, forgotten) {
 		req.pc, req.out = nil, true
 	} else if forgotten > 0 {
 		req.pc = nil
@@ -753,33 +809,44 @@ func (pc *pwContext) await(ctx context.Context) (code string, err error) {
 // pwEnd has the filter forget the context of a request that is over: at once when its
 // instance is free, and else from the pool manager, so that nothing waits for it.
 func (p *pool) pwEnd(ctx context.Context, pc *pwContext) {
-	pi := pc.pi
+	switch now, later := p.pwEnds(pc); {
+	case now:
+		p.pwForget(ctx, pc.pi, pc)
+	case later:
+		p.wake()
+	}
+}
+
+// pwEnds gives the caller the run token that it needs to end pc now, or leaves that to the
+// pool manager for later. It does neither for an instance that is gone.
+func (p *pool) pwEnds(pc *pwContext) (now, later bool) {
 	p.mu.Lock()
+	defer p.mu.Unlock()
+	pi := pc.pi
 	if pi.gone {
-		p.mu.Unlock()
-		return
+		return false, false
 	}
 	if pi.running || pi.waits.Len() > 0 || p.pw.slots <= 0 {
 		pi.ended = append(pi.ended, pc)
 		p.pw.care[pi] = struct{}{}
-		p.mu.Unlock()
-		p.wake()
-		return
+		return false, true
 	}
 	p.pwTake(pi, pwOwn)
-	p.mu.Unlock()
-	p.pwForget(ctx, pi, pc)
+	return true, false
 }
 
 // pwForget runs the last callbacks for pc on its instance, whose run token the caller
 // has.
 func (p *pool) pwForget(ctx context.Context, pi *pwInstance, pc *pwContext) {
+	over := false
+	defer p.pwGuard(ctx, pi, &over)
 	c := p.newFilterCall(ctx, pi, pc.b, pc, nil, 0)
-	o, _ := p.pwRun(ctx, pi, c, func(ctx context.Context) (int32, error) { return 0, pi.forget(ctx, c, pc) })
+	o, _ := p.pwRun(ctx, pi, c, pc.probe, func(ctx context.Context) (int32, error) { return 0, pi.forget(ctx, c, pc) })
 	if o.code != "" {
 		pc.b.tel.failure(0, o.code)
 	}
-	p.pwSettle(ctx, pi, o, pc.probe, 1)
+	over = true
+	p.pwSettle(ctx, pi, o, 1)
 }
 
 // pwTend does for the instances what no request waits for: contexts of requests that
@@ -788,81 +855,101 @@ func (p *pool) pwForget(ctx context.Context, pi *pwInstance, pc *pwContext) {
 // tendTurns things, and the pool manager comes back for the rest.
 func (p *pool) pwTend(ctx context.Context) {
 	for range tendTurns {
-		p.mu.Lock()
-		w := p.pw
-		var pi *pwInstance
-		for o := range w.care {
-			if w.slots > 0 && !o.running && o.waits.Len() == 0 {
-				pi = o
-				break
-			}
-		}
-		if pi == nil {
-			p.mu.Unlock()
+		pi, pc, ended := p.pwNext()
+		switch {
+		case pi == nil:
 			return
-		}
-		if pi.spent() {
-			p.pwTake(pi, pwOwn)
-			ended := p.pwRetire(pi, errInstanceReplaced)
-			p.mu.Unlock()
+		case pc != nil:
+			p.pwForget(ctx, pi, pc)
+		default:
 			p.pwFarewell(ctx, pi, ended)
-			continue
 		}
-		if len(pi.ended) == 0 {
-			delete(w.care, pi)
-			p.mu.Unlock()
-			continue
-		}
-		pc := pi.ended[0]
-		pi.ended[0] = nil
-		if pi.ended = pi.ended[1:]; len(pi.ended) == 0 {
-			pi.ended = nil
-			delete(w.care, pi)
-		}
-		p.pwTake(pi, pwOwn)
-		p.mu.Unlock()
-		p.pwForget(ctx, pi, pc)
 	}
 	p.wake()
+}
+
+// pwNext gives the caller the run token of the next instance that it has something to do
+// for: to end pc there, or, without one, to say farewell to an instance that it takes out
+// of service, whose requests that are over are ended. There is nothing to do without pi.
+func (p *pool) pwNext() (pi *pwInstance, pc *pwContext, ended []*pwContext) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	w := p.pw
+	if w.slots <= 0 {
+		return nil, nil, nil
+	}
+	for o := range w.care {
+		if o.running || o.waits.Len() > 0 {
+			continue
+		}
+		if o.spent() {
+			p.pwTake(o, pwOwn)
+			return o, nil, p.pwRetire(o, errInstanceReplaced)
+		}
+		if len(o.ended) == 0 {
+			delete(w.care, o)
+			continue
+		}
+		pc = o.ended[0]
+		o.ended[0] = nil
+		if o.ended = o.ended[1:]; len(o.ended) == 0 {
+			o.ended = nil
+			delete(w.care, o)
+		}
+		p.pwTake(o, pwOwn)
+		return o, pc, nil
+	}
+	return nil, nil, nil
 }
 
 // pwShrink retires an instance without a request, for a pool that has more than keep in
 // service; false when it has no more, or each has a request.
 func (p *pool) pwShrink(ctx context.Context, keep int) bool {
-	p.mu.Lock()
-	if len(p.pw.all) <= keep || len(p.pw.open) == 0 || p.pw.open[0].pinned > 0 {
-		p.mu.Unlock()
+	pi, ended := p.pwSpare(keep)
+	if pi == nil {
 		return false
 	}
-	pi := p.pw.open[0]
-	p.pwTake(pi, pwOwn)
-	ended := p.pwRetire(pi, errPoolClosed)
-	p.mu.Unlock()
 	p.pwFarewell(ctx, pi, ended)
 	return true
+}
+
+// pwSpare takes an instance without a request out of service for pwShrink, and returns it
+// with its requests that are over.
+func (p *pool) pwSpare(keep int) (pi *pwInstance, ended []*pwContext) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.pw.all) <= keep || len(p.pw.open) == 0 || p.pw.open[0].pinned > 0 {
+		return nil, nil
+	}
+	pi = p.pw.open[0]
+	p.pwTake(pi, pwOwn)
+	return pi, p.pwRetire(pi, errPoolClosed)
 }
 
 // pwClose retires the instances of a pool that is closed, but for those with a call,
 // which retire when that has ended.
 func (p *pool) pwClose(ctx context.Context) {
 	for {
-		p.mu.Lock()
-		var pi *pwInstance
-		for o := range p.pw.all {
-			if !o.running {
-				pi = o
-				break
-			}
-		}
+		pi, ended := p.pwIdle()
 		if pi == nil {
-			p.mu.Unlock()
 			return
 		}
-		p.pwTake(pi, pwOwn)
-		ended := p.pwRetire(pi, errPoolClosed)
-		p.mu.Unlock()
 		p.pwFarewell(ctx, pi, ended)
 	}
+}
+
+// pwIdle takes an instance without a call out of service for pwClose, and returns it with
+// its requests that are over.
+func (p *pool) pwIdle() (pi *pwInstance, ended []*pwContext) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for o := range p.pw.all {
+		if !o.running {
+			p.pwTake(o, pwOwn)
+			return o, p.pwRetire(o, errPoolClosed)
+		}
+	}
+	return nil, nil
 }
 
 // pwStartTicks starts the goroutine that runs proxy_on_tick on pi once the filter has
@@ -922,9 +1009,11 @@ func (p *pool) pwTick(ctx context.Context, pi *pwInstance) {
 	if _, _, err := p.pwAcquire(ctx, pi, pwOwn); err != nil {
 		return // The instance has left the pool, which ends its timer.
 	}
+	over := false
+	defer p.pwGuard(ctx, pi, &over)
 	b := p.configurer()
 	c := p.newFilterCall(ctx, pi, b, nil, nil, 0)
-	o, _ := p.pwRun(ctx, pi, c, func(ctx context.Context) (int32, error) {
+	o, _ := p.pwRun(ctx, pi, c, probe, func(ctx context.Context) (int32, error) {
 		_, _, err := pi.run(ctx, c, exportTick, rootContext)
 		return 0, err
 	})
@@ -938,5 +1027,6 @@ func (p *pool) pwTick(ctx context.Context, pi *pwInstance) {
 				slog.String(catalog.KeyError, o.err.Error()))
 		}
 	}
-	p.pwSettle(ctx, pi, o, probe, 0)
+	over = true
+	p.pwSettle(ctx, pi, o, 0)
 }

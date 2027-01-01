@@ -6,7 +6,6 @@ package device
 import (
 	"context"
 	"encoding/binary"
-	"runtime/debug"
 	"slices"
 	"sync/atomic"
 
@@ -18,6 +17,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt/packet"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -168,12 +168,10 @@ func (l *link) look() {
 // its connection alone, once the messages at work have their answers
 // (docs/architecture/03-data-plane.md "Goroutines").
 func (l *link) revised(ctx context.Context) {
-	defer func() {
-		if v := recover(); v != nil {
-			l.fault(ctx, v, debug.Stack())
-			l.drain(packet.UnspecifiedError)
-		}
-	}()
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		l.fault(ctx, f)
+		l.drain(packet.UnspecifiedError)
+	})
 	l.look()
 }
 

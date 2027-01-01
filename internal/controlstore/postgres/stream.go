@@ -14,6 +14,9 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
 // Bounds on one stream (targets). Config.MaxStreams bounds how many are open.
@@ -39,14 +42,19 @@ const (
 var (
 	errLetterLost = errors.New("a part of the connection was lost")
 	errOverrun    = errors.New("the other replica sent more than it may")
+	// errPanicked also is the answer to a status request whose serving
+	// panicked.
+	errPanicked = errors.New("the replica had an internal error, which its log tells of")
 )
 
 // stream is one connection to another replica, carried by letters. The caller
 // holds one end of a pipe, and the office the other.
 type stream struct {
-	o    *office
-	id   string
-	peer string
+	o  *office
+	id string
+	// peer is the process on the other side, and replica its replica.
+	peer    string
+	replica controlstore.ServerID
 	// key is the place of the key-encryption key that seals its letters.
 	key int
 	// outer is the caller's end, and inner the office's.
@@ -116,10 +124,10 @@ func (c *stream) reason(err error) error {
 	return err
 }
 
-// newStream adds a stream to the process peer, unless too many are open. key
-// is the place of the key that seals its letters, and next the count of the
-// first letter to come.
-func (o *office) newStream(peer string, key int, id string, next uint64) (*stream, error) {
+// newStream adds a stream to the process peer of a replica, unless too many are
+// open. key is the place of the key that seals its letters, and next the count of
+// the first letter to come.
+func (o *office) newStream(replica controlstore.ServerID, peer string, key int, id string, next uint64) (*stream, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	switch {
@@ -132,22 +140,37 @@ func (o *office) newStream(peer string, key int, id string, next uint64) (*strea
 	}
 	outer, inner := net.Pipe()
 	c := &stream{
-		o: o, id: id, peer: peer, key: key, outer: outer, inner: inner,
+		o: o, id: id, peer: peer, replica: replica, key: key, outer: outer, inner: inner,
 		grown: make(chan struct{}, 1), arrived: make(chan struct{}, 1), opened: make(chan struct{}), done: make(chan struct{}),
 		window: streamWindow, next: next, heard: o.s.rclk.Now(),
 	}
-	c.mu.Lock()
-	c.silence = o.s.rclk.AfterFunc(controlstore.SilenceLimit, c.listen)
-	c.ping = o.s.rclk.AfterFunc(pingInterval, c.sayAlive)
-	c.mu.Unlock()
+	c.watch()
 	o.streams[id] = c
 	return c, nil
+}
+
+// watch starts the timers of a new stream.
+func (c *stream) watch() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.silence = c.o.s.rclk.AfterFunc(controlstore.SilenceLimit, func() { c.guarded(c.listen) })
+	c.ping = c.o.s.rclk.AfterFunc(pingInterval, func() { c.guarded(c.sayAlive) })
+}
+
+// guarded runs f, which is work of the stream alone: a panic of f breaks the
+// stream, and goes no further.
+func (c *stream) guarded(f func()) {
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		defer c.reset(errPanicked)
+		c.o.s.log.Error("connection between replicas panicked", append([]any{catalog.KeyServerID, string(c.replica)}, faultlog.Attrs(f)...)...)
+	})
+	f()
 }
 
 // dial opens a stream to the leader and waits until that lets it in, or
 // another process leads.
 func (o *office) dial(ctx context.Context, leader leaseRow) (net.Conn, error) {
-	c, err := o.newStream(leader.Process, o.keyFor(leader), newID(), 1)
+	c, err := o.newStream(leader.Holder, leader.Process, o.keyFor(leader), newID(), 1)
 	if err != nil {
 		return nil, err
 	}
@@ -189,27 +212,33 @@ func (o *office) serveStream(l opened) {
 		refuse(err)
 		return
 	}
-	c, err := o.newStream(l.from, l.key, l.ID, l.Seq+1)
+	c, err := o.newStream(l.sender, l.from, l.key, l.ID, l.Seq+1)
 	if err != nil {
 		refuse(err)
 		return
 	}
 	o.spawn(func() {
-		o.s.awaitElection(o.s.ctx)
-		if o.s.cfg.ForwardHandler == nil || o.s.leadership() == nil {
-			c.reset(errors.New("this replica does not lead"))
-			return
-		}
-		if err := o.send(o.s.ctx, c.letter(letterAccept)); err != nil || !c.start() {
-			c.fail(controlstore.ErrClosed)
-			return
-		}
-		conn := streamConn{Conn: c.outer, c: c}
-		defer func() { _ = conn.Close() }()
-		o.s.cfg.ForwardHandler(o.s.ctx, &controlstore.PeerConn{
-			Conn: conn, Class: controlstore.ClassForward,
-			Peer: controlstore.PeerIdentity{Role: controlstore.RoleReplica, ServerID: l.sender},
-		})
+		// A stream that broke by a panic is broken by the time this closes it, so
+		// it does not look like one that ended.
+		defer func() { _ = c.outer.Close() }()
+		c.guarded(func() { o.serveOpen(c) })
+	})
+}
+
+// serveOpen lets the stream c in, and serves it.
+func (o *office) serveOpen(c *stream) {
+	o.s.awaitElection(o.s.ctx)
+	if o.s.cfg.ForwardHandler == nil || o.s.leadership() == nil {
+		c.reset(errors.New("this replica does not lead"))
+		return
+	}
+	if err := o.send(o.s.ctx, c.letter(letterAccept)); err != nil || !c.start() {
+		c.fail(controlstore.ErrClosed)
+		return
+	}
+	o.s.cfg.ForwardHandler(o.s.ctx, &controlstore.PeerConn{
+		Conn: streamConn{Conn: c.outer, c: c}, Class: controlstore.ClassForward,
+		Peer: controlstore.PeerIdentity{Role: controlstore.RoleReplica, ServerID: c.replica},
 	})
 }
 
@@ -221,7 +250,7 @@ func (c *stream) letter(kind string) outgoing {
 // start runs the two directions of an open stream; false once the office
 // shut.
 func (c *stream) start() bool {
-	return c.o.spawn(c.sendLoop) && c.o.spawn(c.receiveLoop)
+	return c.o.spawn(func() { c.guarded(c.sendLoop) }) && c.o.spawn(func() { c.guarded(c.receiveLoop) })
 }
 
 // sendLoop sends what the caller writes, as far as the other side reads it,
@@ -261,8 +290,8 @@ func (c *stream) sendLoop() {
 // context returns a context that ends with the stream.
 func (c *stream) context() (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(c.o.s.releasing)
-	var wg sync.WaitGroup
-	wg.Go(func() {
+	var watch goroutine.Group
+	watch.Go(func() {
 		select {
 		case <-c.done:
 			cancel()
@@ -271,7 +300,7 @@ func (c *stream) context() (context.Context, context.CancelFunc) {
 	})
 	return ctx, func() {
 		cancel()
-		wg.Wait()
+		watch.Wait()
 	}
 }
 
@@ -333,31 +362,7 @@ func (c *stream) receiveLoop() {
 
 // receive takes a letter of the other side.
 func (c *stream) receive(e envelope, payload []byte) {
-	c.mu.Lock()
-	var broke error
-	switch {
-	case c.over:
-	case e.Type == letterReset:
-		broke = errors.New(e.Detail)
-	case e.Seq != c.next:
-		broke = errLetterLost
-	case len(c.in)+len(payload) > streamWindow || e.Credit < 0 || c.window+e.Credit > streamWindow:
-		broke = errOverrun
-	default:
-		c.next++
-		c.heard = c.o.s.rclk.Now()
-		c.in = append(c.in, payload...)
-		c.window += e.Credit
-		if e.Type == letterAccept && !c.let {
-			c.let = true
-			close(c.opened)
-		}
-		c.ended = c.ended || e.Type == letterClose
-		signal(c.grown)
-		signal(c.arrived)
-	}
-	c.mu.Unlock()
-	switch {
+	switch broke := c.take(e, payload); {
 	case broke == nil:
 	case e.Type == letterReset:
 		c.fail(broke)
@@ -366,18 +371,53 @@ func (c *stream) receive(e envelope, payload []byte) {
 	}
 }
 
+// take notes what a letter of the other side says, or returns why that breaks
+// the stream.
+func (c *stream) take(e envelope, payload []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch {
+	case c.over:
+		return nil
+	case e.Type == letterReset:
+		return errors.New(e.Detail)
+	case e.Seq != c.next:
+		return errLetterLost
+	case len(c.in)+len(payload) > streamWindow || e.Credit < 0 || c.window+e.Credit > streamWindow:
+		return errOverrun
+	}
+	c.next++
+	c.heard = c.o.s.rclk.Now()
+	c.in = append(c.in, payload...)
+	c.window += e.Credit
+	if e.Type == letterAccept && !c.let {
+		c.let = true
+		close(c.opened)
+	}
+	c.ended = c.ended || e.Type == letterClose
+	signal(c.grown)
+	signal(c.arrived)
+	return nil
+}
+
 // listen breaks the stream once the other side was silent for
 // controlstore.SilenceLimit, and else waits for what is left of it.
 func (c *stream) listen() {
+	if c.patience() <= 0 {
+		c.reset(controlstore.ErrSilent)
+	}
+}
+
+// patience returns how long the other side may still be silent, and has listen
+// called again after that.
+func (c *stream) patience() time.Duration {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	left := controlstore.SilenceLimit - c.o.s.rclk.Since(c.heard)
 	if !c.over && left > 0 {
 		c.silence.Reset(left)
 	}
-	c.mu.Unlock()
-	if left <= 0 {
-		c.reset(controlstore.ErrSilent)
-	}
+	return left
 }
 
 // sayAlive tells the other side that this process lives, and again every
@@ -396,24 +436,31 @@ func (c *stream) sayAlive() {
 
 // reset breaks the stream, and tells the other side.
 func (c *stream) reset(cause error) {
-	if c.fail(cause) {
-		l := c.letter(letterReset)
-		l.Detail = cause.Error()
-		c.o.trySend(l)
+	if !c.end(cause) {
+		return
+	}
+	l := c.letter(letterReset)
+	l.Detail = cause.Error()
+	c.o.trySend(l)
+	c.unwatch()
+}
+
+// fail ends the stream, in order when cause is nil.
+func (c *stream) fail(cause error) {
+	if c.end(cause) {
+		c.unwatch()
 	}
 }
 
-// fail ends the stream, in order when cause is nil, and reports whether it was
-// still open.
-func (c *stream) fail(cause error) bool {
+// end has the stream be over, for who uses it here, and reports whether it was
+// still open. Its timers are left.
+func (c *stream) end(cause error) bool {
 	c.mu.Lock()
 	if c.over {
 		c.mu.Unlock()
 		return false
 	}
 	c.over, c.cause = true, cause
-	c.silence.Stop()
-	c.ping.Stop()
 	close(c.done)
 	c.mu.Unlock()
 	_ = c.inner.Close()
@@ -421,4 +468,11 @@ func (c *stream) fail(cause error) bool {
 	delete(c.o.streams, c.id)
 	c.o.mu.Unlock()
 	return true
+}
+
+// unwatch stops the timers of a stream that is over, which nobody sets again. It
+// comes last, as the clock is not the store's: both sides know by then.
+func (c *stream) unwatch() {
+	c.silence.Stop()
+	c.ping.Stop()
 }

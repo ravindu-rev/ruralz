@@ -10,13 +10,13 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/control/keys"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
@@ -178,28 +178,30 @@ func (s *Service) signMarks(ctx context.Context) error {
 	return nil
 }
 
-// signAll signs contents, several at a time. Its failure is RZ-CP-014.
+// signAll signs contents, several at a time. Its failure is RZ-CP-014. A
+// panic of the signer goes on here.
 func signAll[T any](ctx context.Context, signer signed.Signer, contents []T) ([]signed.Envelope, error) {
 	out := make([]signed.Envelope, len(contents))
 	errs := make([]error, len(contents))
 	var next atomic.Int64
 	var failed atomic.Bool
-	var wg sync.WaitGroup
+	workers, signing := goroutine.NewGroup(ctx)
 	for range min(signWorkers, len(contents)) {
-		wg.Go(func() {
-			for !failed.Load() {
+		workers.Go(func() {
+			for !failed.Load() && signing.Err() == nil {
 				i := int(next.Add(1)) - 1
 				if i >= len(contents) {
 					return
 				}
-				if out[i], errs[i] = signed.Sign(ctx, signer, contents[i]); errs[i] != nil {
+				if out[i], errs[i] = signed.Sign(signing, signer, contents[i]); errs[i] != nil {
 					failed.Store(true)
 				}
 			}
 		})
 	}
-	wg.Wait()
-	for _, err := range errs {
+	workers.Wait()
+	// Once ctx ends, the workers leave some of them unsigned.
+	for _, err := range append(errs, ctx.Err()) {
 		if err != nil {
 			return nil, signingFailed(err)
 		}

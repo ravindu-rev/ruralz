@@ -20,6 +20,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/messagingtest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -40,6 +41,11 @@ type rig struct {
 
 	// nodes is how many Nodes there have been.
 	nodes uint64
+
+	// panics are those of the client, and falls says that the test wants some of it or
+	// of a Node. Any other test fails with one.
+	panics *messagingtest.Panics
+	falls  bool
 
 	mu     sync.Mutex
 	states []told
@@ -88,7 +94,19 @@ func newRig(t *testing.T, n int, opts []kfake.Opt) *rig {
 	for i := range n {
 		r.set.Addresses = append(r.set.Addresses, brokerAt(i))
 	}
+	r.panics = r.hears(&r.set.Connection)
 	return r
+}
+
+// hears returns what has the panics of a client with the settings c.
+func (r *rig) hears(c *messaging.Connection) *messagingtest.Panics {
+	panics := messagingtest.Hear(c)
+	r.t.Cleanup(func() {
+		if !r.falls && panics.Count() > 0 {
+			r.t.Errorf("the client panicked:\n%s", panics)
+		}
+	})
+	return panics
 }
 
 // topics seeds topics with so many partitions each.

@@ -8,8 +8,11 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 var t0 = time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)
@@ -459,5 +462,37 @@ func TestRemap(t *testing.T) {
 	}
 	if p.Weight(1) != 2 || p.Weight(2) != 0 || p.Identity(3) != "h" {
 		t.Fatalf("accessors: %d %d %q", p.Weight(1), p.Weight(2), p.Identity(3))
+	}
+}
+
+// brokenSource is a rand.Source that panics at the draw that breaks counts down to.
+type brokenSource struct{ breaks atomic.Int64 }
+
+func (s *brokenSource) Uint64() uint64 {
+	if s.breaks.Add(-1) == 0 {
+		goroutinetest.Panic()
+	}
+	return 0
+}
+
+// TestRebuildFault: a rebuild that panics leaves the Balancer free for the
+// requests, for changes of its set and for the next rebuild, and its slot in the gate.
+func TestRebuildFault(t *testing.T) {
+	src, gate, due := &brokenSource{}, NewBuildGate(1), t0.Add(RebuildInterval)
+	src.breaks.Store(2)
+	b := mustNew(t, Config{Algorithm: RoundRobin, Endpoints: eps(4, ones), Rand: src})
+	if err := b.SetEndpoints(eps(5, ones), nil); err != nil {
+		t.Fatal(err)
+	}
+	goroutinetest.Check(t, goroutinetest.Caught(func() { _, _ = b.Rebuild(t.Context(), gate, due) }))
+	if gate.InUse() != 0 {
+		t.Error("the panic left the slot of the build taken")
+	}
+	if !b.mu.TryLock() {
+		t.Fatal("the Balancer is locked after the panic")
+	}
+	b.mu.Unlock()
+	if done, err := b.Rebuild(t.Context(), gate, due); !done || err != nil {
+		t.Errorf("the next rebuild = %v, %v", done, err)
 	}
 }

@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log/slog"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -25,6 +24,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/grpc/transport"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 )
@@ -186,24 +186,6 @@ func (l *legs) list() []sentCopy {
 	return slices.Clone(l.sent)
 }
 
-// lockedBuffer is a log destination safe for the legs' goroutines.
-type lockedBuffer struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
-
-func (b *lockedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.b.Write(p)
-}
-
-func (b *lockedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.b.String()
-}
-
 // fixture is a running Runner over a recording Pinner, a snapshot whose
 // MirrorLegs is legs, a fake clock and a buffer budget.
 type fixture struct {
@@ -213,7 +195,7 @@ type fixture struct {
 	budget *body.Budget
 	legs   *legs
 	snap   *snapshot.Snapshot
-	logs   *lockedBuffer
+	logs   *goroutinetest.Log
 	r      *Runner
 	stop   func()
 }
@@ -222,12 +204,13 @@ type fixture struct {
 // bytes; the test's end stops it.
 func newFixture(t *testing.T, src rand.Source, total int64) *fixture {
 	t.Helper()
+	log, logs := goroutinetest.NewLog()
 	f := &fixture{
 		t: t, clk: clocktest.New(epoch()), pins: &pinner{}, budget: body.NewBudget(total, &gauge{}), legs: &legs{},
-		logs: &lockedBuffer{},
+		logs: logs,
 	}
 	f.snap = &snapshot.Snapshot{MirrorLegs: f.legs}
-	r, err := New(Deps{Snapshots: f.pins, Budget: f.budget, Rand: src, Clock: f.clk, Logger: slog.New(slog.NewTextHandler(f.logs, nil))})
+	r, err := New(Deps{Snapshots: f.pins, Budget: f.budget, Rand: src, Clock: f.clk, Logger: log})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -857,20 +840,49 @@ func TestLegDeadline(t *testing.T) {
 	})
 }
 
-// TestLegPanic: a leg that panics is recovered, logged with its stack at
-// error and counted failed, and gives back what it held.
+// brokenCounter is a counter that panics.
+type brokenCounter struct{}
+
+func (brokenCounter) Add(emit.Stripe, uint64) { goroutinetest.Panic() }
+
+// TestLegPanic: a leg that panics, in its attempt or while it ends, is
+// recovered, logged with its stack at error and counted failed, and gives back
+// what it held. The Runner goes on.
 func TestLegPanic(t *testing.T) {
-	f := newFixture(t, nil, 1<<20)
-	f.legs.send = func(context.Context, *snapshot.MirrorCopy) error { panic("boom") }
-	m := newMirror("shadow", 100, 1000)
-	f.offer(attempt(http.MethodPost, "order=42", true), m)
-	f.stop()
-	if m.counts() != failed || m.InFlight.Load() != 0 || f.pins.pinned.Load() != 0 || f.budget.Used() != 0 {
-		t.Errorf("counts %v, in flight %d, pins %d, budget %d", m.counts(), m.InFlight.Load(), f.pins.pinned.Load(), f.budget.Used())
-	}
-	if l := f.logs.String(); !strings.Contains(l, "level=ERROR") || !strings.Contains(l, "mirror leg panic recovered") ||
-		!strings.Contains(l, "upstream=shadow") || !strings.Contains(l, "stack=") {
-		t.Errorf("log = %q, want the recovered panic with its stack", l)
+	for _, tc := range []struct {
+		name   string
+		breaks func(f *fixture, m *testMirror)
+		want   [emit.NumMirrorResults]uint64
+	}{
+		{
+			name: "the attempt",
+			breaks: func(f *fixture, _ *testMirror) {
+				f.legs.send = func(context.Context, *snapshot.MirrorCopy) error {
+					goroutinetest.Panic()
+					return nil
+				}
+			},
+			want: failed,
+		},
+		{name: "the count of its result", breaks: func(_ *fixture, m *testMirror) { m.Metrics.Results[emit.MirrorSent] = brokenCounter{} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, nil, 1<<20)
+			m, other := newMirror("shadow", 100, 1000), newMirror("other", 100, 1000)
+			tc.breaks(f, m)
+			f.offer(attempt(http.MethodPost, "order=42", true), m)
+			waitFor(t, "the panic", func() bool { return len(f.logs.Records("mirror leg panic recovered")) == 1 })
+			f.legs.send = nil
+			f.offer(attempt(http.MethodPost, "order=42", true), other)
+			f.stop()
+			if m.counts() != tc.want || other.counts() != sent {
+				t.Errorf("counts %v and %v, want %v and %v", m.counts(), other.counts(), tc.want, sent)
+			}
+			if m.InFlight.Load() != 0 || f.pins.pinned.Load() != 0 || f.budget.Used() != 0 {
+				t.Errorf("in flight %d, pins %d, budget %d", m.InFlight.Load(), f.pins.pinned.Load(), f.budget.Used())
+			}
+			f.logs.Fault(t, "mirror leg panic recovered", "upstream=shadow")
+		})
 	}
 }
 

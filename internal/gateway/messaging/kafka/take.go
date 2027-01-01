@@ -15,6 +15,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 const (
@@ -89,23 +90,25 @@ func (p timed) Read(b []byte) (int, error) {
 
 // press unpacks one batch at a time, for all brokers of a consumer.
 type press struct {
+	// set is that of the consumer, which is told of a panic.
+	set *messaging.Connection
+
 	mu sync.Mutex
 	u  *unpacker
 }
 
-// unpack returns src unpacked, in n bytes at most.
+// unpack returns src unpacked, in n bytes at most. A panic of it is an error of the
+// batch.
 func (p *press) unpack(c codec, src []byte, n int64) (data []byte, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.u == nil {
 		p.u = &unpacker{}
 	}
-	defer func() {
-		if v := recover(); v != nil {
-			// Nobody knows what state it is in.
-			p.u, err = nil, fault(v)
-		}
-	}()
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		// Nobody knows what state it is in.
+		p.u, err = nil, p.set.Panicked(f)
+	})
 	return p.u.unpack(c, make([]byte, 0, n), src)
 }
 

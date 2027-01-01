@@ -14,12 +14,12 @@ import (
 	"io"
 	"net"
 	"slices"
-	"sync"
 	"sync/atomic"
 
 	"github.com/go-git/go-git/v5/plumbing/transport"
 
 	"github.com/ravindu-rev/ruralz/internal/control/config"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // rehost returns a host key callback that always checks the host and port
@@ -49,14 +49,14 @@ type relay struct {
 	dialer         net.Dialer
 	budget         int64
 
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	parts *goroutine.Group
 	// failed is why the relay ended the connection, when it did.
 	failed atomic.Pointer[error]
 }
 
 // startRelay starts a relay to target that lets the server send at most
-// budget bytes. close stops it; so does the end of ctx.
+// budget bytes. close stops it; so does the end of ctx, and a panic of the
+// relay.
 func startRelay(ctx context.Context, target string, budget int64) (*relay, error) {
 	var lc net.ListenConfig
 	ln, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
@@ -71,12 +71,12 @@ func startRelay(ctx context.Context, target string, budget int64) (*relay, error
 		return nil, err
 	}
 	r := &relay{ln: ln, user: hex.EncodeToString(secret[:16]), password: hex.EncodeToString(secret[16:]), target: target, budget: budget}
-	ctx, r.cancel = context.WithCancel(ctx)
-	r.wg.Go(func() {
+	r.parts, ctx = goroutine.NewGroup(ctx)
+	r.parts.Go(func() {
 		<-ctx.Done()
 		_ = ln.Close()
 	})
-	r.wg.Go(func() { r.serve(ctx) })
+	r.parts.Go(func() { r.serve(ctx) })
 	return r, nil
 }
 
@@ -93,11 +93,9 @@ func (r *relay) err() error {
 	return nil
 }
 
-// close stops the relay, closes its connection and waits for both.
-func (r *relay) close() {
-	r.cancel()
-	r.wg.Wait()
-}
+// close stops the relay, closes its connection and waits for both. A panic of
+// the relay goes on here: in the exchange that the relay was for.
+func (r *relay) close() { r.parts.Stop() }
 
 // serve accepts connections until one authenticates, and relays that one.
 func (r *relay) serve(ctx context.Context) {
@@ -115,11 +113,9 @@ func (r *relay) serve(ctx context.Context) {
 // handle serves one client connection; done is false when it was not the
 // SSH client's, so the relay waits for the next one.
 func (r *relay) handle(ctx context.Context, client net.Conn) (done bool) {
-	ctx, cancel := context.WithCancel(ctx)
-	var closers sync.WaitGroup
-	defer closers.Wait()
-	defer cancel()
-	closers.Go(func() {
+	conns, ctx := goroutine.NewGroup(ctx)
+	defer conns.Stop()
+	conns.Go(func() {
 		<-ctx.Done()
 		_ = client.Close()
 	})
@@ -133,14 +129,14 @@ func (r *relay) handle(ctx context.Context, client net.Conn) (done bool) {
 		_, _ = client.Write([]byte{5, 5, 0, 1, 0, 0, 0, 0, 0, 0})
 		return true
 	}
-	closers.Go(func() {
+	conns.Go(func() {
 		<-ctx.Done()
 		_ = server.Close()
 	})
 	if _, err := client.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0}); err != nil {
 		return true
 	}
-	closers.Go(func() {
+	conns.Go(func() {
 		// The client's half ends first in a clean session; the server then
 		// sends what is left.
 		_, _ = io.Copy(server, client)

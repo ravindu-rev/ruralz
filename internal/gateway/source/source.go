@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -19,6 +18,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/gateway/lkg"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
@@ -59,8 +59,11 @@ type PanicError struct {
 	Stack []byte
 }
 
-// Error describes the panic.
-func (e *PanicError) Error() string { return fmt.Sprintf("source: the load panicked: %v", e.Value) }
+// Error has the text of the goroutine.Fault, so never a value that may hold a part
+// of the configuration.
+func (e *PanicError) Error() string {
+	return "source: the load " + goroutine.Fault{Value: e.Value}.Err().Error()
+}
 
 // Trigger says why a load ran.
 type Trigger uint8
@@ -486,10 +489,8 @@ func (w *Watcher) loadOnce(ctx context.Context, trig Trigger) (ld Load) {
 		timer.Stop()
 		cancel(nil)
 		ld.Spent = w.clk.Since(start)
-		if v := recover(); v != nil {
-			ld.Result, ld.Err = nil, &PanicError{Value: v, Stack: debug.Stack()}
-		}
 	}()
+	defer goroutine.Catch(func(f goroutine.Fault) { ld.Result, ld.Err = nil, &PanicError{Value: f.Value, Stack: f.Stack} })
 	res, err := w.cfg.Pipeline.Run(lctx, pipeline.Request{
 		Source: loader.Source{Path: w.cfg.Path}, Variables: w.cfg.Variables,
 	})

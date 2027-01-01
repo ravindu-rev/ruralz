@@ -722,6 +722,10 @@ func TestLoadPanicIsRecovered(t *testing.T) {
 	if !errors.As(ld.Err, &pe) || pe.Value != "broken stage" || len(pe.Stack) == 0 {
 		t.Fatalf("Load = %+v, want a *PanicError with its stack", ld)
 	}
+	// What the pipeline panics with may hold a part of the configuration.
+	if got, want := pe.Error(), "source: the load panicked with a value of type string"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
 }
 
 func TestPipelineErrorIsAFault(t *testing.T) {

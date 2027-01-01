@@ -157,9 +157,14 @@ func appendScalar(dst []byte, v slog.Value) []byte {
 	}
 }
 
+// panicText is what a record has in place of an attribute whose own method
+// panicked with v: the type of v, since v could hold what the attribute
+// does (docs/architecture/03-data-plane.md "Faults").
+func panicText(v any) string { return fmt.Sprintf("!PANIC: a value of type %T", v) }
+
 // appendAny encodes an arbitrary value; a panic from a nil receiver prints
-// "<nil>" and any other failure is written as an "!ERROR:" string, so
-// encoding never fails a record.
+// "<nil>", any other panic its panicText, and a failure is written as an
+// "!ERROR:" string, so encoding never fails a record.
 func appendAny(dst []byte, a any) (out []byte) {
 	mark := len(dst)
 	defer func() {
@@ -169,7 +174,7 @@ func appendAny(dst []byte, a any) (out []byte) {
 				out = appendString(out, "<nil>")
 				return
 			}
-			out = appendString(out, fmt.Sprintf("!PANIC: %v", r))
+			out = appendString(out, panicText(r))
 		}
 	}()
 	if a == nil {

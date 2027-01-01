@@ -70,7 +70,6 @@ func TestAcceptLoopBacksOff(t *testing.T) {
 	ep.socks = []*socket{sk}
 	ep.metrics.Store(metricsOf(httpListener("web", 0)))
 	done := make(chan struct{})
-	h.set.wg.Add(1)
 	go func() {
 		defer close(done)
 		sk.acceptLoop()

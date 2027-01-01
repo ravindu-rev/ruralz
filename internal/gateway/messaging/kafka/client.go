@@ -65,7 +65,7 @@ type client struct {
 // newClient returns a client that has no connection yet, or an error for
 // settings that no broker could take. It tells w about its connections.
 func newClient(conn *messaging.Connection, w watch, opts ...kgo.Opt) (*client, error) {
-	c := &client{conn: conn, lines: newLines(conn.Clock, w)}
+	c := &client{conn: conn, lines: newLines(conn, w)}
 	newest := kversion.Stable()
 	newest.SetMaxKeyVersion(int16(kmsg.Produce), namedTopics)
 	all := []kgo.Opt{
@@ -116,12 +116,17 @@ type dialError struct{ why error }
 
 func (e *dialError) Error() string { return e.why.Error() }
 
+// dial opens a connection, on a goroutine of the library.
 func (c *client) dial(ctx context.Context, _, address string) (net.Conn, error) {
 	if !c.lines.begin() {
 		return nil, &dialError{why: messaging.ErrClosed}
 	}
 	defer c.lines.end()
-	conn, err := c.conn.Connect(ctx, address)
+	var conn net.Conn
+	err := c.conn.Try(func() (err error) {
+		conn, err = c.conn.Connect(ctx, address)
+		return err
+	})
 	if err != nil {
 		return nil, &dialError{why: err}
 	}
@@ -258,7 +263,8 @@ func aboutTopics(names []string) *kmsg.MetadataRequest {
 }
 
 // watch is told what becomes of the connections, on their goroutines and those of
-// the library, and until a moment after the client has closed.
+// the library, and until a moment after the client has closed. Nobody notices a panic
+// there, so none of these functions lets one out.
 type watch struct {
 	// wrote is told that a part of a produce request went out to a broker.
 	wrote func(node int32)

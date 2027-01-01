@@ -13,6 +13,8 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -113,8 +115,11 @@ func (b *Broker) Open(p messaging.Producer) (messaging.Publisher, error) {
 	return c, nil
 }
 
-// settle brings the state of the client in line with the broker.
+// settle brings the state of the client in line with the broker. It is what the
+// goroutine that holds the connections does in other clients, so a panic in it goes
+// where theirs goes (messaging.Link.Fail).
 func (c *Client) settle() {
+	defer goroutine.Catch(c.link.Fail)
 	c.b.mu.Lock()
 	why := c.b.away
 	if why == nil && c.b.signIn != nil {
@@ -232,4 +237,10 @@ func (c *Client) Say(s messaging.State) {
 		return
 	}
 	c.link.Down(s.Err)
+}
+
+// Panic has the client recover from goroutinetest.Panic, which costs it its connection.
+func (c *Client) Panic() {
+	why := c.Producer.Try(func() error { goroutinetest.Panic(); return nil })
+	c.link.Down(&messaging.Error{Kind: resilience.KindReset, Err: why})
 }

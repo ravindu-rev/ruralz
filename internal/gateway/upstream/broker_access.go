@@ -217,7 +217,10 @@ type owner interface {
 }
 
 // connection returns what a client gets to reach the brokers of w, and to sign in there
-// with the values of with. What it opens is o's.
+// with the values of with. What it opens is o's. The goroutine of the client that opens its
+// connections belongs to the background of the Node, whoever has the client
+// (docs/architecture/03-data-plane.md "Faults"). Who opens the client hears of its state and
+// of its other panics.
 func (m *Manager) connection(w *way, with *material, o owner) messaging.Connection {
 	c := messaging.Connection{
 		Addresses: slices.Clone(w.addresses),
@@ -228,6 +231,7 @@ func (m *Manager) connection(w *way, with *material, o owner) messaging.Connecti
 		HandshakeTimeout: w.conn.handshake,
 		SignIn:           w.signIn(with, o),
 		Node:             m.node(),
+		OnFault:          m.faults.Fail,
 		Clock:            m.clk,
 		Rand:             m.rand,
 	}

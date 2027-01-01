@@ -20,6 +20,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // oldestServer is the oldest major version of PostgreSQL that the driver
@@ -64,6 +65,8 @@ type database struct {
 	// short has the connections of the transactions that answer at once, and
 	// bulk those that carry content and snapshots.
 	short, bulk *pgxpool.Pool
+	// faulted hears of a panic while a connection opened.
+	faulted func(goroutine.Fault)
 
 	mu sync.Mutex
 	// sockets are the open connections.
@@ -76,9 +79,11 @@ var _ tables = (*database)(nil)
 
 // openDatabase returns the database that the connection string of url names,
 // with the schema versions ms. It connects when a transaction needs it, and
-// stays open after ctx ends.
-func openDatabase(ctx context.Context, url func() (string, error), ms []migration, clk clock.Clock) (*database, error) {
-	d := &database{url: url, clk: clk, migrations: ms, session: newID(), sockets: map[*socket]struct{}{}}
+// stays open after ctx ends. faulted hears of a panic while a connection opens,
+// on a goroutine of pgx: the transaction that needs the connection only fails,
+// as the one of any connection that does not open.
+func openDatabase(ctx context.Context, url func() (string, error), ms []migration, clk clock.Clock, faulted func(goroutine.Fault)) (*database, error) {
+	d := &database{url: url, clk: clk, migrations: ms, session: newID(), faulted: faulted, sockets: map[*socket]struct{}{}}
 	var err error
 	if d.short, err = d.pool(ctx, shortConnections, callTimeout); err != nil {
 		return nil, err
@@ -97,8 +102,12 @@ func (d *database) pool(ctx context.Context, size int32, timeout time.Duration) 
 	if err != nil {
 		return nil, err
 	}
-	cfg.BeforeConnect = func(_ context.Context, c *pgx.ConnConfig) error { return d.configure(c) }
-	cfg.AfterConnect = func(ctx context.Context, c *pgx.Conn) error { return d.begin(ctx, c, timeout) }
+	cfg.BeforeConnect = func(_ context.Context, c *pgx.ConnConfig) error {
+		return d.opens(func() error { return d.configure(c) })
+	}
+	cfg.AfterConnect = func(ctx context.Context, c *pgx.Conn) error {
+		return d.opens(func() error { return d.begin(ctx, c, timeout) })
+	}
 	cfg.BeforeClose = func(c *pgx.Conn) {
 		// pgx waits for the server to end a connection that broke. Until then
 		// it keeps its place in the pool, so it is cut off here.
@@ -111,6 +120,20 @@ func (d *database) pool(ctx context.Context, size int32, timeout time.Duration) 
 	cfg.MaxConnIdleTime, cfg.PingTimeout = bulkIdle, pingTimeout
 	cfg.HealthCheckPeriod = time.Minute
 	return pgxpool.NewWithConfig(ctx, cfg)
+}
+
+// errOpenPanicked is what becomes of a panic while a connection opened. It does
+// not say what the panic said, which may hold the connection string.
+var errOpenPanicked = errors.New("there is no connection to the database: opening one panicked")
+
+// opens runs f, one of the steps in which a connection opens.
+func (d *database) opens(f func() error) error {
+	err := goroutine.Try(f)
+	if fault, ok := errors.AsType[goroutine.Fault](err); ok {
+		d.faulted(fault)
+		return told{errOpenPanicked}
+	}
+	return err
 }
 
 // read reads the connection string and returns what it says.
@@ -207,7 +230,16 @@ type line struct {
 var errNoCancel = errors.New("the transaction goes on")
 
 // dial connects to one address of the server.
-func (l *line) dial(ctx context.Context, network, address string) (net.Conn, error) {
+func (l *line) dial(ctx context.Context, network, address string) (c net.Conn, err error) {
+	err = l.d.opens(func() error {
+		c, err = l.connect(ctx, network, address)
+		return err
+	})
+	return c, err
+}
+
+// connect is dial without what becomes of a panic.
+func (l *line) connect(ctx context.Context, network, address string) (net.Conn, error) {
 	l.mu.Lock()
 	stood := l.stood
 	l.mu.Unlock()
@@ -284,7 +316,7 @@ func (d *database) close() {
 		}
 	})
 	defer timer.Stop()
-	var pools sync.WaitGroup
+	var pools goroutine.Group
 	pools.Go(d.short.Close)
 	pools.Go(d.bulk.Close)
 	pools.Wait()

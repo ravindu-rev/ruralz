@@ -6,10 +6,11 @@ package listener
 import (
 	"context"
 	"crypto/tls"
-	"fmt"
 	"net"
 	"sync/atomic"
 
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -51,7 +52,7 @@ func (p *places) take(most int) bool {
 func (p *places) give() { p.taken.Add(-1) }
 
 // serveDevice serves rec, the connection of a device, on a goroutine of its own,
-// which Set.wg counts. One beyond the mqtt.maxConnections of the listener is
+// which Set.running counts. One beyond the mqtt.maxConnections of the listener is
 // closed before its TLS handshake, and counts as refused: unlike a client of the
 // other listeners, a device stays connected, so waiting for a place could take
 // days.
@@ -68,15 +69,15 @@ func (ep *endpoint) serveDevice(rec *Conn) {
 		nc = tls.Server(rec, ep.tlsCfg)
 		ep.observe(nc)
 	}
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
-		defer func() {
-			if v := recover(); v != nil {
-				s.log.Error("listener device connection panicked", catalog.KeyListener, rec.listener, catalog.KeyError, fmt.Sprint(v))
-			}
-			_ = rec.Close()
-		}()
-		s.serveDevice(rec, nc)
-	}()
+	s.running.Go(func() { s.runDevice(rec, nc) })
+}
+
+// runDevice serves the connection nc of a device, whose record is rec. A panic ends
+// that alone.
+func (s *Set) runDevice(rec *Conn, nc net.Conn) {
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		s.log.Error("listener device connection panicked", append([]any{catalog.KeyListener, rec.listener}, faultlog.Attrs(f)...)...)
+	})
+	defer func() { _ = rec.Close() }()
+	s.serveDevice(rec, nc)
 }

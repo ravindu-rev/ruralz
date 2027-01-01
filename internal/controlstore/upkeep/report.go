@@ -93,10 +93,11 @@ func (k *Keeper) report(ctx context.Context, from controlstore.ServerID, st cont
 	if _, err := controlstore.ParseVersion(st.BinaryVersion); err != nil {
 		return controlstore.StatusResponse{Code: controlstore.CodeFinalize, Detail: err.Error()}
 	}
+	at := k.clk.Now()
 	k.mu.Lock()
 	k.live[st.ServerID] = controlstore.LiveReport{
 		ServerID: st.ServerID, Address: st.Address, BinaryVersion: st.BinaryVersion, AppliedIndex: st.AppliedIndex,
-		SnapshotIndex: st.SnapshotIndex, ConfigDigest: st.ConfigDigest, At: k.clk.Now(),
+		SnapshotIndex: st.SnapshotIndex, ConfigDigest: st.ConfigDigest, At: at,
 	}
 	k.mu.Unlock()
 	now := k.standing()

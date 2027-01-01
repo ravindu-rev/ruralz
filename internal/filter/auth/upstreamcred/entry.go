@@ -8,10 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -19,8 +22,12 @@ import (
 )
 
 // MsgFetchFailed is the warning each failed fetch logs, with the name of
-// the Policy, the AIProvider or the Upstream and the failure.
-const MsgFetchFailed = "upstream credential fetch failed"
+// the Policy, the AIProvider or the Upstream and the failure, and
+// MsgFetchPanicked the error of one that panicked, with the stack as well.
+const (
+	MsgFetchFailed   = "upstream credential fetch failed"
+	MsgFetchPanicked = "upstream credential fetch panic recovered"
+)
 
 // Failures of Get and of fetches; their messages carry no secret.
 var (
@@ -39,6 +46,17 @@ var (
 	// ErrPanic is a fetch whose Source panicked.
 	ErrPanic = Failure(emit.RefreshInvalid, errors.New("credential fetch panicked"))
 )
+
+// panicked is the failure of a fetch that panicked: ErrPanic with the type of
+// the value, which it holds without showing it, since the value may hold a
+// secret.
+type panicked struct{ fault goroutine.Fault }
+
+// Error names the type of the value alone.
+func (p panicked) Error() string { return ErrPanic.Error() + ": " + p.fault.Type() }
+
+// Unwrap returns ErrPanic and the fault.
+func (p panicked) Unwrap() []error { return []error{ErrPanic, p.fault} }
 
 // Key identifies an entry: one per Policy, AIProvider or Upstream and fetch
 // parameters, so one single-flight fetch per Policy, AIProvider or Upstream
@@ -62,17 +80,14 @@ type Key struct {
 }
 
 // logAttrs returns the log attributes that name the entry's holder.
-func (k Key) logAttrs() []slog.Attr {
+func (k Key) logAttrs() []any {
 	switch {
 	case k.Provider != "":
-		return []slog.Attr{
-			slog.String(catalog.KeyResourceKind, string(v1alpha1.KindAIProvider)),
-			slog.String(catalog.KeyResourceName, k.Provider),
-		}
+		return []any{catalog.KeyResourceKind, string(v1alpha1.KindAIProvider), catalog.KeyResourceName, k.Provider}
 	case k.Upstream != "":
-		return []slog.Attr{slog.String(catalog.KeyUpstream, k.Upstream)}
+		return []any{catalog.KeyUpstream, k.Upstream}
 	default:
-		return []slog.Attr{slog.String(catalog.KeyPolicy, k.Policy)}
+		return []any{catalog.KeyPolicy, k.Policy}
 	}
 }
 
@@ -245,33 +260,9 @@ func (e *entry) get(ctx context.Context, wait emit.Excluder) (*Credential, time.
 // MinFetchInterval of a failed fetch, once the entry closed and once Run
 // returned, it fails at once.
 func (e *entry) miss(ctx context.Context, wait emit.Excluder) (*Credential, time.Time, error) {
-	e.mu.Lock()
-	now := e.reg.clock.Now()
-	if c := e.cred.Load(); c != nil && now.Before(c.Expires) {
-		e.mu.Unlock()
-		return c, now, nil
-	}
-	f := e.flight
-	if f == nil {
-		var err error
-		switch {
-		case e.closed:
-			err = ErrClosed
-		case e.reg.state.Load() == stateStopped:
-			err = ErrStopped
-		case e.lastErr != nil && now.Before(e.lastStart.Add(MinFetchInterval)):
-			err = fmt.Errorf("%w: %w", ErrHoldoff, e.lastErr)
-		}
-		if err != nil {
-			e.mu.Unlock()
-			return nil, now, err
-		}
-		f = newFlight()
-		e.flight = f
-		e.mu.Unlock()
-		e.reg.kick()
-	} else {
-		e.mu.Unlock()
+	c, f, now, err := e.join()
+	if c != nil || err != nil {
+		return c, now, err
 	}
 	wait.Enter(now)
 	defer func() { wait.Leave(e.reg.clock.Now()) }()
@@ -286,9 +277,67 @@ func (e *entry) miss(ctx context.Context, wait emit.Excluder) (*Credential, time
 	}
 }
 
+// join returns what a miss goes on with: a credential that another fetch
+// brought meanwhile, the fetch to wait for, which it creates and asks Run to
+// start when there is none, or why there will be none.
+func (e *entry) join() (c *Credential, f *flight, now time.Time, err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now = e.reg.clock.Now()
+	if c := e.cred.Load(); c != nil && now.Before(c.Expires) {
+		return c, nil, now, nil
+	}
+	switch {
+	case e.flight != nil:
+		return nil, e.flight, now, nil
+	case e.closed:
+		return nil, nil, now, ErrClosed
+	case e.reg.state.Load() == stateStopped:
+		return nil, nil, now, ErrStopped
+	case e.lastErr != nil && now.Before(e.lastStart.Add(MinFetchInterval)):
+		return nil, nil, now, fmt.Errorf("%w: %w", ErrHoldoff, e.lastErr)
+	}
+	e.flight = newFlight()
+	e.reg.kick()
+	return nil, e.flight, now, nil
+}
+
+// hold makes h the newest holder.
+func (e *entry) hold(h *holder) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.holders = append(e.holders, h)
+}
+
+// release unregisters h. The last holder closes the entry: its refresh is
+// unscheduled, a pending miss fails and a running fetch is canceled. running
+// reports that there is one.
+func (e *entry) release(h *holder) (last, running bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if i := slices.Index(e.holders, h); i >= 0 {
+		e.holders = slices.Delete(e.holders, i, i+1)
+	}
+	if len(e.holders) > 0 || e.closed {
+		return false, false
+	}
+	e.closed = true
+	e.refreshAt = time.Time{}
+	switch f := e.flight; {
+	case f == nil:
+	case f.started:
+		f.cancel()
+		return true, true
+	default:
+		e.flight = nil
+		f.settle(nil, ErrClosed)
+	}
+	return true, false
+}
+
 // dispatch starts the entry's pending fetch, or its refresh when due at
 // now; it returns the refresh time when it is later, else zero.
-func (e *entry) dispatch(ctx context.Context, fetches *sync.WaitGroup, now time.Time) time.Time {
+func (e *entry) dispatch(ctx context.Context, fetches *goroutine.Group, now time.Time) time.Time {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	switch {
@@ -309,22 +358,25 @@ func (e *entry) dispatch(ctx context.Context, fetches *sync.WaitGroup, now time.
 
 // startLocked runs f on a goroutine owned by Run (fetches), bounded by the
 // Key's timeout, with the newest holder's secret table; the caller holds
-// e.mu and e is not closed, so it has a holder.
-func (e *entry) startLocked(ctx context.Context, fetches *sync.WaitGroup, f *flight, now time.Time) {
+// e.mu and e is not closed, so it has a holder. A panic where the result of
+// f is recorded ends Run, so the misses that wait for f fail as those after
+// Run do.
+func (e *entry) startLocked(ctx context.Context, fetches *goroutine.Group, f *flight, now time.Time) {
 	h := e.holders[len(e.holders)-1]
 	fctx, cancel := context.WithTimeout(ctx, e.key.Timeout)
 	f.started, f.cancel = true, cancel
 	e.lastStart, e.refreshAt = now, time.Time{}
 	fetches.Go(func() {
 		defer cancel()
+		defer e.drop(f, ErrStopped)
 		c, err := e.fetch(fctx, h, now)
 		e.finish(ctx, f, c, err, now)
 	})
 }
 
 // fetch runs the Source with the secret table of h, start being the
-// credential's lifetime start. A panic is a failed fetch, so a fetch
-// goroutine never takes the Node down. A fetch that fails once ctx ended
+// credential's lifetime start. A panic of the Source is a failed fetch
+// (docs/architecture/03-data-plane.md "Goroutines"). A fetch that fails once ctx ended
 // (the end of Run, the last Close, the timeout) fails with ctx's cause,
 // whatever the Source returned: the transport hands back an answer that
 // races the end of ctx, and the endpoint may have written it in reply to
@@ -332,11 +384,7 @@ func (e *entry) startLocked(ctx context.Context, fetches *sync.WaitGroup, f *fli
 // 200 of a server whose handler returns when its client goes away. An
 // error that carries the cause already is kept.
 func (e *entry) fetch(ctx context.Context, h *holder, start time.Time) (c *Credential, err error) {
-	defer func() {
-		if p := recover(); p != nil {
-			c, err = nil, fmt.Errorf("%w: %T", ErrPanic, p)
-		}
-	}()
+	defer goroutine.Catch(func(f goroutine.Fault) { c, err = nil, panicked{f} })
 	got, err := e.src.Fetch(ctx, h.secrets, start)
 	if err != nil {
 		if ctx.Err() != nil && !errors.Is(err, context.Cause(ctx)) {
@@ -360,13 +408,42 @@ func (e *entry) finish(ctx context.Context, f *flight, c *Credential, err error,
 		c, err = nil, ErrExpired
 	}
 	stopping := ctx.Err() != nil
+	h, held := e.record(f, c, err, start, now, stopping)
+	e.reg.kick()
+	switch {
+	case h == nil:
+		e.src.CloseIdleConnections()
+	case err == nil:
+		h.setAge(now.Sub(c.Obtained))
+	case !stopping:
+		h.failures.Add(0, 1)
+		h.reasons[reasonOf(err)].Add(0, 1)
+		attrs := append(e.key.logAttrs(), catalog.KeyError, err.Error())
+		if stack := faultlog.Of(err); stack != nil {
+			h.log.ErrorContext(ctx, MsgFetchPanicked, append(attrs, stack...)...)
+		} else {
+			h.log.WarnContext(ctx, MsgFetchFailed, attrs...)
+		}
+		if held != nil && now.Before(held.Expires) {
+			h.setAge(now.Sub(held.Obtained))
+		}
+	}
+	if e.reg.afterFetch != nil {
+		e.reg.afterFetch()
+	}
+}
+
+// record publishes the result of f, started at start and ended at now, and
+// schedules the next fetch. It returns the newest holder, nil when the entry has
+// closed, and the credential the entry holds.
+func (e *entry) record(f *flight, c *Credential, err error, start, now time.Time, stopping bool) (*holder, *Credential) {
 	e.mu.Lock()
+	defer e.mu.Unlock()
 	if e.flight == f {
 		e.flight = nil
 	}
-	closed := e.closed
 	var h *holder
-	if !closed {
+	if !e.closed {
 		h = e.holders[len(e.holders)-1]
 		switch {
 		case err == nil:
@@ -378,26 +455,23 @@ func (e *entry) finish(ctx context.Context, f *flight, c *Credential, err error,
 			e.refreshAt = retryTime(now, start, e.cred.Load())
 		}
 	}
-	held := e.cred.Load()
 	f.settle(c, err)
-	e.mu.Unlock()
-	e.reg.kick()
-	switch {
-	case closed:
-		e.src.CloseIdleConnections()
-	case err == nil:
-		h.setAge(now.Sub(c.Obtained))
-	case !stopping:
-		h.failures.Add(0, 1)
-		h.reasons[reasonOf(err)].Add(0, 1)
-		h.log.LogAttrs(ctx, slog.LevelWarn, MsgFetchFailed, append(e.key.logAttrs(), slog.String(catalog.KeyError, err.Error()))...)
-		if held != nil && now.Before(held.Expires) {
-			h.setAge(now.Sub(held.Obtained))
-		}
+	return h, e.cred.Load()
+}
+
+// drop fails f with err unless it has a result.
+func (e *entry) drop(f *flight, err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	select {
+	case <-f.done:
+		return
+	default:
 	}
-	if e.reg.afterFetch != nil {
-		e.reg.afterFetch()
+	if e.flight == f {
+		e.flight = nil
 	}
+	f.settle(nil, err)
 }
 
 // abandon fails a fetch Run has not started (Run is returning).

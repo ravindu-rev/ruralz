@@ -16,6 +16,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -200,17 +201,17 @@ func (p *Processor) send(ctx context.Context, e sdktrace.SpanExporter, batch []s
 				break
 			}
 		}
-		err := first
+		message, err := batch[:n:n], first
 		if err == nil || ctx.Err() == nil {
-			err = e.ExportSpans(ctx, batch[:n:n])
+			err = goroutine.Try(func() error { return e.ExportSpans(ctx, message) })
 		}
 		if err != nil {
-			p.dropExport.Add(0, uint64(n))
+			p.dropExport.Add(0, uint64(len(message)))
 			if first == nil {
 				first = err
 			}
 		}
-		for _, s := range batch[:n] {
+		for _, s := range message {
 			releaseText(s)
 		}
 		batch = batch[n:]

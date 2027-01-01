@@ -137,9 +137,7 @@ func newRemoteHarness(t *testing.T) *remoteHarness {
 	h := &remoteHarness{kube: newFakeRemote(), vault: newFakeRemote(), ctx: t.Context()}
 	h.harness = newHarness(t, func(c *Config) { c.Kubernetes, c.Vault = h.kube, h.vault })
 	t.Cleanup(func() {
-		h.r.mu.Lock()
-		h.r.stopFollowersLocked()
-		h.r.mu.Unlock()
+		h.r.stopFollowers()
 		h.r.followers.Wait()
 	})
 	return h

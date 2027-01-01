@@ -10,6 +10,8 @@ import (
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
+
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // errGoexit is the value of the unitPanic of a work unit that ended
@@ -48,6 +50,9 @@ func (p *unitPanic) Unwrap() error {
 	err, _ := p.value.(error)
 	return err
 }
+
+// Fault returns the panic value and the unit's stack (goroutine.Recovered).
+func (p *unitPanic) Fault() (value any, stack []byte) { return p.value, p.stack }
 
 // pool is the bounded worker pool of one call: at most size goroutines
 // per forEach, each with its own worker, created on first use and kept
@@ -183,12 +188,10 @@ func (p *pool) forEach(ctx context.Context, n int, fn func(w *worker, i int)) er
 			failed = up
 		}
 	}
-	var wg sync.WaitGroup
-	wg.Add(nw)
+	var wg goroutine.Group
 	for j := range nw {
 		w := p.workers[j]
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for i := range jobs {
 				// After a failure, or once ctx has ended, every further
 				// unit is drained without running, so dispatch never
@@ -207,7 +210,7 @@ func (p *pool) forEach(ctx context.Context, n int, fn func(w *worker, i int)) er
 					}
 				}, fail)
 			}
-		}()
+		})
 	}
 	// Dispatch stops at the first unit after a failure was recorded or
 	// ctx ended; a send waits only until a worker takes a unit, which
@@ -226,6 +229,8 @@ dispatch:
 		select {
 		case jobs <- i:
 		case <-halted:
+			break dispatch
+		case <-wg.Faulted():
 			break dispatch
 		}
 	}

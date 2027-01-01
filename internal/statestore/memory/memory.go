@@ -44,6 +44,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/statestore/keys"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -185,7 +186,7 @@ func New(ctx context.Context, cfg statestore.Config, deps statestore.Deps, opts 
 	}
 	sweepCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
 	d.stop = stop
-	go d.sweepLoop(sweepCtx, opts.SweepInterval)
+	goroutine.Go(func() { d.sweepLoop(sweepCtx, opts.SweepInterval) }, deps.Faulted)
 	return d, nil
 }
 

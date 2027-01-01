@@ -6,7 +6,6 @@ package eventsource
 import (
 	"context"
 	"net/http"
-	"runtime/debug"
 	"sync/atomic"
 	"time"
 
@@ -14,6 +13,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -87,12 +87,12 @@ type next struct {
 func (c *consumer) work(ctx context.Context, d *ingress.Delivery) (done bool) {
 	m := &message{c: c, d: d}
 	defer func() {
-		v := recover()
+		f := goroutine.Recovered(recover())
 		m.leave()
-		if v == nil {
+		if f == nil {
 			return
 		}
-		c.s.log.fault(v, debug.Stack())
+		c.s.log.fault(*f)
 		if c.takesBack() {
 			return
 		}
@@ -188,12 +188,10 @@ func (m *message) wait(ctx context.Context, n next, revision <-chan struct{}) bo
 // try does what the message needs next. After a fault of the Node it is held, and the same
 // is done again.
 func (m *message) try(ctx context.Context) (n next) {
-	defer func() {
-		if v := recover(); v != nil {
-			m.c.s.log.fault(v, debug.Stack())
-			n = m.hold(true)
-		}
-	}()
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		m.c.s.log.fault(f)
+		n = m.hold(true)
+	})
 	switch {
 	case m.letter != nil:
 		return m.publish(ctx)
@@ -327,12 +325,10 @@ func (m *message) staysPaused(src *snapshot.EventSource) bool {
 // request runs one attempt. One that panics is a request that ended with a fault of the
 // Node, and may have reached an Upstream.
 func (m *message) request(ctx context.Context, a *ingress.Arrival) (end ingress.Ending) {
-	defer func() {
-		if v := recover(); v != nil {
-			m.c.s.log.fault(v, debug.Stack())
-			end = ingress.Ending{Status: http.StatusInternalServerError, Code: "RZ-RT-025", Reached: true}
-		}
-	}()
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		m.c.s.log.fault(f)
+		end = ingress.Ending{Status: http.StatusInternalServerError, Code: "RZ-RT-025", Reached: true}
+	})
 	return m.c.s.e.c.Runner.Run(ctx, a)
 }
 

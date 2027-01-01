@@ -15,9 +15,11 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress/ingresstest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/messagingtest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/wire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/wire/wiretest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 // A Node asks for as many messages as Work can begin with at once, in one request
@@ -559,34 +561,55 @@ func TestCloseBeforeTheFirstConnection(t *testing.T) {
 	}
 }
 
-// A panic in Work ends no Node. The message goes back, and the source says what
-// happened.
-func TestAPanicInWork(t *testing.T) {
+// A panic at a message ends no Node, neither one of Work nor one of what reads the
+// connection. It costs the connection, and a message that Work has goes back over the next
+// one. The source tells of the panic once, and nobody gets its value, which may be a part
+// of the message.
+func TestAPanicAtAMessage(t *testing.T) {
 	t.Parallel()
-	j := newJet(t, "a:1")
-	b := j.bench("a:1")
-	states := make(chan messaging.State, 8)
-	s := b.Subscription
-	s.OnState = func(st messaging.State) { states <- st }
-	s.Work = func(context.Context, *ingress.Delivery) bool { panic("out of order") }
-	c, err := OpenConsumer(s)
-	if err != nil {
-		t.Fatal(err)
+	for name, tc := range map[string]struct {
+		spoil func(s *ingress.Subscription)
+		// back says that Work had the message.
+		back bool
+	}{
+		"as it comes": {func(s *ingress.Subscription) { messagingtest.Spoil(&s.Connection) }, false},
+		"in Work": {func(s *ingress.Subscription) {
+			work := s.Work
+			s.Work = func(ctx context.Context, d *ingress.Delivery) bool {
+				if string(d.Value) == goroutinetest.Value {
+					goroutinetest.Panic()
+				}
+				return work(ctx, d)
+			}
+		}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			j := newJet(t, "a:1")
+			b := j.bench("a:1")
+			panics := messagingtest.Hear(&b.Subscription.Connection)
+			b.Open = func(s ingress.Subscription) (ingress.Consumer, error) {
+				tc.spoil(&s)
+				return OpenConsumer(s)
+			}
+			r := ingresstest.Read(t, b)
+			r.Connected(t)
+			j.next().give(1, goroutinetest.Value)
+			if why := r.Away(t); why.Kind != resilience.KindReset {
+				t.Errorf("state = %v, want a reset", why)
+			}
+			j.due(250 * time.Millisecond)
+			if tc.back {
+				j.word(1, "-NAK").confirm()
+			}
+			r.Connected(t)
+			j.next().give(2, "2")
+			r.Next(t).End(true)
+			j.confirmed(2)
+			wiretest.Soon(t, r.Closing(t.Context()), "the end of Close")
+			panics.Once(t, r.States())
+		})
 	}
-	defer func() {
-		closed := make(chan struct{})
-		go func() { defer close(closed); c.Close(t.Context()) }()
-		wiretest.Soon(t, closed, "the end of Close")
-	}()
-	wiretest.Soon(t, states, "a state")
-	j.next().give(1, "1")
-	if st := wiretest.Soon(t, states, "another state"); st.Err == nil || !strings.Contains(st.Err.Error(), "out of order") {
-		t.Errorf("state = %v, want the panic", st)
-	}
-	j.due(250 * time.Millisecond)
-	j.word(1, "-NAK").confirm()
-	wiretest.Soon(t, states, "another state")
-	j.next()
 }
 
 // No message is larger than a server of NATS can be told to take, and none has more

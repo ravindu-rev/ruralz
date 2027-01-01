@@ -177,23 +177,8 @@ func (l *Loader) reject(ctx context.Context, c *candidate, r rejection) {
 	now := l.clk.Now()
 	code := r.code()
 	transient := r.transient()
-	l.mu.Lock()
-	first := c == nil || !c.counted
-	if c != nil {
-		c.counted = true
-	}
-	noActive := l.active.Digest.IsZero()
-	c.answerLocked(outcomeOf(r))
+	first, noActive, retryIn := l.recordRejection(c, r, transient, now)
 	delivered := c != nil && c.delivery != nil
-	var retryIn time.Duration
-	if transient && c != nil && c.origin == OriginSource && !delivered && l.next == nil && !l.stopped {
-		c.attempt++
-		retryIn = l.backoffLocked(c.attempt)
-		c.due = now.Add(retryIn)
-		l.next = c
-	}
-	l.lastRejected = l.rejectedLocked(r, now)
-	l.mu.Unlock()
 
 	attrs := []any{catalog.KeyCode, code, "diagnostics", len(r.diags)}
 	if !r.digest.IsZero() {
@@ -239,6 +224,28 @@ func (l *Loader) reject(ctx context.Context, c *candidate, r rejection) {
 		l.cfg.Readiness.SetListeners(listeners...)
 		l.syncStatus(ctx)
 	}
+}
+
+// recordRejection makes r, the rejection of c at now, lastRejected and answers
+// a delivery. A transient one of the source is tried again retryIn later. first
+// reports whether it is the first rejection of the load, and noActive whether no
+// Revision is active.
+func (l *Loader) recordRejection(c *candidate, r rejection, transient bool, now time.Time) (first, noActive bool, retryIn time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	first = c == nil || !c.counted
+	if c != nil {
+		c.counted = true
+	}
+	c.answerLocked(outcomeOf(r))
+	if transient && c != nil && c.origin == OriginSource && c.delivery == nil && l.next == nil && !l.stopped {
+		c.attempt++
+		retryIn = l.backoffLocked(c.attempt)
+		c.due = now.Add(retryIn)
+		l.next = c
+	}
+	l.lastRejected = l.rejectedLocked(r, now)
+	return first, l.active.Digest.IsZero(), retryIn
 }
 
 // rejectedLocked returns lastRejected for r, rejected at now. The Node tries
@@ -367,6 +374,16 @@ func (l *Loader) rendersActiveLocked(ctx context.Context, c *candidate) {
 		"trigger", c.trigger.String())
 }
 
+// reloadLater has the source loaded again after a full-jitter backoff, and
+// returns when.
+func (l *Loader) reloadLater() time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.reloadAttempt++
+	l.reloadDue = l.clk.Now().Add(l.backoffLocked(l.reloadAttempt))
+	return l.reloadDue
+}
+
 // loadFailed rejects a load that has no result: one past the compile
 // deadline (RZ-CFG-044), retried by loading the source again after a
 // full-jitter backoff, or a fault (RZ-CFG-045).
@@ -375,11 +392,7 @@ func (l *Loader) loadFailed(ctx context.Context, ld source.Load) {
 	switch {
 	case errors.Is(ld.Err, source.ErrDeadline):
 		r := deadlineRejection(revision.Digest{}, l.deadline, ld.Err)
-		l.mu.Lock()
-		l.reloadAttempt++
-		l.reloadDue = l.clk.Now().Add(l.backoffLocked(l.reloadAttempt))
-		r.reloadAt = l.reloadDue
-		l.mu.Unlock()
+		r.reloadAt = l.reloadLater()
 		l.reject(ctx, nil, r)
 		l.wake()
 	case errors.As(ld.Err, &pe):

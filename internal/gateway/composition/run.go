@@ -6,12 +6,10 @@ package composition
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
-	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
@@ -20,6 +18,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -45,7 +45,10 @@ type run struct {
 	incoming, query string
 	// partial is set once an optional step was left out.
 	partial bool
-	wg      sync.WaitGroup
+	// wg counts the goroutines of an aggregate, and fault is the first panic
+	// of one outside its step.
+	wg    sync.WaitGroup
+	fault atomic.Pointer[goroutine.Fault]
 }
 
 // result is one step's outcome.
@@ -200,6 +203,7 @@ func (e *Engine) putRun(r *run) {
 		acct.ReleaseAll()
 	}
 	r.steps.Reset()
+	r.fault.Store(nil)
 	r.c, r.o = nil, nil
 	r.vars = expr.Vars{}
 	r.incoming, r.query, r.partial = "", "", false
@@ -223,6 +227,9 @@ func (r *run) aggregate(ctx context.Context) (*snapshot.UpstreamResponse, error)
 	}
 	r.wg.Wait()
 	cancel(nil)
+	if f := r.fault.Load(); f != nil {
+		f.Raise()
+	}
 	if i := r.decide(); i >= 0 {
 		return r.failure(i)
 	}
@@ -233,9 +240,14 @@ func (r *run) aggregate(ctx context.Context) (*snapshot.UpstreamResponse, error)
 }
 
 // parallel runs aggregate step i on its own goroutine; it returns the
-// step's in-flight unit when the step ends.
+// step's in-flight unit when the step ends. A panic that is not the step's own
+// (exec) cancels the siblings and goes on in aggregate.
 func (r *run) parallel(ctx context.Context, cancel context.CancelCauseFunc, i int) {
 	defer r.wg.Done()
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		r.fault.CompareAndSwap(nil, &f)
+		cancel(errSibling)
+	})
 	if u := r.c.e.units; u != nil {
 		defer u.Release(1)
 	}
@@ -384,12 +396,10 @@ func (r *run) when(ctx context.Context, st *step) (ok bool, err error) {
 	if st.when == nil {
 		return true, nil
 	}
-	defer func() {
-		if v := recover(); v != nil {
-			r.logPanic(ctx, st, v)
-			ok, err = false, errPanic
-		}
-	}()
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		r.logPanic(ctx, st, f)
+		ok, err = false, errPanic
+	})
 	return st.when.EvalBool(&r.vars)
 }
 
@@ -436,13 +446,10 @@ func (r *run) last() (upstream, endpoint string, attempts int) {
 // logPanic records a recovered step fault: the Route, the step's
 // Upstream, the panic value's type (never its text, which may hold
 // request data) and the stack.
-func (r *run) logPanic(ctx context.Context, st *step, v any) {
-	r.c.e.log.LogAttrs(ctx, slog.LevelError, "composition step panic recovered",
-		slog.String(catalog.KeyResourceKind, string(v1alpha1.KindRoute)),
-		slog.String(catalog.KeyResourceName, r.c.route),
-		slog.String(catalog.KeyUpstream, st.upstream),
-		slog.String(catalog.KeyPanicType, fmt.Sprintf("%T", v)),
-		slog.String(catalog.KeyStack, string(debug.Stack())))
+func (r *run) logPanic(ctx context.Context, st *step, f goroutine.Fault) {
+	r.c.e.log.ErrorContext(ctx, "composition step panic recovered", append([]any{
+		catalog.KeyResourceKind, string(v1alpha1.KindRoute), catalog.KeyResourceName, r.c.route, catalog.KeyUpstream, st.upstream,
+	}, faultlog.Attrs(f)...)...)
 }
 
 // closeBody closes a body the request does not need.

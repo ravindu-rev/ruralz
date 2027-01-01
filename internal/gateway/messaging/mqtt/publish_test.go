@@ -17,9 +17,11 @@ import (
 	"github.com/eclipse/paho.golang/packets"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/messagingtest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/wire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/wire/wiretest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -397,7 +399,9 @@ func TestAFaultAtAConfirmationEndsTheConnectionAlone(t *testing.T) {
 	t.Parallel()
 	ours, broker := net.Pipe()
 	defer func() { _ = broker.Close() }()
-	over := wire.New(ours, ours, func([]byte) error { return nil })
+	set := &messaging.Connection{}
+	panics := messagingtest.Hear(set)
+	over := wire.New(set, ours, ours, func([]byte) error { return nil })
 	f := &flight{places: make(chan struct{}, 1), waiting: map[uint16]chan error{}}
 	id, answer, err := f.begin(t.Context(), over.Done())
 	if err != nil {
@@ -407,8 +411,8 @@ func TestAFaultAtAConfirmationEndsTheConnectionAlone(t *testing.T) {
 	if err := (book{over, &conn{flight: f}}).PacketReceived(&packets.ControlPacket{Content: &packets.Puback{PacketID: id}}, nil); err != nil {
 		t.Errorf("PacketReceived = %v", err)
 	}
-	if err := over.Err(); err == nil || !strings.Contains(err.Error(), "closed channel") {
-		t.Errorf("the connection has the error %v, want the fault", err)
+	if f, ok := errors.AsType[goroutine.Fault](over.Err()); !ok || !strings.Contains(f.RuntimeText(), "closed channel") || panics.Count() != 1 {
+		t.Errorf("the connection has the error %v and told of %d panics, want the fault, told once", over.Err(), panics.Count())
 	}
 	over.Wait()
 }

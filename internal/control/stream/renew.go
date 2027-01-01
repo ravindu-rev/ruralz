@@ -98,7 +98,7 @@ func (x *session) sendRenewal(ctx context.Context, now time.Time) (bool, error) 
 	}
 	m := *r.asked
 	r.asked, r.busy, r.next = nil, true, now.Add(renewPace)
-	x.wg.Go(func() {
+	x.parts.Go(func() {
 		o := x.s.renew(ctx, x.peer, m)
 		x.mu.Lock()
 		x.renewed = o

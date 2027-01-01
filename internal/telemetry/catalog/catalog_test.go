@@ -557,7 +557,7 @@ func TestSpansAndKeys(t *testing.T) {
 		KeyComponent, KeyNodeID, KeyRevision, KeyTraceID, KeySpanID, KeyCode, KeyError, KeyFile, KeyLine,
 		KeyResult,
 		KeyColumn, KeyResourceKind, KeyResourceName, KeyPath, KeyProvider, KeyReference, KeyShard, KeyPolicy,
-		KeyUpstream, KeyListener, KeyReason, KeyPhase, KeyPanicType, KeyStack, KeyErrorType, KeyMetric, KeyCluster,
+		KeyUpstream, KeyListener, KeyReason, KeyPhase, KeyPanicType, KeyPanicText, KeyStack, KeyErrorType, KeyMetric, KeyCluster,
 		KeyAction, KeyDetectors, KeyUninspected, KeyFunctions, KeyEventSource, KeyTopic, KeyPosition, KeyStatus, KeyAttempts,
 		KeyPartition, KeyOffset, KeyNextOffset,
 	}

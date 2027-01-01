@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -132,17 +133,9 @@ func (h *Holder) canActivateLocked() bool {
 // first.
 func (h *Holder) WaitActivate(ctx context.Context) error {
 	for {
-		h.mu.Lock()
-		if h.closed {
-			h.mu.Unlock()
-			return ErrClosed
-		}
-		h.freeLocked()
-		ok := h.canActivateLocked()
-		ch := h.changed
-		h.mu.Unlock()
-		if ok {
-			return nil
+		ok, ch, err := h.tryActivate()
+		if ok || err != nil {
+			return err
 		}
 		select {
 		case <-ctx.Done():
@@ -150,6 +143,18 @@ func (h *Holder) WaitActivate(ctx context.Context) error {
 		case <-ch:
 		}
 	}
+}
+
+// tryActivate frees snapshots that reached zero pins and reports whether
+// CanActivate holds then, with the channel that the next change closes.
+func (h *Holder) tryActivate() (ok bool, changed <-chan struct{}, err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return false, nil, ErrClosed
+	}
+	h.freeLocked()
+	return h.canActivateLocked(), h.changed, nil
 }
 
 // Counts is the number of live snapshots per state.
@@ -181,25 +186,7 @@ func (h *Holder) Counts() Counts {
 // snapshots are still pinned or goroutines still run when ctx ends;
 // calling it again resumes the wait.
 func (h *Holder) Close(ctx context.Context) error {
-	now := h.clock.Now()
-	h.mu.Lock()
-	if !h.closed {
-		h.closed = true
-		if prev := h.cur.Swap(nil); prev != nil {
-			if t := h.findLocked(prev); t != nil {
-				t.state = StateRetired
-				t.retiredAt = now
-				if prev.Binding != nil {
-					prev.Binding.Retire()
-				}
-				h.log.InfoContext(ctx, "snapshot retired", catalog.KeyRevision, prev.Revision.Digest.Short(),
-					"pins", prev.Pins.Count())
-			}
-		}
-		h.updateGaugeLocked()
-		h.broadcastLocked()
-	}
-	h.mu.Unlock()
+	h.retireLast(ctx, h.clock.Now())
 	for {
 		h.reconcile(ctx)
 		h.answerPings()
@@ -208,6 +195,7 @@ func (h *Holder) Close(ctx context.Context) error {
 		ch := h.changed
 		h.mu.Unlock()
 		if done {
+			h.faults.Wait()
 			return nil
 		}
 		t := h.clock.NewTimer(h.poll)
@@ -221,6 +209,30 @@ func (h *Holder) Close(ctx context.Context) error {
 		}
 		t.Stop()
 	}
+}
+
+// retireLast retires the active snapshot for Close, after which the Holder takes
+// no other.
+func (h *Holder) retireLast(ctx context.Context, now time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return
+	}
+	h.closed = true
+	if prev := h.cur.Swap(nil); prev != nil {
+		if t := h.findLocked(prev); t != nil {
+			t.state = StateRetired
+			t.retiredAt = now
+			if prev.Binding != nil {
+				prev.Binding.Retire()
+			}
+			h.log.InfoContext(ctx, "snapshot retired", catalog.KeyRevision, prev.Revision.Digest.Short(),
+				"pins", prev.Pins.Count())
+		}
+	}
+	h.updateGaugeLocked()
+	h.broadcastLocked()
 }
 
 // findLocked returns the live record of s, or nil.
@@ -261,11 +273,12 @@ func (h *Holder) broadcastLocked() {
 }
 
 // startTaskLocked runs f on a goroutine the Holder owns; Run and Close
-// wait for it.
+// wait for it, and a panic of it goes on in the first of them.
 func (h *Holder) startTaskLocked(f func()) {
 	h.tasks++
 	go func() {
 		defer h.taskDone()
+		defer goroutine.Catch(h.faults.Fail)
 		f()
 	}()
 }

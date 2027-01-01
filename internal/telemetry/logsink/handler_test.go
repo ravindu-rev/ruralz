@@ -387,7 +387,7 @@ func TestProcessURLErrorPanics(t *testing.T) {
 		t.Fatalf("query leaked: %s", line)
 	}
 	m := object(t, line)
-	if m["nil_url_error"] != "<nil>" || m["panicking"] != "!PANIC: boom" || m["nil_inner"] != `Get "http://h/": <nil>` {
+	if m["nil_url_error"] != "<nil>" || m["panicking"] != "!PANIC: a value of type string" || m["nil_inner"] != `Get "http://h/": <nil>` {
 		t.Errorf("line = %s", line)
 	}
 }

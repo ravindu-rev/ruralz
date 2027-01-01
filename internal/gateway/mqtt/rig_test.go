@@ -21,6 +21,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt"
 	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt/packet"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // Short names for what nearly every test has.
@@ -61,6 +62,8 @@ type rig struct {
 	// that panics the next time, "" for none.
 	notes  []string
 	broken string
+	// fault is the panic that the hook for it heard of last.
+	fault *goroutine.Fault
 	// room is how much memory there is, held what of it is granted and most the most that was.
 	// asked is every Reserve.
 	room, held, most int64
@@ -148,6 +151,9 @@ func (r *rig) server(clk clock.Clock, shared *mqtt.Sessions) *mqtt.Server {
 			if !strings.Contains(string(stack), "goroutine") {
 				r.t.Errorf("the stack of a panic is %q", stack)
 			}
+			r.mu.Lock()
+			r.fault = &goroutine.Fault{Value: value, Stack: stack}
+			r.mu.Unlock()
 			r.hook("Panicked", fmt.Sprintf("panicked: %v", value), 0, 0)
 		},
 	}})

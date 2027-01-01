@@ -38,9 +38,7 @@ Only the lock holder writes `holder.json`, `admin.json`, `lkg/`, `node-count.jso
 
 ### Goroutines
 
-The goroutine `net/http` or quic-go assigns to each request, HTTP/2 stream or HTTP/3 stream pins the snapshot, matches the Route and runs the Filter Chain synchronously. Every goroutine Ruralz starts recovers panics: as cannot decide, a failed step, a failed hedge or an ended stream; in the client of a message broker or the connection of a device as the end of that connection; and in a background loop as the fatal fault described after the table.
-
-The request goroutine recovers a fault in request handling outside the Filter Chain itself: it logs the panic with its stack and the request's trace ID at error, releases the pin, the in-flight unit and the pooled request state, and answers 500 `RZ-RT-025` with a problem document when nothing was written yet, else aborts with `http.ErrAbortHandler`, which resets the HTTP/2 or HTTP/3 stream or closes the HTTP/1.1 connection. The 500 counts in the request, listener and Node response metrics and ends the server span; `onLog`, the access record and `/tap` do not run on the state a fault left. A request that finds no published snapshot, possible only around shutdown, gets 503 `RZ-RT-016`. A fault in a [hedge](09-traffic-management-and-resilience.md#hedging) that its leg has to wait for, since the first attempt has failed, is the request's fault too.
+The goroutine `net/http` or quic-go assigns to each request, HTTP/2 stream or HTTP/3 stream pins the snapshot, matches the Route and runs the Filter Chain synchronously. Every goroutine Ruralz starts recovers panics, and [Faults](#faults) says what a panic ends.
 
 | Goroutine | Count | Bound |
 |---|---|---|
@@ -62,7 +60,7 @@ The request goroutine recovers a fault in request handling outside the Filter Ch
 | Client of a `kafka` Upstream | Four, and up to five more for each broker that it has messages for | One client for each such Upstream, and the old one beside it over a Hot Reload or a rotation until its messages are confirmed; the brokers of its cluster. An idle client holds about 90 KiB (measured) |
 | Event source of a `kafka` Upstream, Planned (M4: Event ingress) | Nine, up to four more for each broker that leads partitions of the Node, up to two for each other request that is under way, and one for each record that it works on | One client for each such source, and the old one beside it while a new way to its brokers opens; the brokers of its cluster, and the partitions of its topics. It has two connections and one more for each of those brokers, and for 3 minutes after their last use up to as many again |
 | Event source of a `nats` or `mqtt` Upstream, Planned (M4: Event ingress) | Five toward NATS, and up to ten while its server shuts down; four toward MQTT; and one more for each message that it works on | One connection for each such source, and the old one beside it while a new way to its broker opens; its `maxInFlight` |
-| Event source, Planned (M4: Event ingress) | One that starts its clients and says whether it runs, and one for each client that it ends | One for each source of the active Revision, and for one that is gone until its last message has ended; [three clients](07-multi-protocol.md#limits-of-an-event-source) (target) |
+| Event source, Planned (M4: Event ingress) | One that starts its clients and says whether it runs, one for each client that it ends, and one on the Node that hears of their faults | One for each source of the active Revision, and for one that is gone until its last message has ended; [three clients](07-multi-protocol.md#limits-of-an-event-source) (target) |
 | GraphQL session or subscription | Two per session of GraphQL operations and one for each of its operations; one per subscription over Server-Sent Events; three more per subscription whose service is on a socket | The in-flight units of the session and of its operations; the [bounds of a session](07-multi-protocol.md#operations-of-a-session) |
 | Post-commit writer | Fixed pool | Queue capacity ([Scalability and distributed state](11-scalability-and-distributed-state.md)) |
 | End of a message broker's client | One per client that takes no further message, until it is closed | As many as messages wait for a confirmation, each for the [grace period](07-multi-protocol.md#connections-to-brokers) of 30 s at most (target) |
@@ -72,7 +70,40 @@ The request goroutine recovers a fault in request handling outside the Filter Ch
 
 No request waits on another Node or Ruralz Control, and the request path holds no global lock across I/O: the snapshot pointer, pins and counters are atomics; Endpoint sets and the credential index are copy-on-write; local token buckets sit in 256 shards (target), each a short mutex with CLOCK eviction ([ADR-0008](../adr/0008-rate-limiting-local-bucket-and-gcra.md)).
 
-The `ruralzd` supervisor treats a part that stops after boot as fatal: a Node-wide Component whose `Run` returns, the admin server's `Serve` failing outside shutdown, the retirer, the Upstream manager or another background loop returning, or a panic in a background goroutine is logged at error, starts a Drain on the normal timeline and ends with exit 1, so the process manager restarts the Node.
+#### Faults
+
+A panic that its own goroutine does not recover ends the process at once, with every request in flight ([source](https://go.dev/ref/spec#Handling_panics)). So each goroutine Ruralz starts recovers, and what a panic ends depends on what the goroutine worked on:
+
+| Work | What its panic ends |
+|---|---|
+| A Filter, a Plugin or an expression of a Policy | The decision: the Policy cannot decide, and its `failureMode` applies ([Failure semantics](#failure-semantics)) |
+| A step of a composition, or a request to a subgraph | That step or request, which has failed |
+| A [hedge](09-traffic-management-and-resilience.md#hedging), or the copy for a [mirror](09-traffic-management-and-resilience.md#mirroring) | That attempt or copy. A panic in a hedge that its leg has to wait for, since the first attempt has failed, ends the request |
+| Everything else of a request, also on the goroutines that its handler waits for | The request, with 500 `RZ-RT-025` |
+| A message of an [event source](07-multi-protocol.md#topic-ingress), Planned (M4: Event ingress) | Its attempt, which has failed with `RZ-RT-025`. Beside an attempt, the step that the Node took: it takes that again after a hold, or the message goes back to its broker |
+| A WebSocket session, a gRPC call the Node streams, a GraphQL session or subscription | That session, call or subscription, and its client hears of it in the words of its protocol ([Multi-protocol](07-multi-protocol.md)) |
+| A request to the [admin API](#admin-endpoints) | That request |
+| A connection of a client or a device, to an Upstream, or between the two processes of a handover ([ADR-0015](../adr/0015-zero-downtime-upgrades-so-reuseport.md)) | That connection with everything on it. One that was being opened has failed to open |
+| The client of a message broker | The connection it has; it opens another one, as after any loss. The goroutine that opens them one after the other belongs to the background |
+| An event source, Planned (M4: Event ingress), as the Node starts, looks after or ends its clients | That step: a client that did not start is tried again, and one that ends gives back what it had. The goroutine that takes these steps belongs to the background |
+| One try of what the Node repeats or can do without: a health check, a DNS lookup, a list or watch of EndpointSlices, the fetch of a key set or an Upstream credential, the revalidation of a cache entry, a post-commit write, the start of a Plugin instance, a probe of the watchdog, an export of telemetry, a write of Last-Known-Good | That try, which has failed like any other |
+| Loading, compiling and activating a Revision, also on the goroutines that share the work | That Revision, with RZ-CFG-045 ([Activation](#activation)), or with RZ-CFG-047 where the compiler panics on a Plugin |
+| Closing what a snapshot leaves behind | That one resource; the others close |
+| The background: every loop, queue and timer that serves no single request, connection or try | The Node, which drains |
+
+The request goroutine recovers a fault in request handling outside the Filter Chain itself: it logs the panic with its stack and the request's trace ID at error, releases the pin, the in-flight unit and the pooled request state, and answers 500 `RZ-RT-025` with a problem document when nothing was written yet, else aborts with `http.ErrAbortHandler`, which resets the HTTP/2 or HTTP/3 stream or closes the HTTP/1.1 connection. The 500 counts in the request, listener and Node response metrics and ends the server span; `onLog`, the access record and `/tap` do not run on the state a fault left. A request that finds no published snapshot, possible only around shutdown, gets 503 `RZ-RT-016`.
+
+A goroutine that another one waits for hands its panic on. The first panic ends the context of all goroutines that share the work, and once they have ended it goes on in the goroutine that waits for them, with the stack of the place where it happened. So it climbs to the work that the table names, and is logged there once. `runtime.Goexit` and a panic with `http.ErrAbortHandler`, by which a handler cuts off its own response, keep their meaning on the way.
+
+The record of a panic has the stack of its place and the type of its value. The value itself could hold a part of a request or a secret, so no record has it, no error of a try that failed and no line of `ruralzd` on standard error. Only what Go's own runtime says of a panic that it raised stands beside the type, such as `runtime error: index out of range [3] with length 3`, since it has numbers and names of types alone.
+
+Nobody waits for a goroutine that outlives the call which started it, or for the callback of a timer. The part of the Node that it belongs to hears of its panic instead, and ends with it. A callback that only ends a context, moves a deadline, closes a connection, wakes a goroutine or sets a flag needs no such owner.
+
+The `ruralzd` supervisor treats a part that stops after boot as fatal: a Node-wide Component whose `Run` returns, the admin server's `Serve` failing outside shutdown, the retirer, the Upstream manager or another background loop returning, or a panic in a background goroutine is logged at error, starts a Drain on the normal timeline and ends with exit 1, so the process manager restarts the Node. A panic of the boot, or in the handling of a signal, does the same. A step of the Drain that panics keeps no later step from running and makes the exit code 1. So does a panic after the Drain, which goes to standard error as well, since the log ends with the Drain.
+
+The goroutines that `net/http`, quic-go, grpc-go, rueidis, wazero and other libraries start are theirs, and a panic there that the library does not recover ends the process. On them Ruralz recovers where its code serves a request, and where it opens a connection for the library, to an Upstream or the State Store, which has then failed to open.
+
+Ruralz Control draws the same lines and stops in an order of its own ([Faults](04-control-plane-and-gitops.md#faults)). A command of `ruralz` that panics ends with exit code 2, no result ([Exit codes](../reference/01-cli-and-api-surface.md#exit-codes)).
 
 ### Plugin host
 

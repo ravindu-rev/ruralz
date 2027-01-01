@@ -6,13 +6,11 @@ package upstream
 import (
 	"context"
 	"errors"
-	"fmt"
-	"runtime/debug"
 	"sync"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
-	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // defaultGrace is Options.Grace when it is zero: the grace period of a retired
@@ -81,9 +79,9 @@ func (e *ends) run(on bool) {
 
 // endBrokers starts to close the clients that were retired since the last call, on
 // goroutines of Run.
-func (m *Manager) endBrokers(ctx context.Context, wg *sync.WaitGroup) {
+func (m *Manager) endBrokers(ctx context.Context, ending *goroutine.Group) {
 	for _, c := range m.ends.take(true) {
-		wg.Go(func() { c.end(ctx) })
+		ending.Go(func() { c.end(ctx) })
 	}
 }
 
@@ -107,16 +105,12 @@ func (m *Manager) sweep() {
 // (docs/architecture/03-data-plane.md "Goroutines"); the log names its type and not its
 // value, which could hold a part of a message.
 func (c *brokerClient) end(ctx context.Context) {
-	rt := c.l.b.rt
-	ctx, dl := resilience.WithDeadline(ctx, rt.m.clk, c.by, errGrace)
-	defer dl.Cancel()
+	b := c.l.b
+	defer goroutine.Catch(b.panicked)
 	defer c.l.closed()
-	defer func() {
-		if v := recover(); v != nil {
-			rt.m.log.ErrorContext(ctx, msgBrokerPanic, catalog.KeyUpstream, rt.name,
-				catalog.KeyPanicType, fmt.Sprintf("%T", v), catalog.KeyStack, string(debug.Stack()))
-		}
-	}()
+	defer goroutine.Catch(b.panicked) // before anybody hears that c is closed
+	ctx, dl := resilience.WithDeadline(ctx, b.rt.m.clk, c.by, errGrace)
+	defer dl.Cancel()
 	select {
 	case <-c.idle:
 	case <-ctx.Done():

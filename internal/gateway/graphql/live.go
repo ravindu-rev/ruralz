@@ -15,6 +15,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/websocket"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	gql "github.com/ravindu-rev/ruralz/internal/graphql"
 )
 
@@ -103,16 +104,15 @@ func (f *feeds) respond(ctx context.Context, silence time.Duration, subscribe fu
 		return l.response(), nil
 	case <-l.done:
 	}
-	switch {
-	case l.fault != nil:
-		panic(*l.fault)
-	case l.answer != nil:
+	if l.fault != nil {
+		l.fault.Raise()
+	}
+	if l.answer != nil {
 		// Its body is read under the context of the subscription, which ends with that of
 		// the request.
 		return l.answer, nil
-	default:
-		return nil, l.why
 	}
+	return nil, l.why
 }
 
 // response returns the response with the events. Its header section is the Node's: that of
@@ -129,13 +129,10 @@ func (l *live) response() *snapshot.UpstreamResponse {
 // run runs the subscription, whose context is ctx.
 func (l *live) run(ctx context.Context, subscribe func(ctx context.Context, t taker)) {
 	defer close(l.done)
-	defer func() {
-		if v := recover(); v != nil {
-			fault := faultOf(v)
-			l.fault = &fault
-			l.end(errFault)
-		}
-	}()
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		l.fault = &f
+		l.end(errFault)
+	})
 	subscribe(ctx, l)
 }
 
@@ -305,10 +302,9 @@ func (l *live) outcome() error {
 		return io.EOF
 	case errors.Is(l.why, errFault):
 		<-l.done
-		panic(*l.fault)
-	default:
-		return coded(l.why)
+		l.fault.Raise()
 	}
+	return coded(l.why)
 }
 
 // Read implements io.Reader. Nobody reads the events so.
@@ -351,6 +347,6 @@ func (l *live) Close() error {
 func (l *live) finish() {
 	_ = l.Close()
 	if l.fault != nil {
-		panic(*l.fault)
+		l.fault.Raise()
 	}
 }

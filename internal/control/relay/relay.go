@@ -30,6 +30,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/relayref"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -69,6 +70,8 @@ var (
 	errNotAllowed = errors.New("relay: the registry is not usable")
 	// errStopped reports a relay that stopped.
 	errStopped = errors.New("relay: stopped")
+	// errPanicked reports a fetch that panicked.
+	errPanicked = errors.New("relay: the fetch panicked")
 )
 
 // Store is what the relay reads of the Control Store.
@@ -129,7 +132,8 @@ type Relay struct {
 	artifacts map[string]*artifact
 	flights   map[string]*flight
 	stopped   bool
-	wg        sync.WaitGroup
+	// fetches are the goroutines of the flights.
+	fetches goroutine.Group
 }
 
 // New opens the cache in o.Dir and returns the relay.
@@ -159,7 +163,8 @@ func New(o Options) (*Relay, error) {
 
 // Run evicts what the recorded Revisions no longer name, after each change
 // of them and every SweepInterval, until ctx ends; it then ends the
-// fetches in flight and returns once they did.
+// fetches in flight and returns once they did. A panic where the result of a
+// fetch is recorded goes on in Run.
 func (r *Relay) Run(ctx context.Context) {
 	defer r.stop()
 	t := r.clk.NewTimer(SweepInterval)
@@ -178,6 +183,8 @@ func (r *Relay) Run(ctx context.Context) {
 		}
 		select {
 		case <-ctx.Done():
+			return
+		case <-r.fetches.Faulted():
 			return
 		case <-changed:
 		case <-t.C():
@@ -244,5 +251,5 @@ func (r *Relay) stop() {
 		f.cancel()
 	}
 	r.mu.Unlock()
-	r.wg.Wait()
+	r.fetches.Wait()
 }

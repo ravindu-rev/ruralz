@@ -111,8 +111,8 @@ type Repo struct {
 	mu  sync.Mutex
 	git *git.Repository
 
-	// damaged reports a read that failed on the repository on disk, which
-	// the next fetch then replaces.
+	// damaged reports a read that failed on the repository on disk, or a panic
+	// in what used it, which the next fetch then replaces.
 	damaged atomic.Bool
 }
 
@@ -162,7 +162,10 @@ func (r *Repo) Fetch(ctx context.Context, known []string) (string, error) {
 	defer r.fetching.Unlock()
 	ctx, cancel := context.WithTimeoutCause(ctx, FetchTimeout, fmt.Errorf("no answer within %s", FetchTimeout))
 	defer cancel()
+	done := false
+	defer r.doubt(&done)
 	tip, err := r.fetch(ctx, known)
+	done = true
 	if err == nil {
 		if _, err = r.Commit(tip.String()); errors.Is(err, errMissing) {
 			r.damaged.Store(true)
@@ -172,6 +175,14 @@ func (r *Repo) Fetch(ctx context.Context, known []string) (string, error) {
 		return "", errcode.Errorf(CodeFetch, "fetch branch %s of %s: %w", r.r.Branch, r.r.URL, err)
 	}
 	return tip.String(), nil
+}
+
+// doubt marks the repository on disk as damaged unless its use is done: a panic
+// ended it, and nobody knows what it left there.
+func (r *Repo) doubt(done *bool) {
+	if !*done {
+		r.damaged.Store(true)
+	}
 }
 
 // fetch runs the exchanges of one Fetch.
@@ -586,7 +597,10 @@ var (
 // that cannot be read marks the repository as damaged, but not a commit it
 // does not hold: that may lie below the fetched history.
 func (r *Repo) object(kind plumbing.ObjectType, h plumbing.Hash, limit int64) ([]byte, error) {
+	done := false
+	defer r.doubt(&done)
 	b, err := r.read(kind, h, limit)
+	done = true
 	switch {
 	case err == nil, isTooLarge(err), errors.Is(err, errKind), kind == plumbing.CommitObject && errors.Is(err, errMissing):
 	default:
@@ -639,7 +653,10 @@ func (r *Repo) size(h plumbing.Hash) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	done := false
+	defer r.doubt(&done)
 	n, err := g.Storer.EncodedObjectSize(h)
+	done = true
 	if err != nil {
 		r.damaged.Store(true)
 	}

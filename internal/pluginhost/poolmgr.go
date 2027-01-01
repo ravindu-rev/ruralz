@@ -95,7 +95,7 @@ func (e *Engine) pool(ctx context.Context, s poolSpec) (*pool, error) {
 			p.compute <- struct{}{}
 		}
 	}
-	p.breaker = newFaultBreaker(e.clk, func(bool) { go e.poolHealthChanged() })
+	p.breaker = newFaultBreaker(e.clk, func(bool) { e.filters.Go(e.poolHealthChanged) })
 
 	warmed := 0
 	if filters {

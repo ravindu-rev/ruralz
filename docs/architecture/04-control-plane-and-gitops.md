@@ -134,7 +134,7 @@ Ruralz Control's own settings are process configuration, never a kind or field, 
 
 Reload means on SIGHUP or a change of the file, which each replica checks every second (target), validated first: an invalid or unreadable file keeps the previous settings, logs the error and counts `ruralz_control_config_reloads_total{result="refused"}` once until the file changes again; an applied file counts `result="applied"`, and a changed setting that applies only at restart is logged until then. Each replica exports its applied file's digest as `ruralz_control_config_info{digest}` and in its status reports, and audits every file it applies, at start too, as `control.config.applied` with the digest, through the leader, which builds the entry from its own clock and the membership, taking only the digest from the replica. OTLP settings live in this file, the log level in `RURALZ_LOG_LEVEL` (OQ-observability-11, option (b)).
 
-`ruralz-control` takes no flags or arguments: its settings are the `RURALZ_*` process settings of pack section 2 and this file. The Go runtime also reads `GOMEMLIMIT`; where that is unset, `ruralz-control` sets the memory limit of the runtime at start to 90% (target) of the lowest memory limit of its cgroup and those above it, and logs the value, as `ruralzd` does ([Capacity planning](../operations/03-capacity-planning.md#formulas)). It exits 0 after a stop, 2 when it refuses to start, as for an invalid file or setting, an argument, a missing `RURALZ_ADVERTISE` on a first serve, a data directory that names another address or belongs to the other Control Store driver, a port another process holds, or a Control Store that halts before the replica serves from it, and 1 when it fails or halts while serving.
+`ruralz-control` takes no flags or arguments: its settings are the `RURALZ_*` process settings of pack section 2 and this file. The Go runtime also reads `GOMEMLIMIT`; where that is unset, `ruralz-control` sets the memory limit of the runtime at start to 90% (target) of the lowest memory limit of its cgroup and those above it, and logs the value, as `ruralzd` does ([Capacity planning](../operations/03-capacity-planning.md#formulas)). It exits 0 after a stop, 2 when it refuses to start, as for an invalid file or setting, an argument, a missing `RURALZ_ADVERTISE` on a first serve, a data directory that names another address or belongs to the other Control Store driver, a port another process holds, or a Control Store that halts before the replica serves from it, and 1 when it fails or halts while serving, or after a [panic](#faults).
 
 `enrollment.nodeCap` is how many Nodes with a valid certificate a Cluster may hold, 10,000 by default (target), and `enrollment.mintingQuota` how many Enrollment tokens may be minted for it within an hour, 1,000 by default (target). Each is a whole number of at least 1 that holds for every Cluster, or a mapping of `default`, such a number, and `clusters`, such numbers by Cluster name; either member may be left out:
 
@@ -1232,6 +1232,28 @@ Per pack 8.5, `/healthz` means the process responds; `/readyz` returns 200 with 
 Over Raft a replica reads its Control Store from its own disk before its ports serve. Under `postgres` the ports serve first, so a replica that starts without its database stays up and says what it waits for: the `detail` of `control_store_loading` names what became of the connection, or that no leader has taken the replica in yet. Until the Control Store loaded, 8090 serves Ruralz Console and answers every operation of the REST API `RZ-CP-004`, and 8091 ends every handshake. A reload applies and a stop ends the replica all the same.
 
 Under systemd ([T5](../operations/01-deployment-topologies.md#t5-and-t6-vms-with-systemd-and-edge-sites)) a replica reports the same state to the service manager through `sd_notify(3)`. It sends `READY=1` once its ports serve, whether or not the Control Store loaded, so a start never waits for a quorum or a database, with `STATUS=` naming the readiness, `ready`, `not ready: <reasons>` or `draining`; `STATUS=` follows once the Control Store loaded, once 8090 and 8091 have their certificates, whenever what the replica waits for changed, looked at every 5 s (target), and whenever it fails. A stop that SIGTERM or SIGINT starts sends `STOPPING=1`; a replica that failed sends none, keeps its `STATUS=` and exits 1, and the service manager restarts it. When the unit sets a watchdog, the replica sends `WATCHDOG=1` as soon as its admin server and its Control Store have each answered, then every half interval while each has answered within the interval: `/healthz` on 9902, and a read of the committed state, which waits while the application of an entry hangs. A replica that is loading or lost its quorum answers both.
+
+### Faults
+
+Every goroutine that Ruralz Control starts recovers a panic, by the [rules of a Node](03-data-plane.md#faults), and the replica logs it once, with the stack of the place where it happened. What it ends depends on the work:
+
+| Work | What its panic ends |
+|---|---|
+| A request to 8090, 8091, 8093 or 9902, also one that another replica forwarded | That request: its stream over HTTP/2, or else its connection |
+| The Control Stream of a Node | That stream; the Node connects again |
+| A connection between two replicas: on 8092, or under `postgres` a stream of [letters](#letters-between-the-replicas) | That connection. A letter whose handling panics is dropped, and a status request is then answered with a failure |
+| The build of a Revision, the fetch of a Git repository, or another step of the Git source | That build, fetch or step, which has failed; the source tries again after its backoff |
+| The [CRD source](#crd-sources) of a namespace | That source, which starts again after the backoff of a failed watch |
+| What a Rollout finds out beside its passes, such as an answer of the metrics store | That check, which has failed and runs again |
+| Content that is read for a Node, or that the [Plugin pull relay](#plugin-pull-relay) fetches | That read or fetch, which has failed |
+| An export of telemetry | That export, which has failed |
+| Everything else: the Control Store, the work of a leader, and every loop and queue that serves no single request, Node or source | The replica, which stops |
+
+The replica stops in the order that a [signal](#leadership-transfer) has it stop in: its Nodes go to the other replicas, a leader hands leadership over, the requests in flight end and the listeners close. Then it exits 1, so the process manager starts it again. What a panic left behind may keep other work from ending, so the replica then waits 5 s (target) at most for the goroutines that are left. A step of the stop that panics keeps no later step from running, and makes the exit code 1. Under `postgres` a leader whose Control Store panicked releases its lease at once.
+
+A panic in the start of a replica ends the start: the replica closes what it had opened, writes the type and the stack of the panic to standard error and exits 1.
+
+The goroutines that `hashicorp/raft`, pgx and other libraries start are theirs, and a panic there that the library does not recover ends the process without a stop. So does a panic in the state machine over Raft, which applies the entries on a goroutine of its own. Where pgx has Ruralz Control open a connection, a panic is recovered, and the connection has failed to open.
 
 ### Backup, restore and `postgres`
 

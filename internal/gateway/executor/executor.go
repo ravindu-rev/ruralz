@@ -47,10 +47,8 @@ package executor
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
-	"runtime/debug"
 	"sync"
 	"time"
 
@@ -59,6 +57,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -384,14 +384,12 @@ func (e *Executor) evalWhen(ctx context.Context, p *snapshot.Policy, ph phase.Ph
 	return p.When.EvalBool(v)
 }
 
-// logPanic records a recovered panic: the Policy, the Phase, the panic
-// value's type (never its text, which may hold request data) and the stack.
+// logPanic records the recovered panic v: the Policy, the Phase, the panic
+// value's type (never its text, which may hold request data) and the stack of
+// the goroutine where it happened.
 func (e *Executor) logPanic(ctx context.Context, p *snapshot.Policy, ph phase.Phase, v any) {
-	e.logger.LogAttrs(ctx, slog.LevelError, "filter panic recovered",
-		slog.String(catalog.KeyPolicy, p.Name),
-		slog.String(catalog.KeyPhase, ph.String()),
-		slog.String(catalog.KeyPanicType, fmt.Sprintf("%T", v)),
-		slog.String(catalog.KeyStack, string(debug.Stack())))
+	e.logger.ErrorContext(ctx, "filter panic recovered",
+		append([]any{catalog.KeyPolicy, p.Name, catalog.KeyPhase, ph.String()}, faultlog.Attrs(*goroutine.Recovered(v))...)...)
 }
 
 // logUndecided records the cause of a cannot decide at debug level.

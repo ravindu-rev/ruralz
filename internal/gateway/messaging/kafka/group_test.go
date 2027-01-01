@@ -289,18 +289,14 @@ func TestConsumePanic(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bubble(t, 1, topics(2, "orders"), func(t *testing.T, r *rig) {
+				r.falls = true
 				r.put("orders", 0, "a")
 				n := r.join()
 				n.connected()
 				n.has(1)
 				r.through("orders")
 				n.c.with(func() { tc.harm(n.c) })
-				r.until("fallen", func() bool { return len(n.logged()) > 0 })
-				for _, l := range n.logged() {
-					if l.text != "an event source of Kafka panicked; it begins anew" || l.attrs["error"] == "" {
-						t.Errorf("the log says %+v", l)
-					}
-				}
+				n.fallen()
 				r.put("orders", 0, "b")
 				r.put("orders", 1, "c")
 				if got := texts(n.has(3)); !same(got, []string{"a", "b", "c"}) {

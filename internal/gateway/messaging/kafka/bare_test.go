@@ -17,6 +17,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -91,16 +92,11 @@ func (b *bare) fetch(ctx context.Context, version int16, size int, r io.Reader) 
 		return nil
 	}
 	f := b.fetchers[1]
-	err := func() (err error) {
-		defer func() {
-			if v := recover(); v != nil {
-				err = fault(v)
-			}
-		}()
+	err := goroutine.Try(func() error {
 		in := newIncoming(version, &io.LimitedReader{R: r, N: int64(size)}, f.buf)
 		b.take(ctx, h, in)
 		return in.err
-	}()
+	})
 	if h.enough {
 		err = nil
 	}

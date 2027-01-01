@@ -25,6 +25,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/launch/launchtest"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/binaries"
@@ -261,24 +262,33 @@ func TestBundleRun(t *testing.T) {
 }
 
 // TestBundleRunStopsAtOnce: once the command is done with the ruralzd that it
-// launched, after the last case or an exit 2, the second SIGTERM takes the Drain
-// to its deadline, though the clock of ruralzd stands still from its start on.
+// launched, after the last case, an exit 2 or a panic, the second SIGTERM takes the
+// Drain to its deadline, though the clock of ruralzd stands still from its start on,
+// and its private directory goes.
 func TestBundleRunStopsAtOnce(t *testing.T) {
 	for name, tc := range map[string]struct {
 		mutate func(*Options)
 		code   int
+		stderr string
 	}{
 		"after the cases": {code: command.ExitNegative},
 		"after a ruralzd of another release": {
 			mutate: func(o *Options) { o.Version = "9.9.9" }, code: command.ExitNoResult,
+		},
+		"after a panic": {
+			mutate: func(o *Options) { o.Clock = goroutinetest.OnUse(o.Clock, goroutinetest.PanicIn("(*target).runCase(")) },
+			code:   command.ExitNoResult, stderr: "\nruralz test run: internal error: " + goroutinetest.Value + "\n",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			write(t, dir, "bundle/ruralz.yaml", bundleYAML)
 			code, stdout, stderr := startCases(t, tc.mutate, nil, filepath.Join(dir, "bundle"), write(t, dir, "redirects.yaml", bundleCases)).end()
-			if code != tc.code || !strings.Contains(stderr, jumpRecord) {
-				t.Errorf("exit %d, want %d and the record %q\n--- stdout ---\n%s\n--- stderr ---\n%s", code, tc.code, jumpRecord, stdout, stderr)
+			if code != tc.code || !strings.Contains(stderr, jumpRecord) || !strings.Contains(stderr, tc.stderr) {
+				t.Errorf("exit %d, want %d, the record %q and %q\n--- stdout ---\n%s\n--- stderr ---\n%s", code, tc.code, jumpRecord, tc.stderr, stdout, stderr)
+			}
+			if entries, _ := os.ReadDir(os.TempDir()); len(entries) != 0 {
+				t.Errorf("the private directory stays: %v", entries)
 			}
 		})
 	}

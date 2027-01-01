@@ -5,11 +5,12 @@ package device
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt"
 	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt/packet"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -136,12 +137,13 @@ func (l *link) violated(e *mqtt.End) {
 }
 
 // panicked is the hook of the MQTT server for a fault in the service of a device.
-func (l *link) panicked(value any, stack []byte) { l.fault(context.Background(), value, stack) }
+func (l *link) panicked(value any, stack []byte) {
+	l.fault(context.Background(), goroutine.Fault{Value: value, Stack: stack})
+}
 
-// fault logs a fault in the service of a device.
-func (l *link) fault(ctx context.Context, value any, stack []byte) {
-	l.s.o.Logger.LogAttrs(ctx, slog.LevelError, "device handling panic recovered",
-		slog.String(catalog.KeyListener, l.rec.Listener()),
-		slog.String(catalog.KeyPanicType, fmt.Sprintf("%T", value)),
-		slog.String(catalog.KeyStack, string(stack)))
+// fault logs a fault in the service of a device, without the value, since that could hold what the device
+// sent (docs/architecture/03-data-plane.md "Faults").
+func (l *link) fault(ctx context.Context, f goroutine.Fault) {
+	l.s.o.Logger.ErrorContext(ctx, "device handling panic recovered",
+		append([]any{catalog.KeyListener, l.rec.Listener()}, faultlog.Attrs(f)...)...)
 }

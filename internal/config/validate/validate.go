@@ -21,6 +21,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/expr"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
 )
 
@@ -271,7 +272,7 @@ func (v *Validator) Run(ctx context.Context, b *hub.Bundle, files *tree.FileTabl
 	outs := make([]output, len(rs))
 	var st runState
 	var next atomic.Int64
-	var wg sync.WaitGroup
+	var wg goroutine.Group
 	for range max(1, min(workers, len(rs))) {
 		wg.Go(func() {
 			w := v.newWork()
@@ -410,3 +411,6 @@ func (p *unitPanic) Unwrap() error {
 	err, _ := p.value.(error)
 	return err
 }
+
+// Fault returns the panic value and the worker's stack (goroutine.Recovered).
+func (p *unitPanic) Fault() (value any, stack []byte) { return p.value, p.stack }

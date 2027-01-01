@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -993,6 +994,19 @@ type Deps struct {
 	// by Config.Nodes while it is 0, and the Manager's memory driver reasons
 	// follow it alone.
 	NodeCount func() int64
+	// Fault hears of a panic on a goroutine that works for no single call,
+	// which ends that goroutine; the Manager sets it. Nil raises the fault again
+	// where it happened.
+	Fault func(goroutine.Fault)
+}
+
+// Faulted hands f, the fault of a goroutine that works for no single call, to
+// Fault.
+func (d Deps) Faulted(f goroutine.Fault) {
+	if d.Fault == nil {
+		f.Raise()
+	}
+	d.Fault(f)
 }
 
 // Nodes returns the published Node count, 0 without one.

@@ -12,6 +12,8 @@ import (
 	"github.com/redis/rueidis"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/statestore/breaker"
 )
@@ -83,6 +85,9 @@ type trip struct {
 	done    chan struct{}
 	timer   clock.Timer
 	start   time.Time
+	// fault is the panic of the goroutine, set before the caller hears that
+	// the trip ended (wait).
+	fault *goroutine.Fault
 }
 
 // newTrip returns an empty trip with a stopped timer.
@@ -224,11 +229,21 @@ func (d *Driver) launch(ctx context.Context, tr *trip) bool {
 func (tr *trip) run(ctx context.Context) {
 	d := tr.d
 	defer d.goEnd()
+	held := true // the in-flight slot
+	defer func() {
+		if f := goroutine.Recovered(recover()); f != nil {
+			if held {
+				d.gate.Release()
+			}
+			tr.panicked(ctx, f)
+		}
+	}()
 	if tr.lane != nil {
 		tr.ask(ctx)
 	} else {
 		tr.route(ctx)
 	}
+	held = false
 	d.gate.Release()
 	if tr.state.CompareAndSwap(tripRunning, tripReplied) {
 		tr.done <- struct{}{}
@@ -236,6 +251,28 @@ func (tr *trip) run(ctx context.Context) {
 	}
 	tr.settleLate(ctx)
 	d.putTrip(tr)
+}
+
+// panicked ends a trip whose goroutine panicked with f: the panic goes on in the
+// caller that waits for the trip (raise). When the caller left, the tickets fail
+// and the log has the fault. The trip is not used again, since rueidis may still
+// read its commands.
+func (tr *trip) panicked(ctx context.Context, f *goroutine.Fault) {
+	tr.fault = f
+	if tr.state.CompareAndSwap(tripRunning, tripReplied) {
+		tr.done <- struct{}{}
+		return
+	}
+	tr.settle(false)
+	tr.d.log.ErrorContext(ctx, "state store call panicked", faultlog.Attrs(*f)...)
+}
+
+// raise lets the panic of the trip's goroutine go on in the caller.
+func (tr *trip) raise() {
+	if tr.fault != nil {
+		tr.settle(false)
+		tr.fault.Raise()
+	}
 }
 
 // route sends the commands through the State client once it exists, or
@@ -306,12 +343,14 @@ func (tr *trip) failAll(err error) {
 // until ctx ends, and returns the round trip's elapsed time. A timeout is
 // a failure of every ticket, recorded at the timeout. After timedOut or
 // canceled the caller has left the trip: the goroutine settles and
-// recycles it, so the caller must not touch it again.
+// recycles it, so the caller must not touch it again. A panic of the
+// goroutine goes on in wait.
 func (tr *trip) wait(ctx context.Context, timeout time.Duration) (outcome, time.Duration) {
 	tr.timer.Reset(timeout)
 	select {
 	case <-tr.done:
 		tr.drainTimer()
+		tr.raise()
 		return replied, tr.d.clk.Since(tr.start)
 	case <-tr.timer.C():
 		tr.settle(false)
@@ -326,6 +365,7 @@ func (tr *trip) wait(ctx context.Context, timeout time.Duration) (outcome, time.
 		}
 	}
 	<-tr.done
+	tr.raise()
 	return replied, tr.d.clk.Since(tr.start)
 }
 

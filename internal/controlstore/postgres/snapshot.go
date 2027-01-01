@@ -5,11 +5,13 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -97,27 +99,31 @@ func (s *Store) snapshotLoop(ctx context.Context) {
 	}
 }
 
+// state returns the state of this replica, and how far it got.
+func (s *Store) state() (*controlstore.Snapshot, applied) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return s.machine.Snapshot(), s.applied
+}
+
 // takeSnapshot stores the state as the newest snapshot of the database, and
 // shortens the log behind it.
 func (s *Store) takeSnapshot(ctx context.Context) error {
-	s.stateMu.Lock()
-	snap, at := s.machine.Snapshot(), s.applied
-	s.stateMu.Unlock()
+	snap, at := s.state()
 	k := keep{Entries: keptEntries, Bytes: keptBytes}
 	snap.View(func(v controlstore.View) {
 		if a, ok := v.LastAdvance(); ok {
 			k.After = a.Index
 		}
 	})
-	body, end := encoded(snap)
 	var newest uint64
-	err := s.inBulk(ctx, func(ctx context.Context) error {
+	if err := s.inBulk(ctx, func(ctx context.Context) error {
+		body, end := encoded(snap)
+		defer end()
 		var err error
 		newest, err = s.db.saveSnapshot(ctx, snapshotRow{At: at.position, Term: at.term, TermID: at.termID}, body, k)
 		return err
-	})
-	end()
-	if err != nil {
+	}); err != nil {
 		return err
 	}
 	if s.noteSnapshot(newest) {
@@ -126,19 +132,23 @@ func (s *Store) takeSnapshot(ctx context.Context) error {
 	return nil
 }
 
+// errCutShort ends the reading of a snapshot whose writing panicked.
+var errCutShort = errors.New("the snapshot is cut short")
+
 // encoded returns the bytes of a snapshot, which are written as they are read,
-// and the function that ends that.
+// and the function that ends that. A panic of the writing goes on in that
+// function; what was read until then ends with an error.
 func encoded(snap *controlstore.Snapshot) (io.Reader, func()) {
 	r, w := io.Pipe()
-	written := make(chan struct{})
-	go func() {
-		defer close(written)
-		_, err := snap.WriteTo(w)
-		_ = w.CloseWithError(err)
-	}()
+	var writing goroutine.Group
+	writing.Go(func() {
+		err := errCutShort
+		defer func() { _ = w.CloseWithError(err) }()
+		_, err = snap.WriteTo(w)
+	})
 	return r, func() {
 		_ = r.Close()
-		<-written
+		writing.Wait()
 	}
 }
 

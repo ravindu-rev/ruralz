@@ -223,10 +223,14 @@ func (n *testNode) over(reads *ingresstest.Broker) {
 	}
 }
 
-// working reports whether a goroutine of an event source runs.
+// working reports whether a goroutine of an event source runs. The one that watches them all
+// is none: it is there for as long as the Node.
 func working() bool {
+	const pkg = "/internal/gateway/eventsource."
 	buf := make([]byte, 16<<20)
-	return strings.Contains(string(buf[:runtime.Stack(buf, true)]), "/internal/gateway/eventsource.")
+	return slices.ContainsFunc(strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n"), func(stack string) bool {
+		return strings.Contains(stack, pkg) && !strings.Contains(stack, pkg+"(*Engine).Run(")
+	})
 }
 
 // TestRunReadsEventSources checks a Node end to end for each kind of broker

@@ -231,11 +231,17 @@ func (e *Engine) digest(ctx context.Context, name string, spec *v1alpha1.PluginS
 	}
 	entry.refs++
 	e.mu.Unlock()
+	held := false
+	defer func() {
+		if !held {
+			e.drop(ctx, entry)
+		}
+	}()
 	a, err := e.loaded(ctx, entry, ok, spec, pages)
 	if err != nil {
-		e.drop(ctx, entry)
 		return nil, nil, rename(err, name)
 	}
+	held = true
 	return entry, a, nil
 }
 
@@ -243,16 +249,7 @@ func (e *Engine) digest(ctx context.Context, name string, spec *v1alpha1.PluginS
 // loads a new one, and waits for the caller that loads one it found.
 func (e *Engine) loaded(ctx context.Context, d *digestEntry, found bool, spec *v1alpha1.PluginSpec, pages uint32) (*artifact, error) {
 	if !found {
-		d.err = e.load(ctx, d, spec.Image)
-		close(d.ready)
-		if d.err != nil {
-			// The next Build loads it anew.
-			e.mu.Lock()
-			if e.digests[d.digest] == d {
-				delete(e.digests, d.digest)
-			}
-			e.mu.Unlock()
-		}
+		e.loadFirst(ctx, d, spec.Image)
 	} else {
 		select {
 		case <-d.ready:
@@ -269,6 +266,27 @@ func (e *Engine) loaded(ctx context.Context, d *digestEntry, found bool, spec *v
 		}
 	}
 	return checkArtifact(d.bin, spec, pages)
+}
+
+// errLoadFault is the failure of the callers that wait for an artifact whose load
+// panicked. The panic itself is that of the caller that loads it.
+var errLoadFault = errors.New("the load of the artifact ended in a fault of the Node")
+
+// loadFirst loads a new entry for the caller and for those that wait for it. The next
+// Build loads one anew that failed.
+func (e *Engine) loadFirst(ctx context.Context, d *digestEntry, image string) {
+	d.err = failTransient(CodeArtifact, "%w", errLoadFault) // For a panic.
+	defer func() {
+		close(d.ready)
+		if d.err != nil {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			if e.digests[d.digest] == d {
+				delete(e.digests, d.digest)
+			}
+		}
+	}()
+	d.err = e.load(ctx, d, image)
 }
 
 // rename prefixes an activation failure with the Plugin's name, keeping

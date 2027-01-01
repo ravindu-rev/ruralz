@@ -16,6 +16,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 func epoch() time.Time { return time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC) }
@@ -273,9 +275,10 @@ func TestExchange(t *testing.T) {
 			var e *messaging.Error
 			return errors.As(err, &e) && e.Kind == resilience.KindConnect && errors.Is(err, io.ErrUnexpectedEOF)
 		}},
-		{"a fault", func() error { panic("a fault") }, nil, func(err error) bool {
+		{"a fault", func() error { goroutinetest.Panic(); return nil }, nil, func(err error) bool {
 			var e *messaging.Error
-			return errors.As(err, &e) && e.Kind == resilience.KindConnect && strings.Contains(err.Error(), "a fault")
+			_, panicked := errors.AsType[goroutine.Fault](err)
+			return errors.As(err, &e) && e.Kind == resilience.KindConnect && panicked && !strings.Contains(err.Error(), goroutinetest.Value)
 		}},
 		{"no answer", nil, func(clk *clocktest.Fake, _ context.CancelCauseFunc) { clk.Advance(time.Second) }, func(err error) bool {
 			var e *messaging.Error

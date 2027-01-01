@@ -5,7 +5,6 @@ package eventsource
 
 import (
 	"errors"
-	"fmt"
 	"log/slog"
 	"sync"
 
@@ -13,6 +12,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/logsink"
 )
@@ -61,7 +62,8 @@ type lines struct {
 
 	states   *logsink.Repeats[stateKind, error]
 	messages *logsink.Repeats[messageKind, messageFacts]
-	faults   *logsink.Repeats[string, []byte]
+	// faults are by the type of what the Node panicked with.
+	faults *logsink.Repeats[string, goroutine.Fault]
 	// why and aside are what stops and beside said last.
 	why, aside stateKind
 
@@ -100,12 +102,13 @@ type messageFacts struct {
 	err      error
 }
 
-// newLines returns the lines of the source called name.
-func newLines(clk clock.Clock, log *slog.Logger, name string) *lines {
+// newLines returns the lines of the source called name. failed hears of a fault of a line
+// that is logged at the end of its minute.
+func newLines(clk clock.Clock, log *slog.Logger, name string, failed func(goroutine.Fault)) *lines {
 	l := &lines{log: log.With(slog.String(catalog.KeyEventSource, name))}
-	l.states = logsink.NewRepeats(clk, l.sayState)
-	l.messages = logsink.NewRepeats(clk, l.sayMessage)
-	l.faults = logsink.NewRepeats(clk, l.sayFault)
+	l.states = logsink.NewRepeats(clk, l.sayState, failed)
+	l.messages = logsink.NewRepeats(clk, l.sayMessage, failed)
+	l.faults = logsink.NewRepeats(clk, l.sayFault, failed)
 	return l
 }
 
@@ -249,12 +252,12 @@ func (l *lines) sayMessage(k messageKind, f messageFacts, n int) {
 	}
 }
 
-// fault says that v was recovered, whose stack shows where. The value stays out of the
-// log, since it may hold what a message does.
-func (l *lines) fault(v any, stack []byte) { l.faults.Add(fmt.Sprintf("%T", v), stack) }
+// fault says that f was recovered, with the stack that shows where. The value stays out of
+// the log, since it may hold what a message does.
+func (l *lines) fault(f goroutine.Fault) { l.faults.Add(f.Type(), f) }
 
-func (l *lines) sayFault(kind string, stack []byte, n int) {
-	l.log.Error(msgFault, slog.String(catalog.KeyPanicType, kind), slog.String(catalog.KeyStack, string(stack)), slog.Int(catalog.KeyCount, n))
+func (l *lines) sayFault(_ string, last goroutine.Fault, n int) {
+	l.log.Error(msgFault, append(faultlog.Attrs(last), catalog.KeyCount, n)...)
 }
 
 // end says what was only counted so far. Nothing may come after it.

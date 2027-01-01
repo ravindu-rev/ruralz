@@ -15,6 +15,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 // testStart is the fixed start of test time.
@@ -319,6 +320,23 @@ func TestAuditRetentionRetries(t *testing.T) {
 	}
 	r.clk.Advance(controlstore.ReportInterval)
 	waitFor(t, "the prune to be tried again", func() bool { return segments() == 0 })
+}
+
+// TestLeadFault: a panic in one of the loops of a term ends the other one and goes
+// on in Lead.
+func TestLeadFault(t *testing.T) {
+	for name, place := range map[string]string{
+		"the audit retention": "(*Keeper).auditLoop(",
+		"the timed soak":      "(*Keeper).timedSoakLoop(",
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, func(c *Config) {
+				c.Clock = goroutinetest.OnUse(c.Clock, goroutinetest.PanicIn(place))
+				c.TimedFinalizeAudit = func(controlstore.FinalizeStatus) []byte { return nil }
+			})
+			goroutinetest.Check(t, goroutinetest.Run(t, "Lead", func() { r.k.Lead(t.Context()) })())
+		})
+	}
 }
 
 // TestCheckSettings refuses a negative duration and a timed soak without its

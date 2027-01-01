@@ -16,6 +16,7 @@ import (
 	"github.com/redis/rueidis"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/statestore/breaker"
 	"github.com/ravindu-rev/ruralz/internal/statestore/keys"
@@ -126,6 +127,8 @@ type Driver struct {
 	// wakes Close when it reaches 0 after Close began.
 	goroutines atomic.Int64
 	idle       chan struct{}
+	// fault hears of a panic on a goroutine that works for no single call.
+	fault func(goroutine.Fault)
 
 	stop      context.CancelFunc
 	maintDone chan struct{}
@@ -242,7 +245,7 @@ func New(ctx context.Context, cfg statestore.Config, deps statestore.Deps, opts 
 	}
 	d := &Driver{
 		cfg: cfg, topo: topo, ep: ep, clk: clk, log: logger, metrics: deps.Metrics, mac: mac, lim: lim,
-		opts: opts, gate: gate, sha: scriptSHA(), probe: probe, tlsc: tlsc, zone: deps.Zone, nodes: deps.Nodes,
+		opts: opts, gate: gate, sha: scriptSHA(), probe: probe, tlsc: tlsc, zone: deps.Zone, nodes: deps.Nodes, fault: deps.Faulted,
 	}
 	d.zones.Store(newZoneTable(deps.Zone, cfg.Zones))
 	d.declared.Store(cfg.Nodes)
@@ -273,7 +276,7 @@ func (d *Driver) start(ctx context.Context) {
 	}
 	mctx, stop := context.WithCancel(context.WithoutCancel(ctx))
 	d.stop = stop
-	go d.maintain(mctx)
+	goroutine.Go(func() { d.maintain(mctx) }, d.fault)
 }
 
 // Close closes the State client, the vector client and every connection,
@@ -538,6 +541,16 @@ func (d *Driver) goStart() bool {
 		return false
 	}
 	return true
+}
+
+// goRun runs f on a goroutine that goStart counted and that works for no single
+// call: a panic of f goes to the owner of the driver (statestore.Deps.Fault).
+func (d *Driver) goRun(f func()) {
+	go func() {
+		defer d.goEnd()
+		defer goroutine.Catch(d.fault)
+		f()
+	}()
 }
 
 // goEnd counts a goroutine out and wakes Close at 0.

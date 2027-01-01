@@ -16,6 +16,9 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
+
+	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 // The Server: its bounds, the graceful and the immediate end of its
@@ -342,7 +345,8 @@ func TestServeRefusal(t *testing.T) {
 
 // TestHandlerPanic resets the stream of a handler that panics, so a client
 // never takes what it got as a complete response. http.ErrAbortHandler says
-// nothing in the log; any other panic does, with its stack.
+// nothing in the log; any other panic does, with its type and its stack and
+// without its value, which may hold a part of the request.
 func TestHandlerPanic(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
@@ -378,7 +382,8 @@ func TestHandlerPanic(t *testing.T) {
 					t.Errorf("the next request on the connection answers %q", body)
 				}
 				var rec struct {
-					Level, Error, Stack string
+					Level, Stack string
+					PanicType    string `json:"panic_type"`
 				}
 				line := w.logs.String()
 				if !tt.logged {
@@ -390,12 +395,44 @@ func TestHandlerPanic(t *testing.T) {
 				if err := json.Unmarshal([]byte(line), &rec); err != nil {
 					t.Fatalf("%v: %s", err, line)
 				}
-				if rec.Level != "ERROR" || rec.Error != "boom" || !strings.Contains(rec.Stack, "server_test.go") {
+				if rec.Level != "ERROR" || rec.PanicType != "string" || !strings.Contains(rec.Stack, "server_test.go") || strings.Contains(line, "boom") {
 					t.Errorf("logged %s", line)
 				}
 			})
 		})
 	}
+}
+
+// TestPanicOfATimer closes the connection whose timer panics, as a bug in the
+// end of its quiet time has it, and no other one; the log has the stack.
+func TestPanicOfATimer(t *testing.T) {
+	bubble(t, func(t *testing.T, w *world) {
+		clk := goroutinetest.NewClock(clock.Real())
+		w.opts.Clock = clk
+		w.start(ok)
+		keptAlive := &quic.Config{KeepAlivePeriod: 15 * time.Second, MaxIdleTimeout: time.Hour}
+		c := w.dialWith(t, keptAlive)
+		time.Sleep(idleTimeout - time.Second)
+		other := w.dialWith(t, keptAlive)
+		// The timer reads the clock for a request whose header section is
+		// still coming in.
+		whole := headers(http.MethodGet, "/")
+		openRaw(t, c.qc, whole[:len(whole)-1])
+		other.get("/")
+		time.Sleep(10 * latency)
+		clk.Break()
+		if code := closeCode(t, c.qc); code != http3.ErrCodeNoError {
+			t.Errorf("closed with %v, want H3_NO_ERROR", code)
+		}
+		if body := other.get("/"); body != "ok" {
+			t.Errorf("the other connection answers %q", body)
+		}
+		s := w.logs.String()
+		if strings.Count(s, "HTTP/3 connection panicked") != 1 || !strings.Contains(s, `"panic_type":"string"`) || !strings.Contains(s, goroutinetest.Place) {
+			t.Errorf("want one record with the stack of the place, got:\n%s", s)
+		}
+		goroutinetest.NoValue(t, "the log", s)
+	})
 }
 
 // TestLogHoldsNoRequest keeps quic-go's debug records, which name each

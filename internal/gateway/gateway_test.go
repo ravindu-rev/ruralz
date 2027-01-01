@@ -35,6 +35,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/statestore/postcommit"
@@ -370,7 +372,7 @@ func TestSupervisor(t *testing.T) {
 		}, false, "watchdog: boom"},
 		{"part panics", func(s *supervisor) {
 			s.goRun("activation loop", func(context.Context) error { panic("bad state") })
-		}, false, "activation loop: panic: bad state"},
+		}, false, "activation loop: panicked with a value of type string"},
 		{"part ended by the stop", func(s *supervisor) {
 			s.goRun("retirer", func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() })
 		}, true, ""},
@@ -379,7 +381,7 @@ func TestSupervisor(t *testing.T) {
 		}, false, ""},
 		{"function panics", func(s *supervisor) {
 			s.goFunc("boot", func(context.Context) { panic(errors.New("nil map")) })
-		}, false, "boot: panic: nil map"},
+		}, false, "boot: panicked with a value of type *errors.errorString"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -411,6 +413,92 @@ func TestSupervisor(t *testing.T) {
 				t.Errorf("no error record:\n%s", logs.String())
 			}
 		})
+	}
+}
+
+// TestSupervisorReportsAPanicOnce: wherever a panic of a part happened, in a
+// goroutine that the part started, in a call of it or in a goroutine that the
+// supervisor did not start, it is logged once, with the stack of its place and
+// without its value, which may hold a part of a request or a secret, and fails the
+// Node once.
+func TestSupervisorReportsAPanicOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		fault func(s *supervisor)
+	}{
+		{"in a goroutine of the part", func(s *supervisor) {
+			s.goRun("part", func(ctx context.Context) error {
+				work, ctx := goroutine.NewGroup(ctx)
+				defer work.Stop()
+				work.Go(func() { <-ctx.Done() })
+				work.Go(goroutinetest.Panic)
+				work.Watch(ctx)
+				return nil
+			})
+		}},
+		{"in a call", func(s *supervisor) {
+			if s.do("part", goroutinetest.Panic) {
+				t.Error("do reports that the function returned")
+			}
+		}},
+		{"in a goroutine elsewhere", func(s *supervisor) {
+			heard := make(chan struct{})
+			goroutine.Go(goroutinetest.Panic, func(f goroutine.Fault) {
+				defer close(heard)
+				s.faulted("part")(f)
+			})
+			<-heard
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			fails := make(chan error, 2)
+			var logs syncBuffer
+			s := newSupervisor(ctx, slog.New(slog.NewJSONHandler(&logs, nil)), func(err error) { fails <- err })
+			tc.fault(s)
+			if err := s.wait(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			close(fails)
+			if err := <-fails; err == nil || err.Error() != "part: panicked with a value of type string" {
+				t.Errorf("the Node failed with %v, want the panic of the part", err)
+			}
+			if err := <-fails; err != nil {
+				t.Errorf("the Node failed once more with %v", err)
+			}
+			record := logs.String()
+			if strings.Count(record, "\n") != 1 || !strings.Contains(record, `"msg":"a part of the Node panicked","part":"part","panic_type":"string"`) ||
+				!strings.Contains(record, goroutinetest.Place) {
+				t.Errorf("want one record with the stack of the place, got:\n%s", record)
+			}
+			goroutinetest.NoValue(t, "the log", record)
+		})
+	}
+}
+
+// TestPanicOfACloser: a part whose close panics as the Node ends keeps none of
+// the others from closing; standard error, which outlives the process log, tells
+// of it with the stack, and the Node ends with exit 1.
+func TestPanicOfACloser(t *testing.T) {
+	var stderr syncBuffer
+	n := &node{stderr: &stderr}
+	var closed []string
+	n.onClose("first", func() { closed = append(closed, "first") })
+	n.onClose("second", goroutinetest.Panic)
+	n.onClose("third", func() { closed = append(closed, "third") })
+	if n.close(t.Context()) {
+		t.Error("close() reports that every part closed")
+	}
+	if !slices.Equal(closed, []string{"third", "first"}) {
+		t.Errorf("%q closed, want the other two, last added first", closed)
+	}
+	if text := stderr.String(); !strings.HasPrefix(text, "ruralzd: second: panicked with a value of type string\n") || !strings.Contains(text, goroutinetest.Place) {
+		t.Errorf("standard error has %q, want the panic with its stack", text)
+	}
+	goroutinetest.NoValue(t, "standard error", stderr.String())
+	if !n.close(t.Context()) {
+		t.Error("a second close() ran something")
 	}
 }
 

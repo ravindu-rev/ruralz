@@ -22,6 +22,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -115,7 +116,8 @@ type session struct {
 	config   configuration
 	feed     feed
 	renewals renewals
-	wg       sync.WaitGroup
+	// parts are the goroutines beside the handler's while the stream is open.
+	parts *goroutine.Group
 }
 
 // admitKey changes whenever Admit may answer otherwise.
@@ -280,7 +282,8 @@ func (s *Service) Stream(ctx context.Context, p controlstream.Peer, conn control
 	return x.finish(err)
 }
 
-// serve opens the stream and runs it.
+// serve opens the stream and runs it. A panic of what the stream does, on any
+// goroutine, ends this stream alone and goes on in the RPC's.
 func (x *session) serve(ctx context.Context) error {
 	hello, err := x.hello()
 	if err != nil {
@@ -299,20 +302,22 @@ func (x *session) serve(ctx context.Context) error {
 	if !ok {
 		return errCopied()
 	}
+	defer x.leave(ctx)
 	if old != nil {
 		old.end(errSuperseded())
 	}
 	x.s.met.admitted()
 	x.s.log.DebugContext(ctx, "Node connected", slog.String(catalog.KeyNodeID, x.peer.NodeID), slog.String(catalog.KeyCluster, x.peer.Cluster))
-	var reader sync.WaitGroup
-	reader.Go(x.receive)
-	ctx, cancel := context.WithCancel(ctx)
-	err = x.run(ctx)
-	cancel()
-	x.release()
-	x.ender.StopReceiving()
-	reader.Wait()
-	x.wg.Wait()
+	x.parts, ctx = goroutine.NewGroup(ctx)
+	defer x.parts.Stop()
+	defer x.ender.StopReceiving()
+	defer x.release()
+	x.parts.Go(x.receive)
+	return x.run(ctx)
+}
+
+// leave records the end of the stream once nothing of it runs any longer.
+func (x *session) leave(ctx context.Context) {
 	x.mu.Lock()
 	seen, unknown := x.received, x.inbox.unknown
 	x.mu.Unlock()
@@ -321,12 +326,12 @@ func (x *session) serve(ctx context.Context) error {
 		x.s.log.WarnContext(ctx, "the Node sent messages of a kind this release does not know", slog.String(catalog.KeyNodeID, x.peer.NodeID),
 			slog.String(catalog.KeyCluster, x.peer.Cluster), slog.Int(catalog.KeyCount, unknown))
 	}
-	return err
 }
 
 // hello receives the Node's first message, which is a Hello.
 func (x *session) hello() (helloMsg, error) {
 	guard := x.s.clk.AfterFunc(helloTimeout, x.ender.StopReceiving)
+	defer guard.Stop()
 	m, err := x.conn.Receive()
 	fired := !guard.Stop()
 	switch {
@@ -399,20 +404,23 @@ func (x *session) start(h helloMsg) {
 
 // receive receives the Node's messages until the stream ends.
 func (x *session) receive() {
-	for {
-		m, err := x.conn.Receive()
-		x.mu.Lock()
-		if err == nil {
-			x.received = x.s.clk.Now()
-			err = x.inbox.put(m)
-		}
-		x.readErr = err
-		x.mu.Unlock()
+	for more := true; more; {
+		more = x.got(x.conn.Receive())
 		x.wake()
-		if err != nil {
-			return
-		}
 	}
+}
+
+// got leaves what the stream gave for the session, and reports whether there may be
+// more.
+func (x *session) got(m *controlv1.StreamRequest, err error) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if err == nil {
+		x.received = x.s.clk.Now()
+		err = x.inbox.put(m)
+	}
+	x.readErr = err
+	return err == nil
 }
 
 // pull takes what other goroutines left for the session.

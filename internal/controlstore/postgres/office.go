@@ -14,6 +14,8 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/frame"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -94,12 +96,14 @@ type office struct {
 	// the log or the lease changed.
 	out        chan outgoing
 	announceCh chan struct{}
-	// flush has the writer send what is left, and end.
-	flush chan struct{}
+	// flush has the writer send what is left, and end, and written is closed
+	// once it ended.
+	flush, written chan struct{}
 	// asks holds a place for each status request being served.
 	asks chan struct{}
-	// work are the goroutines of requests and streams, which spawn starts.
-	work sync.WaitGroup
+	// work are the goroutines of requests and streams, which spawn starts. A
+	// panic of one ends that request or that stream alone.
+	work goroutine.Group
 
 	mu sync.Mutex
 	// asked holds the requests that wait for an answer, by their ID.
@@ -125,35 +129,51 @@ var errFollowed = errors.New("another replica leads by now")
 // newOffice returns the office of s, which run opens.
 func newOffice(s *Store, seals *sealer) *office {
 	return &office{
-		s: s, sealer: seals, out: make(chan outgoing, outboxLetters), announceCh: make(chan struct{}, 1), flush: make(chan struct{}),
+		s: s, sealer: seals, out: make(chan outgoing, outboxLetters), announceCh: make(chan struct{}, 1),
+		flush: make(chan struct{}), written: make(chan struct{}),
 		asks: make(chan struct{}, servedAsks), asked: map[string]chan controlstore.StatusResponse{}, streams: map[string]*stream{},
 	}
 }
 
-// run carries letters once the Control Store loaded, until the store stops.
+// run carries letters once the Control Store loaded, until the store stops. Its
+// reader and its writer are goroutines of the store, whose panic Store.Run has at
+// once, and not only when the store stops.
 func (o *office) run() {
-	written := make(chan struct{})
-	go func() {
-		defer close(written)
+	reading := make(chan struct{})
+	o.s.wg.Go(func() {
+		defer close(o.written)
 		o.write()
-	}()
-	select {
-	case <-o.s.read:
-		o.opener = &opener{keys: o.s.keys, store: o.s.store, process: o.s.process, members: o.members, heard: map[controlstore.ServerID]*writer{}}
-		o.read(o.s.ctx)
-	case <-o.s.ctx.Done():
-	}
+	})
+	o.s.wg.Go(func() {
+		defer close(reading)
+		select {
+		case <-o.s.read:
+			o.opener = &opener{keys: o.s.keys, store: o.s.store, process: o.s.process, members: o.members, heard: map[controlstore.ServerID]*writer{}}
+			o.read(o.s.ctx)
+		case <-o.s.ctx.Done():
+		}
+	})
 	<-o.s.ctx.Done()
+	<-reading
+	// Deferred, each of the steps runs also after a panic of the one before it.
+	defer o.dropMail()
+	defer func() {
+		close(o.flush)
+		<-o.written
+	}()
+	defer o.work.Wait()
 	// What is under way ends first, so the others hear of it at once.
 	o.shut()
-	o.work.Wait()
-	close(o.flush)
-	<-written
-	if isClosed(o.s.read) {
-		ctx, cancel := o.s.bounded(o.s.releasing, callTimeout)
-		defer cancel()
-		_ = o.s.db.dropMail(ctx, o.s.process)
+}
+
+// dropMail removes the letters to this process, which nobody reads any more.
+func (o *office) dropMail() {
+	if !isClosed(o.s.read) {
+		return
 	}
+	ctx, cancel := o.s.bounded(o.s.releasing, callTimeout)
+	defer cancel()
+	_ = o.s.db.dropMail(ctx, o.s.process)
 }
 
 // shut breaks every stream, and lets in no more.
@@ -166,7 +186,7 @@ func (o *office) shut() {
 	}
 	o.mu.Unlock()
 	for _, c := range streams {
-		c.reset(controlstore.ErrClosed)
+		c.guarded(func() { c.reset(controlstore.ErrClosed) })
 	}
 }
 
@@ -190,6 +210,9 @@ func (o *office) send(ctx context.Context, l outgoing) error {
 	case <-ctx.Done():
 		return context.Cause(ctx)
 	case <-o.flush:
+		return controlstore.ErrClosed
+	case <-o.written:
+		// A panic ended the writer, and the replica stops.
 		return controlstore.ErrClosed
 	}
 }
@@ -364,8 +387,12 @@ func (o *office) take(ctx context.Context, box mailbox) ([]letter, error) {
 }
 
 // deliver opens a letter and hands it to whom it is for. It waits for nobody,
-// so one stream never holds up another. One that does not open is dropped.
+// so one stream never holds up another. One that does not open is dropped, and so
+// is one that panics: its sender waits for an answer, as for any that is lost.
 func (o *office) deliver(sealed letter) {
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		o.s.log.Error("letter panic recovered", append(sealed.names(), faultlog.Attrs(f)...)...)
+	})
 	l, err := o.opener.open(sealed)
 	if err != nil {
 		o.dropped++
@@ -396,7 +423,7 @@ func (o *office) deliver(sealed letter) {
 		c := o.streams[l.ID]
 		o.mu.Unlock()
 		if c != nil && c.peer == l.from {
-			c.receive(l.envelope, l.payload)
+			c.guarded(func() { c.receive(l.envelope, l.payload) })
 		}
 	}
 }
@@ -408,16 +435,22 @@ func (o *office) tellDropped() {
 	if o.dropped == 0 || !o.droppedAt.IsZero() && now.Sub(o.droppedAt) < dropInterval {
 		return
 	}
-	attrs := []any{slog.Int(catalog.KeyCount, o.dropped), slog.String(catalog.KeyError, "the last one: "+o.lastDrop.cause.Error())}
-	// Whoever wrote that one chose what it says of its replica and its key.
-	if o.lastDrop.Sender.Validate() == nil {
-		attrs = append(attrs, slog.String(catalog.KeyServerID, string(o.lastDrop.Sender)))
-	}
-	if _, err := controlstore.ParseDigest(o.lastDrop.Key); err == nil {
-		attrs = append(attrs, slog.String(catalog.KeyKEKID, o.lastDrop.Key))
-	}
-	o.s.log.Warn("dropped letters to this replica", attrs...)
+	attrs := []any{catalog.KeyCount, o.dropped, catalog.KeyError, "the last one: " + o.lastDrop.cause.Error()}
+	o.s.log.Warn("dropped letters to this replica", append(attrs, o.lastDrop.names()...)...)
 	o.dropped, o.droppedAt = 0, now
+}
+
+// names returns what a log record says of a letter: which replica wrote it, under
+// which key. Whoever wrote it chose both, so what is no such name is left out.
+func (l letter) names() []any {
+	var attrs []any
+	if l.Sender.Validate() == nil {
+		attrs = append(attrs, catalog.KeyServerID, string(l.Sender))
+	}
+	if _, err := controlstore.ParseDigest(l.Key); err == nil {
+		attrs = append(attrs, catalog.KeyKEKID, l.Key)
+	}
+	return attrs
 }
 
 // members returns the replicas of the deployment.
@@ -505,6 +538,11 @@ func (o *office) serveAsk(l opened) {
 	}
 	o.spawn(func() {
 		defer func() { <-o.asks }()
+		defer goroutine.Catch(func(f goroutine.Fault) {
+			// Its sender asks no longer, whatever becomes of the record.
+			defer o.trySend(o.answer(l, controlstore.StatusResponse{Detail: errPanicked.Error()}))
+			o.s.log.Error("status request panic recovered", append([]any{catalog.KeyServerID, string(l.sender)}, faultlog.Attrs(f)...)...)
+		})
 		o.s.awaitElection(o.s.ctx)
 		var req controlstore.StatusRequest
 		var resp controlstore.StatusResponse

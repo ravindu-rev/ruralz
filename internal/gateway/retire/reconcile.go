@@ -17,6 +17,8 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -27,9 +29,8 @@ import (
 // Plugin limits.timeout. Unpin and Publish wake it at once; timers
 // on the Holder's clock cover grace, the overdue bound and a fallback pin
 // poll. Run returns nil when ctx ends, after every goroutine the Holder
-// started has exited.
+// started has exited, and panics as soon as one of them did.
 func (h *Holder) Run(ctx context.Context) error {
-	defer h.waitTasks()
 	for {
 		next := h.reconcile(ctx)
 		h.answerPings()
@@ -46,7 +47,11 @@ func (h *Holder) Run(ctx context.Context) error {
 			if t != nil {
 				t.Stop()
 			}
+			h.waitTasks()
+			h.faults.Wait()
 			return nil
+		case <-h.faults.Faulted():
+			h.faults.Watch(ctx)
 		case <-h.kick:
 		case <-fire:
 		}
@@ -311,11 +316,9 @@ const (
 // Close, StoreHandle.Release and the OnClosing hook run other packages'
 // code on goroutines the Holder owns. op names the operation.
 func contain(log *slog.Logger, op string, f func()) {
-	defer func() {
-		if v := recover(); v != nil {
-			log.Error("retirement operation panicked", "operation", op, catalog.KeyError, fmt.Sprint(v))
-		}
-	}()
+	defer goroutine.Catch(func(p goroutine.Fault) {
+		log.Error("retirement operation panicked", append([]any{"operation", op}, faultlog.Attrs(p)...)...)
+	})
 	f()
 }
 

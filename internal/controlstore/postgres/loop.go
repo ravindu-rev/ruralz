@@ -35,9 +35,11 @@ func (s *Store) alive() bool { return s.ctx.Err() == nil && s.haltErr() == nil }
 
 // run is the loop that owns the log on this replica: it loads the Control
 // Store, follows the leader, and leads. It alone applies entries, takes and
-// renews the lease, and appends.
+// renews the lease, and appends. However it ends, whoever waits for it hears of
+// that.
 func (s *Store) run() {
 	defer close(s.stopped)
+	defer s.take(false)
 	if !s.load() {
 		return
 	}
@@ -334,18 +336,24 @@ func (s *Store) keepPlace(at position, termID string) error {
 
 // apply applies one entry, whose place is kept already.
 func (s *Store) apply(e entry) (controlstore.Result, error) {
-	s.stateMu.Lock()
-	res, err := s.applyLocked(e)
-	if err == nil {
-		s.applied = applied{position: e.at(), term: e.Term, termID: e.TermID}
-	}
-	s.stateMu.Unlock()
+	res, err := s.advance(e)
 	if err != nil {
 		return controlstore.Result{}, err
 	}
 	s.logged.Add(int64(len(e.Data)))
 	s.content.Release(res.Released)
 	return res, nil
+}
+
+// advance applies one entry to the state machine and notes how far it got.
+func (s *Store) advance(e entry) (controlstore.Result, error) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	res, err := s.applyLocked(e)
+	if err == nil {
+		s.applied = applied{position: e.at(), term: e.Term, termID: e.TermID}
+	}
+	return res, err
 }
 
 // applyLocked applies one entry to the state machine; s.stateMu is held.
@@ -400,12 +408,17 @@ func (s *Store) loadSnapshot() error {
 	if err := s.keepPlace(row.At, row.TermID); err != nil {
 		return err
 	}
-	s.stateMu.Lock()
-	s.machine.Restore(snap)
-	s.applied = applied{position: row.At, term: row.Term, termID: row.TermID}
-	s.stateMu.Unlock()
+	s.restoreTo(snap, row)
 	s.noteSnapshot(row.At.Index)
 	return s.afterApply()
+}
+
+// restoreTo has the state machine hold snap, the snapshot of row.
+func (s *Store) restoreTo(snap *controlstore.Snapshot, row snapshotRow) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	s.machine.Restore(snap)
+	s.applied = applied{position: row.At, term: row.Term, termID: row.TermID}
 }
 
 // follow applies what the leader appends until this replica leads, and
@@ -567,17 +580,19 @@ func (s *Store) begin(t *term) error {
 	return s.commit(t, []*proposal{{term: t, parts: parts, done: make(chan answer, 1)}})
 }
 
-// leadTerm leads for the term t, until it ends.
+// leadTerm leads for the term t, until it ends, or a panic ends it.
 func (s *Store) leadTerm(t *term) {
 	var err error
+	defer func() {
+		s.endTerm()
+		s.haltOf(err)
+		if !errors.Is(err, errDeposed) {
+			// What the replica still holds keeps the others waiting.
+			_ = s.giveUp(t, "")
+		}
+	}()
 	if s.publish(t) {
 		err = s.serveTerm(t)
-		s.endTerm()
-	}
-	s.haltOf(err)
-	if !errors.Is(err, errDeposed) {
-		// What the replica still holds keeps the others waiting.
-		_ = s.giveUp(t, "")
 	}
 }
 
@@ -629,14 +644,18 @@ func (s *Store) serveTerm(t *term) error {
 				failures++
 				continue
 			}
-		case next = <-in:
+		case p := <-in:
 			var err error
-			if next, err = s.commitNext(t, next); err != nil {
+			if next, err = s.commitNext(t, p); err != nil {
 				return err
 			}
 		case <-again:
+			// It is not in next while it commits, so that a panic after its
+			// answer does not have it answered twice.
+			p := next
+			next = nil
 			var err error
-			if next, err = s.commitNext(t, next); err != nil {
+			if next, err = s.commitNext(t, p); err != nil {
 				return err
 			}
 		}

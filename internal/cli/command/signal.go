@@ -9,6 +9,8 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
+
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // SignalContext returns a context canceled on the first SIGINT or SIGTERM
@@ -16,7 +18,8 @@ import (
 // channel (capacity 1) served by one goroutine owned by the returned stop
 // function; a second SIGINT restores the default handling, so a third
 // Ctrl-C kills the process. stop unregisters, waits for the goroutine and
-// cancels the context; it is idempotent.
+// cancels the context; it is idempotent. A panic of the goroutine cancels the
+// context and goes on in stop.
 func SignalContext(parent context.Context) (ctx context.Context, stop context.CancelFunc) {
 	return signalContext(parent, signalHooks{notify: signal.Notify, stop: signal.Stop, reset: signal.Reset})
 }
@@ -29,13 +32,12 @@ type signalHooks struct {
 }
 
 func signalContext(parent context.Context, h signalHooks) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithCancelCause(parent)
+	watch, watched := goroutine.NewGroup(parent)
+	ctx, cancel := context.WithCancelCause(watched)
 	ch := make(chan os.Signal, 1)
 	h.notify(ch, os.Interrupt, syscall.SIGTERM)
 	quit := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
+	watch.Go(func() {
 		interrupts := 0
 		for {
 			select {
@@ -52,14 +54,14 @@ func signalContext(parent context.Context, h signalHooks) (context.Context, cont
 				}
 			}
 		}
-	}()
+	})
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
 			h.stop(ch)
 			close(quit)
-			<-done
-			cancel(nil)
+			defer cancel(nil)
+			watch.Wait()
 		})
 	}
 	return ctx, stop

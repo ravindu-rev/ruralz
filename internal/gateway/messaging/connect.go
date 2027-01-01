@@ -40,11 +40,17 @@ func (c *Connection) Connect(ctx context.Context, address string) (net.Conn, err
 // NATS, and for an Upstream that has TLS. A handshake that fails closes conn.
 // The error is an *Error of kind tls, or the cause of ctx.
 func (c *Connection) Secure(ctx context.Context, conn net.Conn, host string) (net.Conn, error) {
+	done := false
+	defer func() {
+		if !done { // Also after a panic.
+			_ = conn.Close()
+		}
+	}()
 	secured := tls.Client(conn, c.TLS(host))
 	if err := c.handshake(ctx, secured); err != nil {
-		_ = conn.Close()
 		return nil, Failed(ctx, err, resilience.StageTLS)
 	}
+	done = true
 	return secured, nil
 }
 

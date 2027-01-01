@@ -12,6 +12,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/problem"
@@ -185,10 +186,7 @@ type Server interface {
 // Server ends the exchange and panics with it on the request's goroutine,
 // before Serve returns, so it is recorded as any fault of the request, with
 // the stack it came from.
-type Fault struct {
-	Value any
-	Stack []byte
-}
+type Fault = goroutine.Fault
 
 // Replayable is what a Server implements whose protocol has requests that the
 // Response Cache may keep an answer to although they hold their message somewhere

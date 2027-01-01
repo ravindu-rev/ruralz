@@ -397,13 +397,13 @@ func TestPartitionsAdded(t *testing.T) {
 		if s := r.must("orders", last, "v"); s.receipt.Partition != 3 {
 			t.Errorf("the message went to partition %d, want 3", s.receipt.Partition)
 		}
-		asked := 0
+		var asked atomic.Int64
 		r.cluster.ControlKey(int16(kmsg.Metadata), func(req kmsg.Request) (kmsg.Response, error, bool) {
 			r.cluster.KeepControl()
 			if len(req.(*kmsg.MetadataRequest).Topics) == 0 {
 				return nil, nil, false
 			}
-			asked++
+			asked.Add(1)
 			resp := *old
 			resp.SetVersion(req.GetVersion())
 			return &resp, nil, true
@@ -414,8 +414,8 @@ func TestPartitionsAdded(t *testing.T) {
 			}
 			time.Sleep(time.Minute)
 		}
-		if asked < 2 {
-			t.Errorf("the client asked %d times, want once in %v", asked, topicAge)
+		if n := asked.Load(); n < 2 {
+			t.Errorf("the client asked %d times, want once in %v", n, topicAge)
 		}
 		// Now no broker has that partition: so it is after the cluster has lost what
 		// it knew.

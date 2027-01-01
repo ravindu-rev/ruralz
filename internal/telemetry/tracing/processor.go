@@ -14,6 +14,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
@@ -51,8 +52,12 @@ type ProcessorOptions struct {
 	// OnExport, when set, is called on the worker after every export
 	// attempt through an exporter with the batch length and the result,
 	// so the Runtime can raise and clear telemetry_export_failing and log
-	// failures at most once per interval. It must not block.
+	// failures at most once per interval. It must not block. A panic of the
+	// exporter is such a failure (goroutine.Try).
 	OnExport func(spans int, err error)
+	// Fault hears of any other panic of the worker, which ends it. Nil raises
+	// the fault again there.
+	Fault func(goroutine.Fault)
 }
 
 // Processor is the Ruralz sdktrace.SpanProcessor (not
@@ -133,7 +138,11 @@ func NewProcessor(o ProcessorOptions) *Processor {
 	p.timer = c.NewTimer(p.interval)
 	ctx, cancel := context.WithCancel(context.Background())
 	p.cancel = cancel
-	go p.run(ctx)
+	fault := o.Fault
+	if fault == nil {
+		fault = goroutine.Fault.Raise
+	}
+	goroutine.Go(func() { p.run(ctx) }, fault)
 	return p
 }
 
@@ -250,8 +259,21 @@ func (p *Processor) ForceFlush(ctx context.Context) error {
 	select {
 	case err := <-req.done:
 		return err
+	case <-p.done:
+		return answerOf(req)
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+}
+
+// answerOf returns the answer of a worker that has ended to req: ErrClosed when
+// a panic ended it before the answer.
+func answerOf(req flushRequest) error {
+	select {
+	case err := <-req.done:
+		return err
+	default:
+		return ErrClosed
 	}
 }
 
@@ -282,7 +304,7 @@ func (p *Processor) shutdown(ctx context.Context) error {
 	var err error
 	select {
 	case <-p.done:
-		err = <-req.done
+		err = answerOf(req)
 	case <-ctx.Done():
 		// Abort an export still running past ctx; the worker's final
 		// drain then sees ctx done, counts what is left and exits.

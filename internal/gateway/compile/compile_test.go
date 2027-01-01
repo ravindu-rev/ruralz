@@ -200,10 +200,11 @@ func TestActivate(t *testing.T) {
 
 // TestDiscard covers Discard: every Filter the compile built is closed
 // once, one Filter serving two attachments and a Filter that cannot be
-// compared included; a Filter whose Close panics is logged and the rest
-// still close; the Upstream set closes, dropping its runtimes, and the
-// State Store handles are released. A second Discard, and an Activate
-// after it, do nothing.
+// compared included; a Filter whose Close panics is logged, without the
+// value of the panic, which may hold a part of a secret, and the rest still
+// close; the Upstream set closes, dropping its runtimes, and the State Store
+// handles are released. A second Discard, and an Activate after it, do
+// nothing.
 func TestDiscard(t *testing.T) {
 	h := newHarness(t)
 	h.behave(v1alpha1.PolicyTypeHeaders, "hdr", behavior{share: true})
@@ -246,9 +247,7 @@ func TestDiscard(t *testing.T) {
 	if n := slice.closes.Load(); n != 1 {
 		t.Errorf("Filter that cannot be compared closed %d times, want 1", n)
 	}
-	if !slices.Contains(h.logs.messages(), "a Filter of a discarded snapshot panicked while closing") {
-		t.Errorf("logs = %q, want the Close panic", h.logs.messages())
-	}
+	h.logs.Fault(t, "a part of a discarded snapshot panicked while closing", "part=filter")
 	if got := h.runtimes(); len(got) != 0 {
 		t.Errorf("Upstream runtimes after Discard = %v, want none", got)
 	}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt"
 	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt/packet"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 // TestMessage: the Session gets everything that a PUBLISH says, as the device wrote it. 3.1.1 has no
@@ -534,6 +535,22 @@ func TestSessionPanics(t *testing.T) {
 			r.said("in "+name, "closed: "+how)
 		})
 	}
+}
+
+// TestFaultOfAnotherGoroutine: the hook hears of a panic as it was where it happened, also when the Session had to
+// wait for that goroutine and goes on with its panic.
+func TestFaultOfAnotherGoroutine(t *testing.T) {
+	alone(t, func(t *testing.T, r *rig) {
+		r.publish = func(context.Context, *mqtt.Message) mqtt.Result {
+			goroutinetest.Caught(goroutinetest.Panic).Raise()
+			return mqtt.Result{}
+		}
+		d := r.open(v5)
+		d.send(message(1, "t", ""))
+		d.want(puback(1, packet.UnspecifiedError, ""))
+		r.said("d: t ", "panicked: "+goroutinetest.Value, "message 5.0: refused, Unspecified error")
+		goroutinetest.Check(t, r.fault)
+	})
 }
 
 // brittle is a Handler and its one Session, whose functions may be nil.

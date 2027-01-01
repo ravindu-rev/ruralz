@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,7 +15,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/messagingtest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 // worker is a Consumer whose sessions and whose Work the test plays.
@@ -29,11 +30,13 @@ type worker struct {
 	sessions chan *shift
 	works    chan *work
 	states   chan messaging.State
+	panics   *messagingtest.Panics
 
 	mu sync.Mutex
-	// owes is what Owes returns, and all are the messages that Work ever got.
-	owes bool
-	all  []*work
+	// owes is what Owes returns, where it is not broken, and all are the messages that
+	// Work ever got.
+	owes, broken bool
+	all          []*work
 }
 
 // shift is a session that lasts until the test ends it.
@@ -56,7 +59,7 @@ func (w *worker) Session(ctx context.Context, _ *Consumer[string]) error {
 	select {
 	case err := <-s.end:
 		if err != nil && err.Error() == "panic" {
-			panic("a fault of the client")
+			goroutinetest.Panic()
 		}
 		return err
 	case <-ctx.Done():
@@ -68,6 +71,9 @@ func (w *worker) Session(ctx context.Context, _ *Consumer[string]) error {
 func (w *worker) Owes(*Consumer[string]) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.broken {
+		goroutinetest.Panic()
+	}
 	return w.owes
 }
 
@@ -88,8 +94,10 @@ func newWorker(t *testing.T) *worker {
 		t: t, clk: clocktest.New(epoch()),
 		sessions: make(chan *shift, 16), works: make(chan *work, 16), states: make(chan messaging.State, 64),
 	}
+	set := messaging.Connection{Clock: w.clk, Rand: zero{}, OnState: func(s messaging.State) { w.states <- s }}
+	w.panics = messagingtest.Hear(&set)
 	w.Consumer = Consume(&ingress.Subscription{
-		Connection: messaging.Connection{Clock: w.clk, Rand: zero{}, OnState: func(s messaging.State) { w.states <- s }},
+		Connection: set,
 		Work: func(ctx context.Context, d *ingress.Delivery) bool {
 			i := &work{Delivery: d, ctx: ctx, end: make(chan bool, 1)}
 			w.mu.Lock()
@@ -98,7 +106,7 @@ func newWorker(t *testing.T) *worker {
 			w.works <- i
 			done := <-i.end
 			if string(d.Value) == "panic" {
-				panic("a fault of Work")
+				goroutinetest.Panic()
 			}
 			return done
 		},
@@ -245,15 +253,18 @@ func TestSessionsFollowEachOther(t *testing.T) {
 	} {
 		s.end <- tc.err
 		if tc.told {
-			if st := soon(t, w.states, "a state"); st.Connected || st.Err == nil || st.Err.Kind != tc.want {
+			st := soon(t, w.states, "a state")
+			if st.Connected || st.Err == nil || st.Err.Kind != tc.want {
 				t.Errorf("state = %+v after %v, want the kind %v", st, tc.err, tc.want)
 			}
+			messagingtest.Hides(t, goroutinetest.Value, st)
 		}
 		s = w.pause(tc.next)
 	}
 	if len(w.states) != 0 {
 		t.Errorf("the consumer told %+v more", <-w.states)
 	}
+	w.panics.Once(t)
 }
 
 // The pauses begin with the shortest one again after a session that took messages
@@ -327,9 +338,11 @@ func TestWorkReturns(t *testing.T) {
 	if b.Done || b.Err != nil || b.Of != "b" {
 		t.Errorf("b = %+v, want that Work is not done with it", b)
 	}
-	if c.Done || c.Err == nil || !strings.Contains(c.Err.Error(), "a fault of Work") {
-		t.Errorf("c = %+v, want the panic, which is not done", c)
+	if c.Done {
+		t.Errorf("c = %+v, want that Work is not done with it after the panic", c)
 	}
+	goroutinetest.CheckError(t, c.Err)
+	w.panics.Once(t, c.Err)
 	if s := w.Look(); len(s.Returned) != 0 {
 		t.Errorf("Look returns %v a second time", s.Returned)
 	}
@@ -662,10 +675,10 @@ func TestGo(t *testing.T) {
 	w := newWorker(t)
 	s := w.session()
 	failed, goes := make(chan error, 1), make(chan struct{})
-	w.Go(func() { panic("a fault beside the session") }, func(cause error) { failed <- cause })
-	if err := soon(t, failed, "a fault"); !strings.Contains(err.Error(), "a fault beside the session") {
-		t.Errorf("the fault is %v", err)
-	}
+	w.Go(goroutinetest.Panic, func(cause error) { failed <- cause })
+	err := soon(t, failed, "a fault")
+	goroutinetest.CheckError(t, err)
+	w.panics.Once(t, err)
 	w.Go(func() { <-goes }, func(error) {})
 	closed := w.closing(t.Context())
 	s.end <- nil

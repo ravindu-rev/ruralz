@@ -27,11 +27,13 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"runtime/debug"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 const (
@@ -63,6 +65,8 @@ var (
 // A library that writes a packet in several parts holds the lock of the Conn
 // meanwhile; each other write is whole by itself.
 type Conn struct {
+	// set is told of a panic (messaging.Connection.OnRecover).
+	set   *messaging.Connection
 	conn  net.Conn
 	in    *bufio.Reader
 	check func(p []byte) error
@@ -96,13 +100,13 @@ type Frame struct {
 // Sent is closed once all of the frame is written to the connection.
 func (f *Frame) Sent() <-chan struct{} { return f.sent }
 
-// New returns a Conn over conn. The library reads what comes from in, and check,
-// unless it is nil, gets each piece of it first: an error of it ends the connection,
-// before the library holds more than it should. Whoever calls New ends the
-// connection and waits for it with Wait.
-func New(conn net.Conn, in io.Reader, check func(p []byte) error) *Conn {
+// New returns a Conn over conn, a connection of a client with the settings set. The
+// library reads what comes from in, and check, unless it is nil, gets each piece of it
+// first: an error of it ends the connection, before the library holds more than it
+// should. Whoever calls New ends the connection and waits for it with Wait.
+func New(set *messaging.Connection, conn net.Conn, in io.Reader, check func(p []byte) error) *Conn {
 	c := &Conn{
-		conn: conn, in: bufio.NewReader(in), check: check,
+		set: set, conn: conn, in: bufio.NewReader(in), check: check,
 		more: make(chan struct{}, 1), done: make(chan struct{}), wrote: make(chan struct{}),
 	}
 	go c.write()
@@ -114,7 +118,7 @@ func (c *Conn) Read(p []byte) (int, error) {
 	c.reads.Add(1)
 	defer c.reads.Add(1)
 	n := 0
-	err := try(func() error {
+	err := c.set.Try(func() error {
 		got, err := c.in.Read(p)
 		if got > 0 {
 			c.heard.Add(1)
@@ -243,19 +247,19 @@ func (c *Conn) Close() error {
 	if !c.end(ErrClosed) {
 		return nil
 	}
-	return c.conn.Close()
+	return c.set.Try(c.conn.Close)
 }
 
 // Fail ends the connection at once because of cause. Err returns the first
-// cause.
+// cause. What recovers a panic calls Fail, which lets no other one out.
 func (c *Conn) Fail(cause error) {
 	first := c.end(cause)
 	// The farewell of TLS could wait for a broker that reads nothing.
 	if s, ok := c.conn.(interface{ NetConn() net.Conn }); ok {
-		_ = s.NetConn().Close()
+		_ = c.set.Try(func() error { return s.NetConn().Close() })
 	}
 	if first {
-		_ = c.conn.Close()
+		_ = c.set.Try(c.conn.Close)
 	}
 }
 
@@ -295,9 +299,10 @@ func (c *Conn) SetWriteDeadline(time.Time) error { return nil }
 // write writes frames until the connection ends, and frees them all.
 func (c *Conn) write() {
 	defer close(c.wrote)
+	defer goroutine.Catch(c.broke)
 	out := bufio.NewWriterSize(&meter{conn: c.conn, moved: &c.moved}, joined)
 	for frames := c.next(); frames != nil; frames = c.next() {
-		err := try(func() error { return put(out, frames) })
+		err := c.set.Try(func() error { return put(out, frames) })
 		if err != nil {
 			c.Fail(err)
 		}
@@ -305,7 +310,7 @@ func (c *Conn) write() {
 			if err == nil {
 				close(f.sent)
 			}
-			Guard(f.free, c.Fail)
+			c.Guard(f.free)
 		}
 	}
 	c.mu.Lock()
@@ -313,29 +318,20 @@ func (c *Conn) write() {
 	c.queue = nil
 	c.mu.Unlock()
 	for _, f := range rest {
-		Guard(f.free, c.Fail)
+		c.Guard(f.free)
 	}
 }
 
-// Guard calls f, and gives a panic in it to fail, which ends the connection that
-// f is about. It is for what runs on a goroutine without a request.
-func Guard(f func(), fail func(cause error)) {
-	if err := try(func() error { f(); return nil }); err != nil {
-		fail(err)
-	}
+// Guard calls f, which is about this connection and runs on a goroutine without a
+// request. A panic in f ends the connection (docs/architecture/03-data-plane.md
+// "Goroutines").
+func (c *Conn) Guard(f func()) {
+	defer goroutine.Catch(c.broke)
+	f()
 }
 
-// try returns what f does, and a panic in it, such as one in the code of TLS or
-// of a library, as an error with its stack
-// (docs/architecture/03-data-plane.md "Goroutines").
-func try(f func() error) (err error) {
-	defer func() {
-		if v := recover(); v != nil {
-			err = fmt.Errorf("the client failed: %v\n%s", v, debug.Stack())
-		}
-	}()
-	return f()
-}
+// broke ends the connection because of a panic.
+func (c *Conn) broke(f goroutine.Fault) { c.Fail(c.set.Panicked(f)) }
 
 // put writes frames.
 func put(out *bufio.Writer, frames []*Frame) error {

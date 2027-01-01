@@ -73,7 +73,7 @@ func Exchange(ctx context.Context, c *messaging.Connection, cut func(cause error
 	bounded, free := Within(ctx, c.Clock, c.ConnectTimeout, errSlow)
 	defer free()
 	stop := context.AfterFunc(bounded, func() { cut(context.Cause(bounded)) })
-	err := try(f)
+	err := c.Try(f)
 	if stop() && err == nil {
 		return nil
 	}

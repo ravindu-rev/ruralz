@@ -108,13 +108,16 @@ func (s *Service) retire(record *signed.Envelope) {
 		<-s.kept
 		return
 	}
+	// A panic on the way leaves neither the others waiting nor a stream open.
+	defer func() {
+		close(s.kept)
+		for _, x := range s.all() {
+			x.end(errcode.Wrap(controlstream.CodeNoLeader, errRetired))
+		}
+	}()
 	s.log.Error("a retirement record names this deployment: it serves no Node any more", slog.String(catalog.KeyServerID, string(s.o.Store.ServerID())))
 	if record != nil && s.o.OnRetired != nil {
 		s.o.OnRetired(*record)
-	}
-	close(s.kept)
-	for _, x := range s.all() {
-		x.end(errcode.Wrap(controlstream.CodeNoLeader, errRetired))
 	}
 }
 

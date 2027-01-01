@@ -207,24 +207,30 @@ func (b *Body) settle(h http.Header) {
 	if b == nil || b.stream {
 		return
 	}
-	b.mu.Lock()
-	if b.over || b.settled {
-		b.mu.Unlock()
-		return
-	}
-	b.settled = true
-	read := !b.late && !b.long && b.left <= MaxUnread && (b.asked || !b.waits)
-	if due := b.clk.Now().Add(BodyTime); read && due.Before(b.due) {
-		b.due = due
-		b.timer.ResetAt(due)
-	}
-	b.mu.Unlock()
-	if read && b.skip() == nil {
+	left, read := b.rest()
+	if !left || read && b.skip() == nil {
 		return
 	}
 	// With it net/http leaves the rest of the body alone until the answer is
 	// out.
 	h.Set("Connection", "close")
+}
+
+// rest reports, once, whether something is left of the body, and whether that
+// is to be read past, for which it gives it BodyTime at most.
+func (b *Body) rest() (left, read bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.over || b.settled {
+		return false, false
+	}
+	b.settled = true
+	read = !b.late && !b.long && b.left <= MaxUnread && (b.asked || !b.waits)
+	if due := b.clk.Now().Add(BodyTime); read && due.Before(b.due) {
+		b.due = due
+		b.timer.ResetAt(due)
+	}
+	return true, read
 }
 
 // end leaves the connection, or the stream, to net/http as the request ends.

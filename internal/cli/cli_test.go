@@ -25,6 +25,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
 	pluginv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/plugin/v1"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
@@ -742,6 +743,23 @@ func TestRunUsesTheRealTable(t *testing.T) {
 	errOut.Reset()
 	if code := Run(context.Background(), nil, &out, &errOut); code != ExitNoResult || out.Len() != 0 || !strings.HasPrefix(errOut.String(), "Usage: ruralz") {
 		t.Errorf("Run() = %d, stdout %q, stderr %q", code, out.String(), errOut.String())
+	}
+}
+
+// TestRunFault: a panic beside the command, here of what takes the signals, ends an
+// invocation with the message of an internal error and the exit code of no result, also
+// once the command has its result.
+func TestRunFault(t *testing.T) {
+	signals := func(ctx context.Context) (context.Context, context.CancelFunc) {
+		return ctx, goroutinetest.Panic
+	}
+	var out, errOut bytes.Buffer
+	code := run(t.Context(), []string{"version"}, &out, &errOut, signals)
+	if code != ExitNoResult || !strings.HasPrefix(out.String(), "version: ") {
+		t.Errorf("run(version) = %d, stdout %q; want %d after the version", code, out.String(), ExitNoResult)
+	}
+	if got := errOut.String(); !strings.HasPrefix(got, "ruralz: internal error: "+goroutinetest.Value+"\n") || !strings.Contains(got, goroutinetest.Place) {
+		t.Errorf("stderr is\n%s\nwant the internal error with the stack of the panic", got)
 	}
 }
 

@@ -16,6 +16,8 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
@@ -89,10 +91,10 @@ type Holder struct {
 	path string
 	ln   *net.UnixListener
 
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
-	slots  chan struct{}
-	once   sync.Once
+	cancel  context.CancelFunc
+	running goroutine.Group
+	slots   chan struct{}
+	once    sync.Once
 
 	mu       sync.Mutex
 	stopped  bool          // the socket is closed
@@ -149,10 +151,18 @@ func StartHolder(ctx context.Context, cfg HolderConfig) (*Holder, error) {
 	}
 	hctx, cancel := context.WithCancel(ctx)
 	h.cancel = cancel
-	h.wg.Add(1)
-	go h.acceptLoop(hctx)
+	h.running.Go(func() { h.acceptLoop(hctx) })
 	h.log.InfoContext(ctx, "handover socket serving", catalog.KeyPath, path)
 	return h, nil
+}
+
+// Run returns when ctx ends, and panics as soon as the goroutine did that
+// takes the connections of the socket: the supervisor drains the Node
+// (docs/architecture/03-data-plane.md "Goroutines"). A panic in a session ends
+// that session alone.
+func (h *Holder) Run(ctx context.Context) error {
+	h.running.Watch(ctx)
+	return nil
 }
 
 // listen creates the socket, owner-only, after removing a file a crashed
@@ -218,14 +228,13 @@ func (h *Holder) Close() error {
 		h.cfg.Lock.detach(h)
 		h.cancel()
 	})
-	h.wg.Wait()
+	h.running.Wait()
 	return nil
 }
 
 // acceptLoop serves the socket until it closes, at most maxConns
 // connections at a time.
 func (h *Holder) acceptLoop(ctx context.Context) {
-	defer h.wg.Done()
 	var delay time.Duration
 	for {
 		c, err := h.ln.AcceptUnix()
@@ -243,8 +252,7 @@ func (h *Holder) acceptLoop(ctx context.Context) {
 		delay = 0
 		select {
 		case h.slots <- struct{}{}:
-			h.wg.Add(1)
-			go h.serve(ctx, c)
+			h.running.Go(func() { h.serve(ctx, c) })
 		default:
 			_ = c.Close()
 			h.log.WarnContext(ctx, "handover connection closed: too many at once")
@@ -254,7 +262,6 @@ func (h *Holder) acceptLoop(ctx context.Context) {
 
 // serve checks a connection's peer and runs its session.
 func (h *Holder) serve(ctx context.Context, c *net.UnixConn) {
-	defer h.wg.Done()
 	defer func() { <-h.slots }()
 	uid, pid, err := peerCredentials(c)
 	switch {
@@ -311,22 +318,27 @@ func (h *Holder) usage(ctx context.Context) Usage {
 
 // bounded returns a context that ends with parent, when the Drain
 // starts, or at deadline on the Holder's clock; stop releases it.
-func (h *Holder) bounded(parent context.Context, deadline time.Time) (context.Context, func()) {
+func (h *Holder) bounded(parent context.Context, deadline time.Time) (_ context.Context, stop func()) {
+	return bounded(parent, h.clk, deadline, h.cfg.Drain.Started)
+}
+
+// bounded returns a context that ends with parent, when the Drain starts, whose
+// channel started returns, or at deadline on clk; stop releases it.
+func bounded(parent context.Context, clk clock.Clock, deadline time.Time, started func() <-chan struct{}) (_ context.Context, stop func()) {
 	ctx, cancel := context.WithCancel(parent)
-	t := h.clk.AfterFuncAt(deadline, cancel)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
+	t := clk.AfterFuncAt(deadline, cancel)
+	var watch goroutine.Group
+	watch.Go(func() {
+		defer cancel()
 		select {
-		case <-h.cfg.Drain.Started():
-			cancel()
+		case <-started():
 		case <-ctx.Done():
 		}
-	}()
+	})
 	return ctx, func() {
 		t.Stop()
 		cancel()
-		<-done
+		watch.Wait()
 	}
 }
 
@@ -388,11 +400,8 @@ func (s *session) run(ctx context.Context) {
 // after accepted, before its Drain began, gives the holder back its
 // sockets, its Drain and its activations, as a lost successor does.
 func (s *session) end(ctx context.Context) {
-	if v := recover(); v != nil {
-		s.h.log.ErrorContext(ctx, "handover session panicked", catalog.KeyError, fmt.Sprint(v))
-		if s.accepted && !s.handedOver {
-			s.abort()
-		}
+	if f := goroutine.Recovered(recover()); f != nil {
+		s.panicked(ctx, *f)
 	}
 	if s.tick != nil {
 		s.tick.Stop()
@@ -400,9 +409,21 @@ func (s *session) end(ctx context.Context) {
 	if s.listen != nil {
 		s.listen.Stop()
 	}
-	s.p.close()
+	func() {
+		defer goroutine.Catch(func(f goroutine.Fault) { s.panicked(ctx, f) })
+		s.p.close()
+	}()
 	if s.claimed {
 		s.h.unclaim(s)
+	}
+}
+
+// panicked logs a panic in the work on the connection and undoes what the
+// session holds.
+func (s *session) panicked(ctx context.Context, f goroutine.Fault) {
+	s.h.log.ErrorContext(ctx, "handover session panicked", faultlog.Attrs(f)...)
+	if s.accepted && !s.handedOver {
+		s.abort()
 	}
 }
 

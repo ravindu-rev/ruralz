@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"fmt"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -15,6 +14,8 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/reuseport"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
@@ -152,16 +153,10 @@ func (ep *endpoint) closeSockets() {
 
 // acceptLoop is the socket's dispatching listener: it accepts connections
 // until the socket closes and hands each to a shard of the endpoint's
-// current group. Its goroutine is counted in Set.wg.
+// current group. Its goroutine is one of Set.running.
 func (sk *socket) acceptLoop() {
 	ep := sk.ep
 	s := ep.s
-	defer s.wg.Done()
-	defer func() {
-		if v := recover(); v != nil {
-			s.log.Error("listener accept loop panicked", catalog.KeyListener, ep.key.Name, catalog.KeyError, fmt.Sprint(v))
-		}
-	}()
 	var delay time.Duration
 	for {
 		c, err := sk.acc.Accept()
@@ -200,16 +195,14 @@ func (ep *endpoint) wait(d time.Duration) bool {
 func (ep *endpoint) admit(c net.Conn) {
 	s := ep.s
 	var rec *Conn
-	defer func() {
-		if v := recover(); v != nil {
-			if rec != nil {
-				_ = rec.Close()
-			} else {
-				_ = c.Close()
-			}
-			s.log.Error("listener connection setup panicked", catalog.KeyListener, ep.key.Name, catalog.KeyError, fmt.Sprint(v))
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		if rec != nil {
+			_ = rec.Close()
+		} else {
+			_ = c.Close()
 		}
-	}()
+		s.log.Error("listener connection setup panicked", append([]any{catalog.KeyListener, ep.key.Name}, faultlog.Attrs(f)...)...)
+	})
 	if with := ep.mqtt.Load(); with != nil {
 		rec = newDeviceConn(c, ep.key.Name, ep.metrics.Load(), with, s.stripe(), s.clk.Now(), ep.overTLS, ep.key.ProxyProtocol)
 		ep.serveDevice(rec)
@@ -256,20 +249,18 @@ func (ep *endpoint) observe(c net.Conn) {
 		return
 	}
 	s := ep.s
-	s.wg.Add(1)
-	go s.observeHandshake(tc, rec)
+	s.running.Go(func() { s.observeHandshake(tc, rec) })
 }
 
 // observeHandshake measures one handshake. It ends with the handshake,
 // which net/http bounds by ReadHeaderTimeout and Server.Close ends, and
-// Options.Devices by the time that a device has for its CONNECT.
+// Options.Devices by the time that a device has for its CONNECT. A panic ends the
+// connection.
 func (s *Set) observeHandshake(tc *tls.Conn, rec *Conn) {
-	defer s.wg.Done()
-	defer func() {
-		if v := recover(); v != nil {
-			s.log.Error("listener handshake observer panicked", catalog.KeyListener, rec.listener, catalog.KeyError, fmt.Sprint(v))
-		}
-	}()
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		_ = rec.Close()
+		s.log.Error("listener handshake observer panicked", append([]any{catalog.KeyListener, rec.listener}, faultlog.Attrs(f)...)...)
+	})
 	// A context that is never done: the call of whoever serves the connection
 	// bounds the handshake, and crypto/tls starts no interrupting goroutine for it.
 	err := tc.HandshakeContext(context.Background())

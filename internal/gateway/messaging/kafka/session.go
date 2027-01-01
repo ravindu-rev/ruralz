@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kmsg"
+
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 const (
@@ -35,11 +37,7 @@ func (p *publisher) stretch(ctx context.Context, up func()) (err error) {
 	p.mu.Lock()
 	p.abort = cancel
 	p.mu.Unlock()
-	defer func() {
-		if v := recover(); v != nil {
-			err = p.fell(nil, v)
-		}
-	}()
+	defer goroutine.Catch(func(f goroutine.Fault) { err = p.fell(nil, f) })
 	return p.session(ctx, up)
 }
 
@@ -164,6 +162,7 @@ func (p *publisher) look(now time.Time) {
 
 // lost is told that a connection to node has ended.
 func (p *publisher) lost(node int32) {
+	defer goroutine.Catch(p.told)
 	p.mu.Lock()
 	defer p.unlock()
 	if s := p.senders[node]; s != nil {

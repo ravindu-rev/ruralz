@@ -62,15 +62,7 @@ func (rt *runtime) status() Status {
 		st.Broker = rt.broker.status()
 		return st
 	}
-	rt.mu.Lock()
-	tab := rt.table
-	if rt.provider != nil {
-		st.Source = rt.provider.Current().Status
-	}
-	for _, b := range rt.balancers {
-		st.Balancers = append(st.Balancers, b.bal.Info())
-	}
-	rt.mu.Unlock()
+	tab := rt.describe(&st)
 	st.InFlight, st.Pending = rt.res.Bulkhead().InFlight(), rt.res.Bulkhead().Pending()
 	rt.statusMu.Lock()
 	st.Panic = rt.panicOn
@@ -95,6 +87,19 @@ func (rt *runtime) status() Status {
 		st.Endpoints = append(st.Endpoints, es)
 	}
 	return st
+}
+
+// describe adds the source and the balancers of rt to st, and returns its Endpoints.
+func (rt *runtime) describe(st *Status) *table {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.provider != nil {
+		st.Source = rt.provider.Current().Status
+	}
+	for _, b := range rt.balancers {
+		st.Balancers = append(st.Balancers, b.bal.Info())
+	}
+	return rt.table
 }
 
 // withNoops returns a copy of m whose missing handles record nothing, so

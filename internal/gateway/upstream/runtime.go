@@ -115,6 +115,7 @@ func newRuntime(m *Manager, st *settings) *runtime {
 		Passive:        st.passive,
 		MaxConnections: st.res.Bulkhead.MaxConnections,
 		OnHealthy:      rt.onHealthy,
+		Fault:          m.faults.Fail,
 	})
 	rt.res = resilience.NewRuntime(m.clk, m.rand, rt.onBreaker)
 	m.prober.Attach(rt.tracker, rt.probe)
@@ -159,12 +160,28 @@ func (rt *runtime) onDiscovery(src discovery.Provider, ds *discovery.Set) bool {
 	return true
 }
 
-// balancerLocked returns the balancer entry of alg, building one over the
-// current table when none exists (at compile time, off the request path).
-// rt.mu is held.
-func (rt *runtime) balancerLocked(alg balance.Algorithm, v int, fallback bool) (*balancerEntry, error) {
+// install makes the source that u was compiled with, if it has one, that of the
+// runtime, and returns the runtime's source and the one that it replaced. Manager.mu is
+// held.
+func (rt *runtime) install(u *Upstream) (src, replaced discovery.Provider) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if u.pending != nil {
+		replaced = rt.provider
+		rt.provider, u.pending, u.fresh = u.pending, nil, false
+		rt.publishLocked(rt.provider.Current())
+	}
+	return rt.provider, replaced
+}
+
+// balancer returns the balancer entry of alg with one more reference, building one
+// over the current table when none exists (at compile time, off the request path).
+func (rt *runtime) balancer(alg balance.Algorithm, v int, fallback bool) (*balancerEntry, error) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
 	for _, b := range rt.balancers {
 		if b.alg == alg {
+			b.refs++
 			return b, nil
 		}
 	}
@@ -180,7 +197,7 @@ func (rt *runtime) balancerLocked(alg balance.Algorithm, v int, fallback bool) (
 	if err != nil {
 		return nil, fmt.Errorf("upstream %q: %w", rt.name, err)
 	}
-	b := &balancerEntry{alg: alg, bal: bal}
+	b := &balancerEntry{alg: alg, bal: bal, refs: 1}
 	rt.balancers = append(rt.balancers, b)
 	return b, nil
 }
@@ -317,17 +334,7 @@ func (rt *runtime) activate(u *Upstream) {
 		rt.tellLocked(u.metrics)
 		return
 	}
-	rt.mu.Lock()
-	var replaced discovery.Provider
-	if u.pending != nil {
-		replaced = rt.provider
-		rt.provider = u.pending
-		u.pending = nil
-		rt.publishLocked(rt.provider.Current())
-	}
-	src := rt.provider
-	rt.mu.Unlock()
-
+	src, replaced := rt.install(u)
 	if rt.shared != nil {
 		rt.shared.use(u.handles)
 		for _, p := range rt.parts {

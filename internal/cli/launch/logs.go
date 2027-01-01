@@ -14,6 +14,8 @@ import (
 	"sync"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // maxLogLine bounds the part of a log line the writer holds while it waits
@@ -49,26 +51,43 @@ func (s *syncWriter) write(b []byte) {
 // a whole line at a time, so the two streams never interleave inside a
 // line; with compact, each JSON log line becomes its short form
 // (CompactLine). Write never fails: a closed standard error only drops log
-// lines.
+// lines, and so does a panic, which goes to fault.
 type logWriter struct {
 	out     *syncWriter
 	compact bool
+	fault   func(goroutine.Fault)
 
 	mu  sync.Mutex
 	buf []byte
+	// broken is set by a panic: the lines that follow are dropped.
+	broken bool
 }
 
 // newLogWriter returns a writer to out; the writers of the child's two
-// streams share out and its lock.
-func newLogWriter(out *syncWriter, compact bool) *logWriter {
-	return &logWriter{out: out, compact: compact}
+// streams share out and its lock. fault hears of the panic of a Write, which
+// os/exec calls on a goroutine of its own.
+func newLogWriter(out *syncWriter, compact bool, fault func(goroutine.Fault)) *logWriter {
+	return &logWriter{out: out, compact: compact, fault: fault}
 }
 
 // Write takes the next bytes of the stream.
 func (l *logWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	l.write(p)
+	return n, nil
+}
+
+// write is Write, which hands its panic to fault.
+func (l *logWriter) write(p []byte) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	n := len(p)
+	if l.broken {
+		return
+	}
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		l.broken = true
+		l.fault(f)
+	})
 	for len(p) > 0 {
 		i := bytes.IndexByte(p, '\n')
 		if i < 0 {
@@ -83,14 +102,13 @@ func (l *logWriter) Write(p []byte) (int, error) {
 		p = p[i+1:]
 		l.emit()
 	}
-	return n, nil
 }
 
 // flush writes a last line that has no newline.
 func (l *logWriter) flush() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if len(l.buf) > 0 {
+	if len(l.buf) > 0 && !l.broken {
 		l.buf = append(l.buf, '\n')
 		l.emit()
 	}

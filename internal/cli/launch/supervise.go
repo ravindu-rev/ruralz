@@ -241,6 +241,7 @@ func (s *Supervisor) ShutdownAtOnce(ctx context.Context) {
 	s.awaitDrain(context.WithoutCancel(ctx))
 	s.Terminate()
 	<-s.Child.Done()
+	s.Child.Exited()
 }
 
 // awaitDrain waits until /readyz shows that the child has taken its first

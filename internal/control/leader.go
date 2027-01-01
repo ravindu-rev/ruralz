@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	"github.com/ravindu-rev/ruralz/internal/buildinfo"
 	"github.com/ravindu-rev/ruralz/internal/control/access"
@@ -22,6 +21,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/config"
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/auditexport"
@@ -38,22 +38,26 @@ func (r *replica) leaderLoop(ctx context.Context) {
 		if err != nil {
 			return
 		}
-		term, cancel := context.WithCancel(ctx)
-		// They restart before the work that records into them.
-		if err := r.rt.Meter().Lead(catalog.ControlLeaderFamilies()...); err != nil {
-			r.log.ErrorContext(ctx, "leader series", slog.String(catalog.KeyError, err.Error()))
-		}
-		var wg sync.WaitGroup
-		wg.Go(func() { r.leaderWork(term) })
-		wg.Go(func() { r.auditServices(term) })
-		wg.Go(func() { r.leadUntilRetired(term) })
-		select {
-		case <-lead.Lost():
-		case <-ctx.Done():
-		}
-		cancel()
-		wg.Wait()
-		_ = r.rt.Meter().Unlead(catalog.ControlLeaderFamilies()...)
+		r.leadTerm(ctx, lead.Lost())
+	}
+}
+
+// leadTerm runs the leader's own work until ctx ends or lost is closed, and
+// returns once all of it ended.
+func (r *replica) leadTerm(ctx context.Context, lost <-chan struct{}) {
+	// They restart before the work that records into them.
+	if err := r.rt.Meter().Lead(catalog.ControlLeaderFamilies()...); err != nil {
+		r.log.ErrorContext(ctx, "leader series", slog.String(catalog.KeyError, err.Error()))
+	}
+	defer func() { _ = r.rt.Meter().Unlead(catalog.ControlLeaderFamilies()...) }()
+	work, term := goroutine.NewGroup(ctx)
+	defer work.Stop()
+	work.Go(func() { r.leaderWork(term) })
+	work.Go(func() { r.auditServices(term) })
+	work.Go(func() { r.leadUntilRetired(term) })
+	select {
+	case <-lost:
+	case <-term.Done():
 	}
 }
 

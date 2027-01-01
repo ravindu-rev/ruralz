@@ -16,6 +16,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/controlstoretest/postgresserver"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // server is a PostgreSQL server of a test, whose superuser the test is.
@@ -74,7 +75,7 @@ func (s *server) empty(t *testing.T) string {
 // replica that knows the schema versions ms does, on the clock clk.
 func open(t *testing.T, text string, ms []migration, clk *clocktest.Fake) *database {
 	t.Helper()
-	d, err := openDatabase(t.Context(), func() (string, error) { return text, nil }, ms, clk)
+	d, err := openDatabase(t.Context(), func() (string, error) { return text, nil }, ms, clk, goroutine.Fault.Raise)
 	if err != nil {
 		t.Fatalf("openDatabase: %v", err)
 	}

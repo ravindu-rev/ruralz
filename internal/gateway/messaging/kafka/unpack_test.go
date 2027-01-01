@@ -17,6 +17,10 @@ import (
 	"github.com/klauspost/compress/s2"
 	"github.com/klauspost/compress/zstd"
 	"github.com/pierrec/lz4/v4"
+
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/messagingtest"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // packed is a text as some client compresses it.
@@ -312,7 +316,7 @@ func TestUnpackDamaged(t *testing.T) {
 			t.Helper()
 			defer func() {
 				if v := recover(); v != nil {
-					t.Fatalf("%s, %s: %v", p.name, what, fault(v))
+					t.Fatalf("%s, %s: %v", p.name, what, goroutine.Recovered(v))
 				}
 			}()
 			n, most, err := unpackedSize(p.codec, src)
@@ -342,14 +346,16 @@ func TestUnpackDamaged(t *testing.T) {
 	}
 }
 
-// TestPress checks that a panic while a batch is unpacked is an error of the batch,
-// and that the next one is unpacked all the same.
+// TestPress checks that a panic while a batch is unpacked is an error of the batch of
+// which the client tells once, and that the next one is unpacked all the same.
 func TestPress(t *testing.T) {
-	var p press
+	p := press{set: &messaging.Connection{}}
 	defer p.close()
+	panics := messagingtest.Hear(p.set)
 	src := squeeze(t, gzipped, []byte("a value"))
-	if _, err := p.unpack(gzipped, src, -1); err == nil { // It panics for want of room.
-		t.Error("unpack = no error after a panic")
+	_, err := p.unpack(gzipped, src, -1) // It panics for want of room.
+	if _, fell := errors.AsType[goroutine.Fault](err); !fell || panics.Count() != 1 {
+		t.Errorf("unpack = %v, and the client told of %d panics, want the panic, once", err, panics.Count())
 	}
 	if got, err := p.unpack(gzipped, src, 7); string(got) != "a value" || err != nil {
 		t.Errorf("unpack = %q, %v after a panic", got, err)

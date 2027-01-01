@@ -28,6 +28,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	ht "github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest"
 	"github.com/ravindu-rev/ruralz/internal/secret"
@@ -254,6 +256,9 @@ type harness struct {
 	telMu  sync.Mutex
 	// stop ends the Run of e, as the end of the test does, and waits for it.
 	stop func()
+	// ran closes once Run has ended, and fault is the panic that it then ended with.
+	ran   chan struct{}
+	fault *goroutine.Fault
 }
 
 // compileGate stands before the compiles of an Engine or a Checker: each
@@ -309,14 +314,16 @@ func newHarnessWith(t *testing.T, adjust func(*Options)) *harness {
 	adjust(&o)
 	h.e = NewEngine(o)
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
+	h.ran = make(chan struct{})
 	go func() {
-		_ = h.e.Run(ctx)
-		close(done)
+		defer close(h.ran)
+		h.fault = goroutinetest.Caught(func() { _ = h.e.Run(ctx) })
 	}()
 	h.stop = func() {
 		cancel()
-		<-done
+		if <-h.ran; h.fault != nil {
+			t.Errorf("Run ended with a %v", h.fault)
+		}
 	}
 	t.Cleanup(h.stop)
 	return h

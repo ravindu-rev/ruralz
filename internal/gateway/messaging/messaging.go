@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -159,6 +160,17 @@ type Connection struct {
 	// called once at a time and in order. It does not block and calls nothing of
 	// the client.
 	OnState func(State)
+	// OnFault hears of a panic that ends the goroutine which holds the
+	// connections of the client, one after the other: the client connects no more.
+	// Nil has the panic go on.
+	OnFault func(goroutine.Fault)
+	// OnRecover hears of each other panic of the client, once, as the client
+	// recovers from it. Such a panic ends the connection or the work on the message
+	// that it is about, and OnState is told of that as of any other loss. The client
+	// may hold a lock of its own, so OnRecover does not block and calls nothing of
+	// the client. Whoever logs the panic leaves its value out, which may be a part of
+	// a message (docs/architecture/03-data-plane.md "Faults"). Nil hears of none.
+	OnRecover func(goroutine.Fault)
 	// Clock and Rand run and spread the pauses between two tries to connect.
 	Clock clock.Clock
 	Rand  rand.Source

@@ -55,6 +55,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/contentdir"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/upkeep"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/ulid"
 )
@@ -175,7 +177,8 @@ type Store struct {
 	// lease, and skipRelease ends it.
 	releasing   context.Context
 	skipRelease context.CancelFunc
-	wg          sync.WaitGroup
+	// wg is the store's goroutines, which Run watches.
+	wg goroutine.Group
 	// stopped is closed once the loop ended.
 	stopped chan struct{}
 
@@ -368,13 +371,22 @@ func (s *Store) open() error {
 	if s.db = s.cfg.tables; s.db != nil {
 		return nil
 	}
-	db, err := openDatabase(s.ctx, s.cfg.URL, s.cfg.migrations, s.rclk)
+	db, err := openDatabase(s.ctx, s.cfg.URL, s.cfg.migrations, s.rclk, func(f goroutine.Fault) {
+		// What it panicked with may hold the connection string.
+		s.log.Error("database connection panic recovered", faultlog.Attrs(f)...)
+	})
 	if err != nil {
 		return err
 	}
 	s.db = db
 	return nil
 }
+
+// Run watches the goroutines of the store until ctx ends: a panic of one goes on
+// in Run, whose caller stops the replica. They end with Shutdown, not with ctx.
+// pgx starts goroutines of its own, and a panic there ends the process, but one
+// of what it calls here to open a connection is a connection that did not open.
+func (s *Store) Run(ctx context.Context) { s.wg.Watch(ctx) }
 
 // ServerID returns this replica's server ID.
 func (s *Store) ServerID() controlstore.ServerID { return s.id }
@@ -526,7 +538,8 @@ var errTookTooLong = errors.New("the database did not answer in time")
 
 // Shutdown gives up the lease when this replica still leads, so another one
 // takes it at once, then stops the background work and closes the connections.
-// What is not given up by the end of ctx expires.
+// What is not given up by the end of ctx expires. A panic, also one that Run did
+// not hear of, goes on once all of that is done.
 func (s *Store) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
 	if s.closed {
@@ -537,11 +550,14 @@ func (s *Store) Shutdown(ctx context.Context) error {
 	s.mu.Unlock()
 	stop := context.AfterFunc(ctx, s.skipRelease)
 	defer stop()
+	defer s.wg.Wait()
+	defer func() {
+		defer s.unlock()
+		<-s.wg.Done()
+		s.skipRelease()
+		s.db.close()
+	}()
+	defer s.cancel()
 	s.endTerm()
-	s.cancel()
-	s.wg.Wait()
-	s.skipRelease()
-	s.db.close()
-	s.unlock()
 	return nil
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // Child is a running ruralzd launched by the CLI. Its methods are safe for
@@ -27,6 +28,9 @@ type Child struct {
 	// SIGKILL.
 	kill context.CancelFunc
 	logs []*logWriter
+	// waits has the goroutine that waits for the child, and the panics of those
+	// that copy its log.
+	waits goroutine.Group
 
 	mu        sync.Mutex
 	err       error // Wait's result, once done is closed
@@ -58,9 +62,11 @@ func Start(ctx context.Context, so StartOptions, o Options) (*Child, error) {
 	runCtx, kill := context.WithCancel(context.WithoutCancel(ctx))
 	cmd := exec.CommandContext(runCtx, so.Binary) //nolint:gosec // G204: the ruralzd FindRuralzd chose.
 	cmd.Env = so.Environ
+	c := &Child{cmd: cmd, done: make(chan struct{}), clock: o.timer(), kill: kill}
 	logs := &syncWriter{w: so.Logs}
-	stdout := newLogWriter(logs, so.Compact)
-	stderr := newLogWriter(logs, so.Compact)
+	stdout := newLogWriter(logs, so.Compact, c.fail)
+	stderr := newLogWriter(logs, so.Compact, c.fail)
+	c.logs = []*logWriter{stdout, stderr}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.ExtraFiles = o.ExtraFiles
 	cmd.SysProcAttr = processGroup()
@@ -72,35 +78,58 @@ func Start(ctx context.Context, so StartOptions, o Options) (*Child, error) {
 		kill()
 		return nil, command.NoResultf("start %s: %w", so.Binary, err)
 	}
-	c := &Child{cmd: cmd, done: make(chan struct{}), clock: o.timer(), kill: kill, logs: []*logWriter{stdout, stderr}}
-	go c.wait()
+	c.waits.Go(c.wait)
 	return c, nil
 }
 
 // wait reaps the child, flushes its last log lines and closes done.
 func (c *Child) wait() {
-	err := c.cmd.Wait()
+	// A child that is gone is done, also when the rest panics.
+	defer close(c.done)
+	defer c.kill()
+	c.reaped(c.cmd.Wait())
 	for _, l := range c.logs {
 		l.flush()
 	}
+}
+
+// reaped records that Wait returned err, which ends the exit bound.
+func (c *Child) reaped(err error) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.err = err
 	if c.killTimer != nil {
 		c.killTimer.Stop()
 	}
-	c.mu.Unlock()
-	c.kill()
-	close(c.done)
+}
+
+// fail has the panic f, of a goroutine that serves the child, end the command:
+// the child gets SIGTERM, and f goes on where the command sees that the child has
+// exited (Exited, Status), so that none is left behind.
+func (c *Child) fail(f goroutine.Fault) {
+	c.waits.Fail(f)
+	c.waits.Go(func() { _, _ = c.Terminate() })
 }
 
 // PID returns the child's process ID.
 func (c *Child) PID() int { return c.cmd.Process.Pid }
 
-// Done is closed once the child has exited and been reaped.
+// Done is closed once the child has exited and been reaped; Exited or Status
+// follows it.
 func (c *Child) Done() <-chan struct{} { return c.done }
 
-// Exited reports whether the child has exited.
+// Exited reports whether the child has exited. Once it has, a panic of a
+// goroutine that served it goes on here.
 func (c *Child) Exited() bool {
+	if !c.exited() {
+		return false
+	}
+	c.waits.Wait()
+	return true
+}
+
+// exited is Exited for the goroutines that serve the child.
+func (c *Child) exited() bool {
 	select {
 	case <-c.done:
 		return true
@@ -110,8 +139,10 @@ func (c *Child) Exited() bool {
 }
 
 // Status describes how the child exited, such as "exit status 1" or
-// "signal: killed"; call it once Done is closed.
+// "signal: killed"; call it once Done is closed. A panic of a goroutine that
+// served the child goes on here, as in Exited.
 func (c *Child) Status() string {
+	c.waits.Wait()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.err == nil {
@@ -131,7 +162,7 @@ func (c *Child) Status() string {
 func (c *Child) Terminate() (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.terms >= 2 || c.Exited() {
+	if c.terms >= 2 || c.exited() {
 		return c.terms, nil
 	}
 	if err := c.cmd.Process.Signal(syscall.SIGTERM); err != nil {

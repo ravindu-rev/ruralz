@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
@@ -252,15 +253,20 @@ func (p *pool) acquire(ctx context.Context, u *poolUse) (*instance, error) {
 			return nil, ctx.Err()
 		}
 	}
+	p.serves(inst, u)
+	p.wake()
+	return inst, nil
+}
+
+// serves counts a call of the Policy of u, which inst serves.
+func (p *pool) serves(inst *instance, u *poolUse) {
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.busy++
 	p.computing++
 	inst.use = u
 	u.busy++
 	u.peaks.note(p.note(), 0, u.busy)
-	p.mu.Unlock()
-	p.wake()
-	return inst, nil
 }
 
 // acquireError returns the acquire failure: RZ-PLG-004 when the last fill
@@ -283,11 +289,11 @@ func (p *pool) acquireError() error {
 // served counts the end of the call that inst served.
 func (p *pool) served(inst *instance) {
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.busy--
 	p.computing--
 	inst.use.busy--
 	inst.use = nil
-	p.mu.Unlock()
 }
 
 // release returns a healthy instance after its call: it is recycled after
@@ -338,15 +344,21 @@ func (p *pool) discard(ctx context.Context, inst *instance, fault bool) {
 // replaceFaulted has the pool manager replace an instance that a fault cost,
 // at once within the refill budget and else as soon as that allows it.
 func (p *pool) replaceFaulted() {
+	if p.mayRefill() {
+		p.wake()
+	}
+}
+
+// mayRefill takes the refill of one instance from the budget. When that has none, it is
+// false, and the pool wakes as soon as it has one.
+func (p *pool) mayRefill() bool {
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	ok, wait := p.refill.take(p.e.clk.Now())
 	if !ok {
 		p.wakeAfter(wait)
 	}
-	p.mu.Unlock()
-	if ok {
-		p.wake()
-	}
+	return ok
 }
 
 // wakeAfter wakes the pool once d has passed. One that waits for its wake
@@ -393,10 +405,10 @@ func (p *pool) park() bool {
 func (p *pool) unpark() {
 	<-p.compute
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.parked--
 	p.computing++
 	p.note()
-	p.mu.Unlock()
 }
 
 // wake queues the pool for the pool manager, once.
@@ -448,7 +460,7 @@ func (p *pool) fill(ctx context.Context) {
 			p.mu.Unlock()
 			return
 		}
-		inst, err := p.newInstance(ctx)
+		inst, err := p.startInstance(ctx)
 		if err != nil {
 			p.e.unreserve(p.memBytes)
 			p.mu.Lock()
@@ -487,9 +499,14 @@ func (p *pool) failed(ctx context.Context, err error) {
 			b.tel.failure(0, CodeBackground)
 		}
 	}
-	p.e.log.LogAttrs(ctx, slog.LevelWarn, "plugin instantiation failed",
-		slog.String(catalog.KeyPolicy, p.configurer().policy), slog.String(catalog.KeyCode, CodeBackground),
-		slog.String(catalog.KeyError, err.Error()))
+	level, attrs := slog.LevelWarn, []any{catalog.KeyPolicy, p.configurer().policy, catalog.KeyCode, CodeBackground}
+	if fault := faultlog.Of(err); fault != nil {
+		// Its value could hold a part of the config, such as a secret.
+		level, attrs = slog.LevelError, append(attrs, fault...)
+	} else {
+		attrs = append(attrs, catalog.KeyError, err.Error())
+	}
+	p.e.log.Log(ctx, level, "plugin instantiation failed", attrs...)
 	p.e.poolHealthChanged()
 }
 
@@ -618,6 +635,12 @@ func (p *pool) invoke(ctx context.Context, b *binding, x filter.Exchange, ph pha
 		return callResult{code: CodeBreakerOpen, err: errBreakerOpen}
 	}
 	inst, err := p.acquire(ctx, b.use)
+	over := err != nil
+	defer func() {
+		if !over { // A fault of the Node: the next call gets another instance.
+			p.discard(ctx, inst, false)
+		}
+	}()
 	b.tel.wait(s, p.e.clk.Since(t0))
 	if err != nil {
 		code := CodeNoInstance
@@ -631,6 +654,7 @@ func (p *pool) invoke(ctx context.Context, b *binding, x filter.Exchange, ph pha
 	}
 	fn := inst.phases[ph]
 	if fn == nil {
+		over = true
 		p.release(ctx, inst)
 		b.tel.failure(s, CodeInvalidResult)
 		return callResult{code: CodeInvalidResult, err: fmt.Errorf("the guest exports no %s", phaseExport(ph))}
@@ -652,6 +676,7 @@ func (p *pool) invoke(ctx context.Context, b *binding, x filter.Exchange, ph pha
 	if !o.discard {
 		p.breaker.record(o.fault, probe)
 	}
+	over = true
 	switch {
 	case o.fault || o.discard || inst.mod.IsClosed():
 		p.discard(ctx, inst, o.fault)

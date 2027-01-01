@@ -100,7 +100,7 @@ func (c *conn) listen() error {
 }
 
 // hear takes what comes to the subscription, on a goroutine of the library.
-func (c *conn) hear(m *nats.Msg) { wire.Guard(func() { c.confirm(m) }, c.wire.Fail) }
+func (c *conn) hear(m *nats.Msg) { c.wire.Guard(func() { c.confirm(m) }) }
 
 // confirm takes a reply to a message.
 func (c *conn) confirm(m *nats.Msg) {

@@ -82,7 +82,7 @@ func (d *dialer) open(ctx context.Context, address string, l *line, listen func(
 		in = io.MultiReader(bytes.NewReader(g.hello), over)
 	}
 	w := &watch{largest: d.largest, info: l.inform, complain: l.complain, pong: l.ponged}
-	l.wire = wire.New(over, in, w.see)
+	l.wire = wire.New(d.Connection, over, in, w.see)
 	err = wire.Exchange(ctx, d.Connection, l.wire.Fail, func() error {
 		lib, err := d.options(l.wire).Connect()
 		if err != nil {

@@ -31,6 +31,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost"
 	"github.com/ravindu-rev/ruralz/internal/secret"
@@ -83,8 +84,9 @@ type Plugin struct {
 	filter filter.Filter
 	cel    *cel.Compiler
 	logs   *logSink
+	// runs is the Run of engine, until cancel.
+	runs   goroutine.Group
 	cancel context.CancelFunc
-	wg     sync.WaitGroup
 }
 
 // imageName names the artifact of every harness Plugin.
@@ -197,7 +199,7 @@ func Load(ctx context.Context, o Options) (*Plugin, error) {
 	})
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	p := &Plugin{o: o, engine: engine, cel: celc, logs: logs, cancel: cancel}
-	p.wg.Go(func() { _ = engine.Run(runCtx) })
+	p.runs.Go(func() { _ = engine.Run(runCtx) })
 	f, err := pluginhost.Factory{Engine: engine, Environment: environment, CEL: celc}.Build(ctx, filter.BuildEnv{
 		Policy: pol, Config: &cfg, Scope: o.Scope, Phases: phases, Bundle: b,
 		Secrets: sec, StateStore: o.State, Enqueuer: o.State, StateStoreTimeout: o.StateStoreTimeout,
@@ -217,13 +219,14 @@ func (p *Plugin) SetState(key string, n int64) {
 	p.o.State.set(string(keys.AppendPlugin(nil, environment, p.o.Policy, key)), n)
 }
 
-// Close closes the Plugin's pool and the host.
+// Close closes the Plugin's pool and the host. A panic on a goroutine of the host goes on
+// in Close.
 func (p *Plugin) Close() {
 	if c, ok := p.filter.(filter.Closer); ok {
 		_ = c.Close()
 	}
 	p.cancel()
-	p.wg.Wait()
+	p.runs.Wait()
 }
 
 // NewRequest starts a request of r: its Phase calls share the guest's

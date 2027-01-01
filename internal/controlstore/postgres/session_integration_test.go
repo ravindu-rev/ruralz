@@ -19,6 +19,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/controlstoretest/postgresserver"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
 )
 
@@ -252,7 +253,7 @@ func TestPasswordChange(t *testing.T) {
 	owner := postgresserver.Owner()
 	var text atomic.Value
 	text.Store(s.URL(owner))
-	d, err := openDatabase(t.Context(), func() (string, error) { return text.Load().(string), nil }, migrations(), clocktest.New(testStart))
+	d, err := openDatabase(t.Context(), func() (string, error) { return text.Load().(string), nil }, migrations(), clocktest.New(testStart), goroutine.Fault.Raise)
 	if err != nil {
 		t.Fatalf("openDatabase: %v", err)
 	}

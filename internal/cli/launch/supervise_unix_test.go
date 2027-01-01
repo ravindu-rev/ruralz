@@ -27,6 +27,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 )
 
@@ -147,11 +148,10 @@ func (b *lockedBuffer) String() string {
 	return b.b.String()
 }
 
-// superviseFake launches a fakeNode that stops as how says, on clk, and returns
-// its Supervisor and its log. The Supervisor receives the signals sigs. The
-// child has moved to its admin port from that of an earlier test render, where
-// nothing listens any more.
-func superviseFake(t *testing.T, how string, clk *clocktest.Fake, sigs <-chan os.Signal) (*Supervisor, *lockedBuffer) {
+// launchFake launches a fakeNode that stops as how says, with the options lo,
+// its log copied to logs, and returns its Supervisor, which receives the signals
+// sigs.
+func launchFake(t *testing.T, how string, lo Options, sigs <-chan os.Signal, logs io.Writer) *Supervisor {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
@@ -162,13 +162,6 @@ func superviseFake(t *testing.T, how string, clk *clocktest.Fake, sigs <-chan os
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ws.Remove() })
-	const left = 9901
-	lo, logs := Options{Clock: clk, Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if addr == "127.0.0.1:"+strconv.Itoa(left) {
-			return nil, syscall.ECONNREFUSED
-		}
-		return (&net.Dialer{}).DialContext(ctx, network, addr)
-	}}, &lockedBuffer{}
 	sup := NewSupervisor(ws, self, lo, sigs, func(err error) { t.Errorf("a SIGTERM was not sent: %v", err) })
 	// A child built for coverage has a place for its counters, without which it
 	// warns on standard error.
@@ -180,7 +173,27 @@ func superviseFake(t *testing.T, how string, clk *clocktest.Fake, sigs <-chan os
 		sup.Child.Kill()
 		<-sup.Child.Done()
 	})
-	port, err := strconv.Atoi(awaitLine(t, sup.Child, logs, `admin http://127\.0\.0\.1:(\d+)`)[1])
+	return sup
+}
+
+// adminLine is the first line that a fakeNode prints, with its admin port.
+const adminLine = `admin http://127\.0\.0\.1:(\d+)`
+
+// superviseFake launches a fakeNode that stops as how says, on clk, and returns
+// its Supervisor and its log. The Supervisor receives the signals sigs. The
+// child has moved to its admin port from that of an earlier test render, where
+// nothing listens any more.
+func superviseFake(t *testing.T, how string, clk *clocktest.Fake, sigs <-chan os.Signal) (*Supervisor, *lockedBuffer) {
+	t.Helper()
+	const left = 9901
+	lo, logs := Options{Clock: clk, Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == "127.0.0.1:"+strconv.Itoa(left) {
+			return nil, syscall.ECONNREFUSED
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}}, &lockedBuffer{}
+	sup := launchFake(t, how, lo, sigs, logs)
+	port, err := strconv.Atoi(awaitLine(t, sup.Child, logs, adminLine)[1])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,6 +305,55 @@ func TestShutdownAtOnceAfterAnInterruption(t *testing.T) {
 	if _, log, _ := strings.Cut(logs.String(), "\n"); log != slowLog {
 		t.Errorf("the child printed\n%s\nwant\n%s", log, slowLog)
 	}
+}
+
+// brokenLog is a writer of a child's log whose writes panic; it is closed at the
+// first.
+type brokenLog struct {
+	first sync.Once
+	used  chan struct{}
+}
+
+func (l *brokenLog) Write([]byte) (int, error) {
+	l.first.Do(func() { close(l.used) })
+	goroutinetest.Panic()
+	return 0, nil
+}
+
+// TestChildFault: a panic of what copies the log of a child, or of what waits for the
+// child, goes on in the command's goroutine, once, whichever way that waits for the
+// exit. The child was stopped with SIGTERM and reaped before.
+func TestChildFault(t *testing.T) {
+	ends := map[string]func(ctx context.Context, sup *Supervisor){
+		"Stop":           func(ctx context.Context, sup *Supervisor) { _ = sup.Stop(ctx) },
+		"Shutdown":       func(_ context.Context, sup *Supervisor) { sup.Shutdown() },
+		"ShutdownAtOnce": func(ctx context.Context, sup *Supervisor) { sup.ShutdownAtOnce(ctx) },
+		"AwaitReady":     func(ctx context.Context, sup *Supervisor) { _ = sup.AwaitReady(ctx, DefaultReadyTimeout) },
+	}
+	check := func(t *testing.T, sup *Supervisor, end func(context.Context, *Supervisor)) {
+		t.Helper()
+		sup.Admin.follow(given(short, 9901))
+		goroutinetest.Check(t, goroutinetest.Run(t, "the command's wait", func() { end(t.Context(), sup) })())
+		goroutinetest.Within(t, "a later look at the child", func() {
+			if status := sup.Child.Status(); !sup.Child.Exited() || status != "exit status 0" || sup.Child.Killed() {
+				t.Errorf("the child ended with %s, want exit status 0", status)
+			}
+		})
+	}
+	for name, end := range ends {
+		t.Run("the log, in "+name, func(t *testing.T) {
+			logs := &brokenLog{used: make(chan struct{})}
+			sup := launchFake(t, short, Options{Clock: clocktest.New(epoch())}, nil, logs)
+			<-logs.used
+			check(t, sup, end)
+		})
+	}
+	t.Run("the wait", func(t *testing.T) {
+		clk, logs := goroutinetest.OnUse(clocktest.New(epoch()), goroutinetest.PanicIn("(*Child).wait(")), &lockedBuffer{}
+		sup := launchFake(t, short, Options{Clock: clk}, nil, logs)
+		awaitLine(t, sup.Child, logs, adminLine)
+		check(t, sup, ends["Shutdown"])
+	})
 }
 
 // TestShutdownAtOnceWithoutAChild: a run that ended before its launch, or

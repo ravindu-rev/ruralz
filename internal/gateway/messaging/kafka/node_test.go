@@ -22,6 +22,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/messagingtest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -34,6 +35,8 @@ type node struct {
 	// set is what open opens the consumer with.
 	set ingress.Subscription
 	c   *consumer
+	// panics are those of the consumer.
+	panics *messagingtest.Panics
 
 	mu     sync.Mutex
 	states []told
@@ -77,6 +80,7 @@ func (r *rig) node(change ...func(s *ingress.Subscription)) *node {
 		Logger:        slog.New(journal{n: n}),
 	}
 	n.set.Dial = n.net.dial
+	n.panics = r.hears(&n.set.Connection)
 	r.nodes++
 	n.set.Rand = rand.NewPCG(1, r.nodes)
 	n.set.OnState = func(s messaging.State) {
@@ -240,6 +244,12 @@ func (n *node) state() messaging.State {
 		return messaging.State{}
 	}
 	return all[len(all)-1].State
+}
+
+// fallen waits until the consumer has told of a panic.
+func (n *node) fallen() {
+	n.r.t.Helper()
+	n.r.until("fallen", func() bool { return n.panics.Count() > 0 })
 }
 
 // connected waits until the consumer says that it is connected.

@@ -16,7 +16,9 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/messagingtest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 // patience ends only tests that fail.
@@ -28,8 +30,14 @@ func anything([]byte) error { return nil }
 // broker reads it.
 func pair(t *testing.T, check func(p []byte) error) (*Conn, net.Conn) {
 	t.Helper()
+	return pairOf(t, &messaging.Connection{}, check)
+}
+
+// pairOf is pair for a connection of a client with the settings set.
+func pairOf(t *testing.T, set *messaging.Connection, check func(p []byte) error) (*Conn, net.Conn) {
+	t.Helper()
 	ours, theirs := net.Pipe()
-	c := New(ours, ours, check)
+	c := New(set, ours, ours, check)
 	t.Cleanup(func() {
 		_ = theirs.Close()
 		_ = c.Close()
@@ -327,7 +335,7 @@ func TestFailWaitsForNoFarewell(t *testing.T) {
 	ours, theirs := net.Pipe()
 	defer func() { _ = theirs.Close() }()
 	o := &outer{Conn: ours, waits: make(chan struct{})}
-	c := New(o, o, anything)
+	c := New(&messaging.Connection{}, o, o, anything)
 	closed := make(chan struct{})
 	go func() { defer close(closed); _ = c.Close() }()
 	wait(t, o.waits, "Close says no farewell")
@@ -461,22 +469,26 @@ func TestAMessageIsHeldWhileItIsWritten(t *testing.T) {
 // faulty is a connection with a fault in its code.
 type faulty struct{ net.Conn }
 
-func (faulty) Read([]byte) (int, error)  { panic("a fault") }
-func (faulty) Write([]byte) (int, error) { panic("a fault") }
+func (faulty) Read([]byte) (int, error)  { goroutinetest.Panic(); return 0, nil }
+func (faulty) Write([]byte) (int, error) { goroutinetest.Panic(); return 0, nil }
 
 func TestAFaultOfTheConnectionEndsItAlone(t *testing.T) {
 	t.Parallel()
 	ours, theirs := net.Pipe()
 	defer func() { _ = theirs.Close() }()
-	c := New(faulty{ours}, ours, anything)
+	set := &messaging.Connection{}
+	panics := messagingtest.Hear(set)
+	c := New(set, faulty{ours}, ours, anything)
 	n := newCounter()
 	f := c.Send(n.free, []byte("x"))
 	wait(t, c.Done(), "the connection goes on")
 	c.Wait()
 	n.once(t, "the frame")
-	if c.Withdraw(f) || c.Err() == nil || !strings.Contains(c.Err().Error(), "a fault") {
-		t.Errorf("Err = %v, want the fault", c.Err())
+	if c.Withdraw(f) {
+		t.Error("a frame that was going out was taken back")
 	}
+	goroutinetest.CheckError(t, c.Err())
+	panics.Once(t, c.Err())
 }
 
 // What a broker sends is read and checked on a goroutine of the library, and a
@@ -484,21 +496,21 @@ func TestAFaultOfTheConnectionEndsItAlone(t *testing.T) {
 // could end, so it would end the Node.
 func TestAFaultBesideTheConnectionEndsItAlone(t *testing.T) {
 	t.Parallel()
-	for name, provoke := range map[string]func(t *testing.T, ours, broker net.Conn) *Conn{
-		"while it is read": func(t *testing.T, ours, _ net.Conn) *Conn {
-			c := New(ours, faulty{ours}, anything)
+	for name, provoke := range map[string]func(t *testing.T, set *messaging.Connection, ours, broker net.Conn) *Conn{
+		"while it is read": func(t *testing.T, set *messaging.Connection, ours, _ net.Conn) *Conn {
+			c := New(set, ours, faulty{ours}, anything)
 			getsNothing(t, c)
 			return c
 		},
-		"in the check": func(t *testing.T, ours, broker net.Conn) *Conn {
-			c := New(ours, ours, func([]byte) error { panic("a fault") })
+		"in the check": func(t *testing.T, set *messaging.Connection, ours, broker net.Conn) *Conn {
+			c := New(set, ours, ours, func([]byte) error { goroutinetest.Panic(); return nil })
 			go func() { _, _ = io.WriteString(broker, "x") }()
 			getsNothing(t, c)
 			return c
 		},
-		"in what lets go of a message": func(t *testing.T, ours, broker net.Conn) *Conn {
-			c := New(ours, ours, anything)
-			c.Send(func() { panic("a fault") }, []byte("x"))
+		"in what lets go of a message": func(t *testing.T, set *messaging.Connection, ours, broker net.Conn) *Conn {
+			c := New(set, ours, ours, anything)
+			c.Send(goroutinetest.Panic, []byte("x"))
 			read(t, broker, 1)
 			return c
 		},
@@ -507,12 +519,51 @@ func TestAFaultBesideTheConnectionEndsItAlone(t *testing.T) {
 			t.Parallel()
 			ours, broker := net.Pipe()
 			defer func() { _ = broker.Close() }()
-			c := provoke(t, ours, broker)
+			set := &messaging.Connection{}
+			panics := messagingtest.Hear(set)
+			c := provoke(t, set, ours, broker)
 			wait(t, c.Done(), "the connection goes on")
 			wait(t, c.wrote, "the writer never returned")
-			if err := c.Err(); err == nil || !strings.Contains(err.Error(), "a fault") {
-				t.Errorf("Err = %v, want the fault", err)
+			goroutinetest.CheckError(t, c.Err())
+			panics.Once(t, c.Err())
+		})
+	}
+}
+
+// fragile is a connection over another one, as TLS is, with a fault in its Close.
+type fragile struct{ net.Conn }
+
+func (f fragile) NetConn() net.Conn { return f.Conn }
+func (fragile) Close() error        { goroutinetest.Panic(); return nil }
+
+// The end of a connection may come from what has recovered a panic, which nobody would
+// do for another one. So the end lets none out either, and tells of it.
+func TestAFaultAtTheEndOfTheConnection(t *testing.T) {
+	t.Parallel()
+	for name, end := range map[string]func(c *Conn, cause error) error{
+		"Close": func(c *Conn, _ error) error { return c.Close() },
+		"Fail":  func(c *Conn, cause error) error { c.Fail(cause); return nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ours, broker := net.Pipe()
+			defer func() { _ = broker.Close() }()
+			defer func() { _ = ours.Close() }()
+			set := &messaging.Connection{}
+			panics := messagingtest.Hear(set)
+			c := New(set, fragile{ours}, ours, anything)
+			err := end(c, errLeft)
+			wait(t, c.Done(), "the connection goes on")
+			wait(t, c.wrote, "the writer never returned")
+			want := errLeft
+			if name == "Close" {
+				want = ErrClosed
+				goroutinetest.CheckError(t, err)
 			}
+			if !errors.Is(c.Err(), want) {
+				t.Errorf("Err = %v, want %v", c.Err(), want)
+			}
+			panics.Once(t, err, c.Err())
 		})
 	}
 }
@@ -529,9 +580,11 @@ func getsNothing(t *testing.T, c *Conn) {
 // that fails at it.
 func TestAFaultLeavesNoFrameBehind(t *testing.T) {
 	t.Parallel()
-	c, broker := pair(t, anything)
+	set := &messaging.Connection{}
+	panics := messagingtest.Hear(set)
+	c, broker := pairOf(t, set, anything)
 	first := stuck(t, c, broker)
-	c.Send(func() { panic("a fault") }, []byte("x"))
+	c.Send(goroutinetest.Panic, []byte("x"))
 	last := newCounter()
 	c.Send(last.free, []byte("y"))
 	c.Fail(errLeft)
@@ -540,4 +593,5 @@ func TestAFaultLeavesNoFrameBehind(t *testing.T) {
 	if !errors.Is(c.Err(), errLeft) {
 		t.Errorf("Err = %v, want the first cause", c.Err())
 	}
+	panics.Once(t, c.Err()) // Though the connection had ended for another cause.
 }

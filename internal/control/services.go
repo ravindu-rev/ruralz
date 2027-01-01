@@ -7,9 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"sync"
 
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // service is one part of Ruralz Control beside a replica's core, such as
@@ -66,7 +66,7 @@ func (r *replica) buildServices() ([]service, error) {
 func (r *replica) startServices() {
 	for _, s := range r.services {
 		if s.run != nil {
-			r.wg.Go(func() { s.run(r.ctx) })
+			r.run(s.name, func() { s.run(r.ctx) })
 		}
 	}
 }
@@ -74,32 +74,32 @@ func (r *replica) startServices() {
 // leadServices runs every service's leader half for one term and returns
 // once each ended.
 func (r *replica) leadServices(term context.Context) {
-	var wg sync.WaitGroup
+	halves, term := goroutine.NewGroup(term)
 	for _, s := range r.services {
 		if s.lead != nil {
-			wg.Go(func() { s.lead(term) })
+			halves.Go(func() { s.lead(term) })
 		}
 	}
-	wg.Wait()
+	halves.Wait()
 }
 
 // leaveServices has every service of a retired deployment end what it has
 // outside of it, and returns once each did or the term ended.
 func (r *replica) leaveServices(term context.Context) {
-	var wg sync.WaitGroup
+	halves, term := goroutine.NewGroup(term)
 	for _, s := range r.services {
 		if s.leave != nil {
-			wg.Go(func() { s.leave(term) })
+			halves.Go(func() { s.leave(term) })
 		}
 	}
-	wg.Wait()
+	halves.Wait()
 }
 
 // drainServices ends what the services serve, as the replica stops.
 func (r *replica) drainServices() {
 	for _, s := range r.services {
 		if s.drain != nil {
-			s.drain()
+			r.guarded(s.name, s.drain)
 		}
 	}
 }

@@ -53,7 +53,7 @@ func (l *limiter) wait(ctx context.Context, n int, raftClass bool) error {
 	if n <= 0 {
 		return nil
 	}
-	need := min(float64(n), l.rate)
+	// registered is set while this Raft write waits, and content behind it.
 	registered := false
 	defer func() {
 		if registered {
@@ -65,29 +65,11 @@ func (l *limiter) wait(ctx context.Context, n int, raftClass bool) error {
 		}
 	}()
 	for {
-		l.mu.Lock()
-		l.refill(l.clk.Now())
-		if (raftClass || l.raftWaiting == 0) && l.tokens >= need {
-			l.tokens -= float64(n)
-			l.mu.Unlock()
+		wait, wake, sent := l.take(float64(n), raftClass, registered)
+		if sent {
 			return nil
 		}
-		var wait time.Duration
-		var wake <-chan struct{}
-		switch {
-		case !raftClass && l.raftWaiting > 0:
-			wake = l.wake
-		default:
-			wait = time.Duration((need - l.tokens) / l.rate * float64(time.Second))
-			if wait <= 0 {
-				wait = time.Millisecond
-			}
-		}
-		if raftClass && !registered {
-			l.raftWaiting++
-			registered = true
-		}
-		l.mu.Unlock()
+		registered = raftClass
 		if wake != nil {
 			select {
 			case <-ctx.Done():
@@ -100,6 +82,31 @@ func (l *limiter) wait(ctx context.Context, n int, raftClass bool) error {
 			return err
 		}
 	}
+}
+
+// take takes the tokens of n bytes and returns true, or what the write waits for:
+// the next wake-up, or a time. It counts a Raft write that waits unless it is
+// registered already.
+func (l *limiter) take(n float64, raftClass, registered bool) (wait time.Duration, wake <-chan struct{}, sent bool) {
+	need := min(n, l.rate)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.refill(l.clk.Now())
+	if (raftClass || l.raftWaiting == 0) && l.tokens >= need {
+		l.tokens -= n
+		return 0, nil, true
+	}
+	if raftClass && !registered {
+		l.raftWaiting++
+	}
+	if !raftClass && l.raftWaiting > 0 {
+		return 0, l.wake, false
+	}
+	wait = time.Duration((need - l.tokens) / l.rate * float64(time.Second))
+	if wait <= 0 {
+		wait = time.Millisecond
+	}
+	return wait, nil, false
 }
 
 // limiters holds one limiter per peer server ID.

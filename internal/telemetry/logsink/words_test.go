@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 // TestWords checks what a line keeps of the words of another party: one line of at most
@@ -39,7 +41,7 @@ func TestWords(t *testing.T) {
 func TestRepeats(t *testing.T) {
 	clk := clocktest.New(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC))
 	var lines []string
-	r := NewRepeats(clk, func(kind, last string, n int) { lines = append(lines, fmt.Sprintf("%s %s %d", kind, last, n)) })
+	r := NewRepeats(clk, func(kind, last string, n int) { lines = append(lines, fmt.Sprintf("%s %s %d", kind, last, n)) }, nil)
 	logged := func(when string, want ...string) {
 		t.Helper()
 		if !slices.Equal(lines, want) {
@@ -74,4 +76,38 @@ func TestRepeats(t *testing.T) {
 	}
 	r.Flush()
 	logged("a second end")
+}
+
+// TestRepeatsFault checks that a panic of the line at the end of a minute, which nobody waits
+// for, goes to the part that uses the Repeats. That part may end the Repeats then, and one
+// that does not can go on with it.
+func TestRepeatsFault(t *testing.T) {
+	clk := clocktest.New(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC))
+	var lines []string
+	var fault *goroutine.Fault
+	var r *Repeats[string, string]
+	r = NewRepeats(clk, func(kind, last string, n int) {
+		if last == "bad" {
+			goroutinetest.Panic()
+		}
+		lines = append(lines, fmt.Sprintf("%s %s %d", kind, last, n))
+	}, func(f goroutine.Fault) {
+		fault = &f
+		r.Flush()
+	})
+	r.Add("a", "first")
+	r.Add("a", "bad")
+	r.Add("b", "other")
+	r.Add("b", "counted")
+	goroutinetest.Within(t, "the end of the minute", func() { clk.Advance(RepeatsEvery) })
+	goroutinetest.Check(t, fault)
+	r.Add("a", "second")
+	r.Flush()
+	slices.Sort(lines)
+	if want := []string{"a first 1", "a second 1", "b counted 1", "b other 1"}; !slices.Equal(lines, want) {
+		t.Errorf("the lines are %q, want %q", lines, want)
+	}
+	if n := clk.Pending(); n != 0 {
+		t.Errorf("%d timers are left", n)
+	}
 }

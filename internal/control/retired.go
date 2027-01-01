@@ -15,6 +15,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/control/stream"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
@@ -168,26 +169,30 @@ func (r *replica) endService(ctx context.Context) {
 // that the deployment in its place now writes, and each service only ends what
 // it has outside of the deployment.
 func (r *replica) leadUntilRetired(term context.Context) {
+	r.leadUntil(term, r.retirement.committed)
+	select {
+	case <-r.retirement.committed:
+		r.leaveServices(term)
+	default:
+	}
+}
+
+// leadUntil runs every service's leader half until term ends or over is closed.
+func (r *replica) leadUntil(term context.Context, over <-chan struct{}) {
 	ctx, cancel := context.WithCancel(term)
+	var watch goroutine.Group
+	defer watch.Wait()
 	defer cancel()
-	var watch sync.WaitGroup
 	watch.Go(func() {
 		select {
-		case <-r.retirement.committed:
+		case <-over:
 			cancel()
 		case <-ctx.Done():
 		}
 	})
 	select {
-	case <-r.retirement.committed:
+	case <-over:
 	default:
 		r.leadServices(ctx)
-	}
-	cancel()
-	watch.Wait()
-	select {
-	case <-r.retirement.committed:
-		r.leaveServices(term)
-	default:
 	}
 }

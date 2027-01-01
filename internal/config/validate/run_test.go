@@ -18,6 +18,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -281,6 +282,18 @@ func TestContextEnds(t *testing.T) {
 	v = newValidator(t, func(o *Options) { o.Checks = hub.Checks{v1alpha1.PolicyTypeQuota: check} })
 	if res, ds, err := v.Run(ctx, b, files, 1); !errors.Is(err, context.Canceled) || ds != nil || res.Secrets != nil {
 		t.Errorf("ended during: %v, %v, %v", res, ds, err)
+	}
+}
+
+// TestPanicOfTheClock: a panic in the clock of the yield timer goes on in the
+// caller of Run, whether a worker reads it in a resource or between two.
+func TestPanicOfTheClock(t *testing.T) {
+	b, files := loadShop(t)
+	for _, workers := range []int{1, 3} {
+		goroutinetest.EachUse(t, func(use func()) {
+			v := newValidator(t, func(o *Options) { o.Now = func() time.Time { use(); return time.Time{} } })
+			_, _, _ = v.Run(t.Context(), b, files, workers)
+		})
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -148,21 +149,28 @@ func (t *pwTurns) leave(s *pwShared) {
 // that another one has replaced has the instances that its last requests need.
 func (p *pool) pwFill(ctx context.Context) {
 	for {
-		p.mu.Lock()
-		needs, wants, share := p.pwNeeds(), p.wants(), int64(spreadShare)
-		p.pw.late = false // needs counts the instance that this asks for.
-		if p.pw.replaced {
-			needs, wants = 1, 1
-		}
-		if p.total < needs {
-			share = 100
-		}
-		more := p.pwCount(max(needs, wants))
-		p.mu.Unlock()
+		more, share := p.pwLacks()
 		if !more || !p.pwStart(ctx, share) {
 			return
 		}
 	}
+}
+
+// pwLacks counts one more instance that the pool lacks, for the caller to start, with the
+// share of the cap that it may reach. more is false when it lacks none, or none may start.
+func (p *pool) pwLacks() (more bool, share int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	needs, wants := p.pwNeeds(), p.wants()
+	p.pw.late = false // needs counts the instance that this asks for.
+	if p.pw.replaced {
+		needs, wants = 1, 1
+	}
+	share = spreadShare
+	if p.total < needs {
+		share = 100
+	}
+	return p.pwCount(max(needs, wants)), share
 }
 
 // pwCount counts one more instance, which the caller then starts, unless the pool has want
@@ -245,7 +253,7 @@ func (p *pool) pwTurn(ctx context.Context) {
 	var inst *instance
 	var err error
 	if !off {
-		inst, err = p.newInstance(ctx)
+		inst, err = p.startInstance(ctx)
 	}
 	p.e.turns.leave(p.pw.shared)
 	p.pwStarted(ctx, inst, p.e.clk.Since(began), err)
@@ -258,24 +266,12 @@ func (p *pool) pwStarted(ctx context.Context, inst *instance, took time.Duration
 	if inst == nil {
 		p.e.unreserve(p.memBytes)
 	}
-	p.mu.Lock()
-	was, failed := p.configFailed, false
-	if inst != nil {
-		p.configFailed = false
-	} else {
-		p.total--
-		if failed = err != nil && !p.closed && ctx.Err() == nil; failed {
-			p.configFailed = true
-			p.pw.notBefore = p.e.clk.Now().Add(max(took, startPause))
-		}
-	}
-	p.mu.Unlock()
-	switch {
+	switch failed, better := p.pwResult(ctx, inst, took, err); {
 	case failed:
 		p.failed(ctx, err)
 	case inst != nil:
 		p.rest(ctx, inst)
-		if was {
+		if better {
 			p.e.poolHealthChanged()
 		}
 	}
@@ -284,6 +280,23 @@ func (p *pool) pwStarted(ctx context.Context, inst *instance, took time.Duration
 	p.mu.Unlock()
 	p.wake()
 	p.e.drop(ctx, p.d)
+}
+
+// pwResult records for pwStarted how the last start ended. It says whether it failed by
+// itself, and whether the pool is better with inst, as the start before had failed.
+func (p *pool) pwResult(ctx context.Context, inst *instance, took time.Duration, err error) (failed, better bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if inst != nil {
+		better, p.configFailed = p.configFailed, false
+		return false, better
+	}
+	p.total--
+	if failed = err != nil && !p.closed && ctx.Err() == nil; failed {
+		p.configFailed = true
+		p.pw.notBefore = p.e.clk.Now().Add(max(took, startPause))
+	}
+	return failed, false
 }
 
 // warmUntilKey keys, in the filter.Shared of a snapshot, until when its Builds wait for
@@ -349,6 +362,7 @@ func (p *pool) pwWarm(ctx context.Context, s poolSpec, fresh bool) (made int, er
 		return warmMinimum, nil
 	}
 	waits := p.e.clk.AfterFunc(waitLogged, func() {
+		defer goroutine.Catch(p.e.filters.Fail)
 		p.e.log.LogAttrs(ctx, slog.LevelInfo, "activation waits for the instances of a plugin to start",
 			slog.String(catalog.KeyPolicy, s.policy), slog.String(catalog.KeyPlugin, s.plugin))
 	})
@@ -385,18 +399,18 @@ func (p *pool) pwWarm(ctx context.Context, s poolSpec, fresh bool) (made int, er
 			return made, err
 		}
 	}
+	more := func(want int) bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.pwCount(want)
+	}
 	add := func(want int, share int64) (full bool) {
-		for {
-			p.mu.Lock()
-			more := p.pwCount(want)
-			p.mu.Unlock()
-			if !more {
-				return false
-			}
+		for more(want) {
 			if !p.pwStart(ctx, share) {
 				return true
 			}
 		}
+		return false
 	}
 	if add(need, 100+swapHeadroom) && room() {
 		add(need, 100+swapHeadroom)

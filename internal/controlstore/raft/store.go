@@ -43,6 +43,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/contentdir"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/upkeep"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -144,7 +145,8 @@ type Store struct {
 
 	ctx    context.Context
 	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	// wg is the store's goroutines, which Run watches.
+	wg goroutine.Group
 	// futures counts the raft calls under way, whose futures drain waits for.
 	futures sync.WaitGroup
 
@@ -247,6 +249,7 @@ func Open(cfg Config) (*Store, error) {
 		_ = cfg.Listener.Close()
 		return nil, err
 	}
+	s.wg.Go(func() { s.trans.wg.Watch(s.ctx) })
 	s.wg.Go(s.haltLoop)
 	s.wg.Go(s.leadershipLoop)
 	s.wg.Go(s.fetchLoop)
@@ -472,6 +475,12 @@ func (s *Store) closeStores() {
 	}
 }
 
+// Run watches the goroutines of the store until ctx ends: a panic of one goes on
+// in Run, whose caller stops the replica. They end with Shutdown, not with ctx.
+// hashicorp/raft starts goroutines of its own, which call the state machine and
+// the logs; a panic there ends the process.
+func (s *Store) Run(ctx context.Context) { s.wg.Watch(ctx) }
+
 // ServerID returns this replica's server ID.
 func (s *Store) ServerID() controlstore.ServerID { return s.id }
 
@@ -577,8 +586,9 @@ func signal(ch chan struct{}) {
 }
 
 // Shutdown steps down, unless the replica did, then stops raft, the transport
-// and the background work and closes the stores.
-func (s *Store) Shutdown(ctx context.Context) error {
+// and the background work and closes the stores. A panic, also one that Run did
+// not hear of, goes on once all of them stopped.
+func (s *Store) Shutdown(ctx context.Context) (err error) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -586,28 +596,39 @@ func (s *Store) Shutdown(ctx context.Context) error {
 	}
 	s.closed = true
 	s.mu.Unlock()
+	defer func() { err = s.stop() }()
 	if err := s.StepDown(ctx); err != nil {
 		s.log.WarnContext(ctx, "leadership transfer at shutdown failed", slog.String(catalog.KeyError, err.Error()))
 	}
+	return nil
+}
+
+// stop stops what Open started and closes the stores.
+func (s *Store) stop() (err error) {
 	s.cancel()
 	s.drain()
-	err := s.r.Shutdown().Error()
+	err = s.r.Shutdown().Error()
 	// The state machine stopped: persist what it applied, so a restart
 	// applies it again before any leader contact.
 	if perr := s.logs.persistApplied(s.machine.Index()); err == nil {
 		err = perr
 	}
 	_ = s.nt.Close()
+	// A panic goes on once the log is closed, which nothing uses by then.
+	defer s.wg.Wait()
+	defer func() {
+		<-s.wg.Done()
+		if cerr := s.logs.Close(); err == nil {
+			err = cerr
+		}
+	}()
 	s.trans.close()
-	s.wg.Wait()
-	if cerr := s.logs.Close(); err == nil {
-		err = cerr
-	}
 	return err
 }
 
 // wait makes a call of raft and waits for its future or ctx. The goroutine
-// reading the future ends when it resolves, and drain waits for it.
+// reading the future ends when it resolves, and drain waits for it. Its panic goes
+// on in wait, or, once ctx ended and nobody waits, in Run.
 func (s *Store) wait(ctx context.Context, call func() hraft.Future) error {
 	s.mu.Lock()
 	if s.drained {
@@ -616,13 +637,23 @@ func (s *Store) wait(ctx context.Context, call func() hraft.Future) error {
 	}
 	s.futures.Add(1)
 	s.mu.Unlock()
-	done := make(chan error, 1)
-	go func() {
+	done := make(chan error)
+	s.wg.Go(func() {
 		defer s.futures.Done()
-		done <- call().Error()
-	}()
+		err := goroutine.Try(func() error { return call().Error() })
+		select {
+		case done <- err:
+		case <-ctx.Done():
+			if f, ok := errors.AsType[goroutine.Fault](err); ok {
+				f.Raise()
+			}
+		}
+	})
 	select {
 	case err := <-done:
+		if f, ok := errors.AsType[goroutine.Fault](err); ok {
+			f.Raise()
+		}
 		return err
 	case <-ctx.Done():
 		return ctx.Err()

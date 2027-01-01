@@ -11,7 +11,6 @@ import (
 	"io"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,8 +19,10 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress/ingresstest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/messagingtest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/wire/wiretest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 // created is the topic that the consumers of the tests read, and shared how a
@@ -947,7 +948,8 @@ func TestAMessageOfQoS0ThatIsGivenBack(t *testing.T) {
 
 // A fault in Work is none of the message, which never gets a PUBACK. The connection ends
 // at once, so that the broker can give it to another Node, and with it the other
-// messages.
+// messages. The source tells of the fault once, and nobody gets its value, which may be a
+// part of the message.
 func TestAFaultInWork(t *testing.T) {
 	t.Parallel()
 	for name, qos := range map[string]byte{"QoS 1": 1, "QoS 0": 0} {
@@ -957,10 +959,15 @@ func TestAFaultInWork(t *testing.T) {
 			s := play(t, b)
 			with := bench(s, b, "a:1")
 			with.Subscription.MaxInFlight = 2
-			var faulty atomic.Bool
+			panics := messagingtest.Hear(&with.Subscription.Connection)
 			with.Open = func(sub ingress.Subscription) (ingress.Consumer, error) {
 				work := sub.Work
-				sub.Work = failing(work, &faulty)
+				sub.Work = func(ctx context.Context, d *ingress.Delivery) bool {
+					if string(d.Value) == goroutinetest.Value {
+						goroutinetest.Panic()
+					}
+					return work(ctx, d)
+				}
 				return OpenConsumer(sub)
 			}
 			r := ingresstest.Read(t, with)
@@ -968,33 +975,51 @@ func TestAFaultInWork(t *testing.T) {
 			b.hears(t, "SUBSCRIBE "+shared)
 			b.send("beside")
 			beside := r.Next(t)
-			faulty.Store(true)
-			b.publish(&ingress.Message{Topic: created, Value: []byte("bad")}, qos)
-			if got := r.Away(t); got.Kind != resilience.KindReset || !strings.Contains(got.Error(), "a fault in Work") {
-				t.Errorf("state = %v, want the fault", got)
+			b.publish(&ingress.Message{Topic: created, Value: []byte(goroutinetest.Value)}, qos)
+			away := r.Away(t)
+			if away.Kind != resilience.KindReset {
+				t.Errorf("state = %v, want a reset", away)
 			}
+			goroutinetest.CheckError(t, away)
 			b.hears(t, "DISCONNECT 0x00")
 			r.Pass(t, "through with the other message", beside.Stopped)
 			beside.End(false)
-			faulty.Store(false)
 			wiretest.Due(t, s.Clock, 250*time.Millisecond)
 			r.Connected(t)
 			b.hears(t, "SUBSCRIBE "+shared)
 			b.send("next")
 			r.Next(t).End(true)
 			b.hears(t, "PUBACK next")
+			panics.Once(t, r.States())
 		})
 	}
 }
 
-// failing returns work with a fault in it while faulty.
-func failing(work ingress.Work, faulty *atomic.Bool) ingress.Work {
-	return func(ctx context.Context, d *ingress.Delivery) bool {
-		if faulty.Load() {
-			panic("a fault in Work")
-		}
-		return work(ctx, d)
+// A fault in what reads the connection, at a message, ends that connection alone. The
+// source tells of it as of one in Work.
+func TestAFaultAsAMessageComes(t *testing.T) {
+	t.Parallel()
+	b := newBroker()
+	s := play(t, b)
+	with := bench(s, b, "a:1")
+	panics := messagingtest.Hear(&with.Subscription.Connection)
+	messagingtest.Spoil(&with.Subscription.Connection)
+	r := ingresstest.Read(t, with)
+	r.Connected(t)
+	b.hears(t, "SUBSCRIBE "+shared)
+	b.send(goroutinetest.Value)
+	away := r.Away(t)
+	if away.Kind != resilience.KindReset {
+		t.Errorf("state = %v, want a reset", away)
 	}
+	goroutinetest.CheckError(t, away)
+	wiretest.Due(t, s.Clock, 250*time.Millisecond)
+	r.Connected(t)
+	b.hears(t, "SUBSCRIBE "+shared)
+	b.send("next")
+	r.Next(t).End(true)
+	b.hears(t, "PUBACK next")
+	panics.Once(t, r.States())
 }
 
 // What a session has not confirmed goes to another client of the group where the

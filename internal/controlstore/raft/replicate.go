@@ -10,10 +10,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"sync"
 
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/frame"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -247,27 +247,25 @@ func (s *Store) putQuorum(ctx context.Context, objs []controlstore.Object) error
 	if have >= need {
 		return nil
 	}
-	pctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	pushes, pctx := goroutine.NewGroup(ctx)
+	defer pushes.Stop()
 	results := make(chan error, len(others))
-	var wg sync.WaitGroup
 	for _, m := range others {
-		wg.Go(func() { results <- s.push(pctx, m.Address, objs) })
+		pushes.Go(func() { results <- s.push(pctx, m.Address, objs) })
 	}
 	var errs []error
-	for range others {
-		err := <-results
-		if err == nil {
-			have++
-			if have >= need {
-				break
+	for answered := 0; answered < len(others) && have < need; answered++ {
+		select {
+		case err := <-results:
+			if err == nil {
+				have++
+			} else {
+				errs = append(errs, err)
 			}
-			continue
+		case <-pushes.Faulted():
+			// The push that panicked has no result; its panic goes on in Stop.
 		}
-		errs = append(errs, err)
 	}
-	cancel()
-	wg.Wait()
 	if have >= need {
 		return nil
 	}

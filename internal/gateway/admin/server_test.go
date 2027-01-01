@@ -22,6 +22,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
 	"github.com/ravindu-rev/ruralz/internal/gateway/readiness"
 	"github.com/ravindu-rev/ruralz/internal/gateway/tap"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
 )
@@ -134,6 +135,36 @@ func TestTapStreamsAndShutdownEndsIt(t *testing.T) {
 	}
 	if f.hub.Active() {
 		t.Fatal("subscriber kept after Shutdown")
+	}
+}
+
+// TestEndpointFault checks a panic of an endpoint: it ends its request
+// alone, and the log has it once, at error and with its stack
+// (docs/architecture/03-data-plane.md "Goroutines").
+func TestEndpointFault(t *testing.T) {
+	log, records := goroutinetest.NewLog()
+	f := newFixture(t, func(c *Config) {
+		c.Metrics = http.HandlerFunc(func(http.ResponseWriter, *http.Request) { goroutinetest.Panic() })
+		c.ErrorLog = log.Handler()
+	})
+	base := serve(t, f.srv, "http")
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+PathMetrics, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+operatorToken)
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		_ = resp.Body.Close()
+		t.Errorf("the endpoint that panicked answered %d, want the end of its connection", resp.StatusCode)
+	}
+	records.Fault(t, "request handling panic recovered")
+	if all := records.String(); strings.Contains(all, goroutinetest.Value) || strings.Count(all, "\n") != 1 {
+		t.Errorf("the log is\n%s\nwant one record, without the value of the panic", all)
+	}
+	resp := clientGet(t, http.DefaultClient, base+PathUpstreams, operatorToken)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("the next request = %d, want 200", resp.StatusCode)
 	}
 }
 

@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 // Tests for SignalContext, with injected os/signal hooks.
@@ -158,6 +160,33 @@ func TestSignalContextParent(t *testing.T) {
 	if Code(ctx, ctx.Err()) != ExitNoResult {
 		t.Errorf("parent cancel is not an interruption")
 	}
+}
+
+// TestSignalContextFault: a panic of the goroutine that takes the signals goes on in
+// stop, once, and the context has ended.
+func TestSignalContextFault(t *testing.T) {
+	var fs fakeSignals
+	h := fs.hooks()
+	resetting := make(chan struct{})
+	h.reset = func(...os.Signal) {
+		close(resetting)
+		goroutinetest.Panic()
+	}
+	ctx, stop := signalContext(t.Context(), h)
+	fs.send(os.Interrupt)
+	waitDone(ctx, t)
+	// The second SIGINT restores the default handling, with this reset.
+	fs.send(os.Interrupt)
+	<-resetting
+	stopping := goroutinetest.Run(t, "stop", stop)
+	goroutinetest.Check(t, stopping())
+	if !fs.stopped {
+		t.Error("stop did not unregister the channel")
+	}
+	if Code(ctx, ctx.Err()) != ExitInterrupted {
+		t.Errorf("Code = %d, want that of the first signal", Code(ctx, ctx.Err()))
+	}
+	goroutinetest.Within(t, "a second stop", stop)
 }
 
 // TestInterruptedCode: an invocation a signal ended exits 128 plus the

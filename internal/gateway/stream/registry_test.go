@@ -13,6 +13,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 // Tests for what tells long-lived streams to go away
@@ -177,6 +178,44 @@ func TestRegistryDrainOfFew(t *testing.T) {
 			streams[i].wants(t, "a stream", stream.Draining)
 		}
 	})
+}
+
+// broken is a stream that panics when it is told to go away.
+type broken struct{ stream.Entry }
+
+func (*broken) GoAway(stream.Reason) { goroutinetest.Panic() }
+
+// TestRegistryFault: a stream that panics when it is told to go away, by a snapshot
+// that becomes closing or within the jitter window of a Drain, keeps no other from
+// hearing of it. The panic is logged, and the Registry goes on.
+func TestRegistryFault(t *testing.T) {
+	for name, end := range map[string]func(*stream.Registry, *stream.Group){
+		"a closing snapshot": func(r *stream.Registry, g *stream.Group) { r.Retire(g) },
+		"a Drain":            func(r *stream.Registry, _ *stream.Group) { r.Drain(10 * time.Second) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := registry()
+				log, records := goroutinetest.NewLog()
+				r.SetLogger(log)
+				var g stream.Group
+				var b broken
+				var before, behind member
+				r.Enter(&before.Entry, &g, &before, false)
+				r.Enter(&b.Entry, &g, &b, false)
+				r.Enter(&behind.Entry, &g, &behind, false)
+				end(r, &g)
+				time.Sleep(11 * time.Second)
+				synctest.Wait()
+				if before.times() != 1 || behind.times() != 1 {
+					t.Errorf("the others were told %d and %d times, want once each", before.times(), behind.times())
+				}
+				records.Fault(t, "stream goodbye panic recovered")
+				r.Leave(&b.Entry)
+				r.Leave(&before.Entry)
+			})
+		})
+	}
 }
 
 // TestRegistryRetry: the hint is a random time from 1 to 10 s in whole

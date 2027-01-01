@@ -165,12 +165,14 @@ func (u *Upstream) mirror(ctx context.Context, c *snapshot.MirrorCopy) error {
 		}))
 	}
 	r = r.WithContext(rctx)
-	resp, err := pl.send.RoundTrip(r)
 	defer func() {
 		if conn != nil {
 			conn.end()
 		}
+		// It has ended, unless a panic ends the leg.
+		ha.Cancel()
 	}()
+	resp, err := pl.send.RoundTrip(r)
 	vars := mirrorVars(r, ep.identity, u.name)
 	// Once the headers arrived the attempt and leg deadlines stop applying,
 	// and the body is read under ctx alone.

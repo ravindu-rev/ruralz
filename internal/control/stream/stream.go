@@ -36,6 +36,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
 	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/nodecert"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
@@ -239,15 +240,15 @@ func (s *Service) leading(fn func(*term, context.Context, controlstore.PeerIdent
 
 // Run runs what every replica does beside its streams until ctx ends: it
 // loads their content, wakes them when what they act on changes, and
-// reports them to the leader.
+// reports them to the leader. A panic of one ends them all and goes on in Run.
 func (s *Service) Run(ctx context.Context) {
 	began := s.clk.Now()
-	var wg sync.WaitGroup
+	loops, ctx := goroutine.NewGroup(ctx)
 	for _, fn := range []func(context.Context){s.contents.run, s.watch, s.pulse, s.forwardRetirement} {
-		wg.Go(func() { fn(ctx) })
+		loops.Go(func() { fn(ctx) })
 	}
-	wg.Go(func() { s.report(ctx, began) })
-	wg.Wait()
+	loops.Go(func() { s.report(ctx, began) })
+	loops.Wait()
 }
 
 // Lead runs what the leader does until its term, ctx, ends.

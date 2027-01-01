@@ -74,6 +74,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/control/join"
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/logsink"
@@ -192,8 +194,14 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	})
 }
 
-// run runs one command in env.
-func run(ctx context.Context, args []string, stdout, stderr io.Writer, env environment) int {
+// run runs one command in env. A command that panics, on whatever goroutine, is
+// one that failed. A panic beside it, such as of the worker of the log, ends the
+// command too and goes to stderr.
+func run(ctx context.Context, args []string, stdout, stderr io.Writer, env environment) (code int) {
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		_, _ = fmt.Fprintf(stderr, "ruralz-control-kube: %v\n", f)
+		code = ExitFailure
+	})
 	p := &program{environment: env}
 	if p.redeem == nil {
 		p.redeem = join.Client{Dial: join.Dialer(p.dial), Clock: p.clock}.JoinDir
@@ -209,13 +217,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 		_, _ = io.WriteString(stderr, usage)
 		return ExitUsage
 	}
-	stopLogs, err := p.startLogs(ctx, args[0], stdout)
+	ctx, stopLogs, err := p.startLogs(ctx, args[0], stdout)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "ruralz-control-kube: %v\n", err)
 		return ExitUsage
 	}
 	defer stopLogs()
-	err = command(ctx, args[1:])
+	err = goroutine.Try(func() error { return command(ctx, args[1:]) })
 	var bad *usageError
 	switch {
 	case err == nil:
@@ -224,37 +232,39 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 		_, _ = fmt.Fprintf(stderr, "ruralz-control-kube %s: %v\n", args[0], err)
 		return ExitUsage
 	default:
-		p.log.ErrorContext(ctx, "command failed", slog.String(catalog.KeyError, err.Error()))
+		p.log.ErrorContext(ctx, "command failed", append([]any{catalog.KeyError, err.Error()}, faultlog.Of(err)...)...)
 		return ExitFailure
 	}
 }
 
-// startLogs starts the process log, JSON lines on stdout; stop writes the
-// lines still queued.
-func (p *program) startLogs(ctx context.Context, component string, stdout io.Writer) (stop func(), err error) {
+// startLogs starts the process log, JSON lines on stdout. The context that it
+// returns is the command's: it ends with ctx, and when the worker of the log
+// panics, after which nobody reads what the command does. stop writes the lines
+// still queued, and panics when the worker did.
+func (p *program) startLogs(ctx context.Context, component string, stdout io.Writer) (command context.Context, stop func(), err error) {
 	level, err := logsink.ParseLevel(p.getenv(envLogLevel))
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", envLogLevel, err)
+		return nil, nil, fmt.Errorf("%s: %w", envLogLevel, err)
 	}
 	sink, err := logsink.New(logsink.Options{Stdout: stdout, Level: level, Clock: p.clock})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	p.log = slog.New(sink.Handler(component))
 	// The worker outlives ctx, so the lines a stop logs are written.
-	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = sink.Run(runCtx)
-	}()
-	return func() {
-		cancel()
+	running, end := context.WithCancel(context.WithoutCancel(ctx))
+	worker, working := goroutine.NewGroup(running)
+	worker.Go(func() { _ = sink.Run(working) })
+	command, cancel := context.WithCancel(ctx)
+	context.AfterFunc(working, cancel)
+	return command, func() {
+		end()
 		// A write blocked on stdout cannot be interrupted.
 		t := p.clock.NewTimer(stopTimeout)
 		defer t.Stop()
 		select {
-		case <-done:
+		case <-worker.Done():
+			worker.Wait()
 		case <-t.C():
 		}
 	}, nil

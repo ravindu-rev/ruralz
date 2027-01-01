@@ -15,6 +15,7 @@ import (
 	"github.com/quic-go/quic-go/http3"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // The states of an exchange.
@@ -154,8 +155,10 @@ func (x *exchange) began() {
 // got reports whether the request got a stream.
 func (x *exchange) got() bool { return x.state.Load() == streaming }
 
-// move ends the wait for a stream.
+// move ends the wait for a stream, on the timer's goroutine: a panic fails the
+// request.
 func (x *exchange) move() {
+	defer goroutine.Catch(func(f goroutine.Fault) { x.cancel(f.Err()) })
 	if x.state.CompareAndSwap(waiting, moved) {
 		x.p.refused(x)
 		x.cancel(errMoved)
@@ -332,6 +335,7 @@ func (d *download) finish(closed bool) {
 // abandon gives up a connection on which a server neither takes nor refuses
 // what was sent of a request it answered: quic-go has no way left to reset it.
 func (x *exchange) abandon() {
+	defer goroutine.Catch(func(f goroutine.Fault) { x.p.broke(x.m, f) })
 	if !x.up.done.Load() {
 		x.p.leave(x.m)
 	}

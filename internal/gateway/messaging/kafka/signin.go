@@ -22,6 +22,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -73,7 +74,8 @@ func (c *client) basic(b *messaging.Basic) (sasl.Mechanism, error) {
 }
 
 // guarded is a mechanism of which no sign-in outlives the client, none waits
-// longer than signInTimeout for its credentials, and no error shows them.
+// longer than signInTimeout for its credentials, and no error shows them. The library
+// signs in on a goroutine of its own, and a panic there is a sign-in that failed.
 type guarded struct {
 	sasl.Mechanism
 	c *client
@@ -88,7 +90,14 @@ func (g *guarded) Authenticate(ctx context.Context, address string) (sasl.Sessio
 	defer g.c.lines.end()
 	ctx, done := g.c.within(ctx, signInTimeout)
 	defer done()
-	s, first, err := g.Mechanism.Authenticate(ctx, address)
+	var (
+		s     sasl.Session
+		first []byte
+	)
+	err := g.c.conn.Try(func() (err error) {
+		s, first, err = g.Mechanism.Authenticate(ctx, address)
+		return err
+	})
 	if err != nil {
 		// Without credentials the Node cannot connect. No broker has refused it.
 		if known, ok := errors.AsType[*messaging.Error](err); ok {
@@ -96,16 +105,21 @@ func (g *guarded) Authenticate(ctx context.Context, address string) (sasl.Sessio
 		}
 		return nil, nil, &messaging.Error{Kind: resilience.KindConnect, Err: fmt.Errorf("no credentials for the sign-in: %w", late(ctx, err))}
 	}
-	return guardedSession{s: s, hides: g.hides}, first, nil
+	return guardedSession{s: s, c: g.c, hides: g.hides}, first, nil
 }
 
 type guardedSession struct {
 	s     sasl.Session
+	c     *client
 	hides error
 }
 
-func (g guardedSession) Challenge(answer []byte) (bool, []byte, error) {
-	done, next, err := g.s.Challenge(answer)
+func (g guardedSession) Challenge(answer []byte) (done bool, next []byte, err error) {
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		// No broker has refused anything.
+		done, next, err = false, nil, &messaging.Error{Kind: resilience.KindConnect, Err: g.c.conn.Panicked(f)}
+	})
+	done, next, err = g.s.Challenge(answer)
 	if err != nil {
 		if g.hides != nil {
 			err = g.hides

@@ -13,6 +13,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // Session is a connection on which the client is signed in.
@@ -55,6 +56,7 @@ func (h *Hold) Done() {
 // that it has. A message that finds none waits for one, and is not kept when
 // none comes.
 type Publisher struct {
+	set      *messaging.Connection
 	link     *messaging.Link
 	clk      clock.Clock
 	patience time.Duration
@@ -80,19 +82,19 @@ type Publisher struct {
 func Start(c *messaging.Connection, session func(ctx context.Context, p *Publisher, up func()) error) *Publisher {
 	ctx, stop := context.WithCancel(context.Background())
 	p := &Publisher{
-		link: messaging.NewLink(c), clk: c.Clock, patience: c.ConnectTimeout,
+		set: c, link: messaging.NewLink(c), clk: c.Clock, patience: c.ConnectTimeout,
 		stop: stop, ended: make(chan struct{}), idle: make(chan struct{}),
 	}
 	go func() {
 		defer close(p.ended)
+		defer p.beside.Wait()
 		p.link.Keep(ctx, func(ctx context.Context, up func()) error {
-			err := try(func() error { return session(ctx, p, up) })
+			err := c.Try(func() error { return session(ctx, p, up) })
 			if err != nil {
 				p.quit(err)
 			}
 			return err
 		})
-		p.beside.Wait()
 	}()
 	return p
 }
@@ -100,7 +102,12 @@ func Start(c *messaging.Connection, session func(ctx context.Context, p *Publish
 // Go runs f beside the sessions, which alone call Go. f ends with the context of
 // its session, and the publisher waits for it when it closes. A panic in f ends
 // the session, which tells of it.
-func (p *Publisher) Go(f func()) { p.beside.Go(func() { Guard(f, p.quit) }) }
+func (p *Publisher) Go(f func()) {
+	p.beside.Go(func() {
+		defer goroutine.Catch(func(f goroutine.Fault) { p.quit(p.set.Panicked(f)) })
+		f()
+	})
+}
 
 // quit ends the connection that a session still has after a panic.
 func (p *Publisher) quit(cause error) {

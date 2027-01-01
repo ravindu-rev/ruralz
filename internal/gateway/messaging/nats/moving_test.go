@@ -4,14 +4,19 @@
 package nats
 
 import (
+	"context"
+	"net"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress/ingresstest"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/messagingtest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/wire/wiretest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 // twoServers returns a consumer at the first of two servers, which has one of
@@ -119,6 +124,46 @@ func TestASourceWhoseServerShutsDownAlone(t *testing.T) {
 	j.words("+WPI", 1)
 	one.End(true)
 	j.confirmed(1)
+}
+
+// A panic on the way to another server ends that try alone. The source stays with the one
+// that shuts down, so that its state says nothing of the panic, and tells of it all the same.
+func TestAPanicOnTheWayToAnotherServer(t *testing.T) {
+	t.Parallel()
+	j := newJet(t, "a:1")
+	b := j.bench("a:1")
+	panics := messagingtest.Hear(&b.Subscription.Connection)
+	dial := b.Subscription.Dial
+	var panicked atomic.Bool
+	b.Subscription.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if address == "b:1" && panicked.CompareAndSwap(false, true) {
+			goroutinetest.Panic()
+		}
+		return dial(ctx, network, address)
+	}
+	r := ingresstest.Read(t, b)
+	r.Connected(t)
+	first := j.host()
+	j.next().give(1, "1")
+	r.Next(t).End(true)
+	j.confirmed(1)
+	j.next()
+	j.st.play("a:1", nil)
+	j.st.play("b:1", j.play)
+	first.say(leaving)
+	j.due(250 * time.Millisecond)
+	second := j.host()
+	<-first.gone
+	j.next().give(2, "2")
+	r.Next(t).End(true)
+	if j.words("+ACK", 2) != second {
+		t.Error("the Node confirms the message to the server that is gone")
+	}
+	states := r.States()
+	if len(states) != 1 {
+		t.Errorf("the source said %v, want that it was connected all the time", states)
+	}
+	panics.Once(t, states)
 }
 
 // Two servers can shut down one after the other.

@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -80,6 +81,8 @@ type Options struct {
 	Counters Counters
 	// OnExport observes every export attempt (ProcessorOptions.OnExport).
 	OnExport func(spans int, err error)
+	// Fault hears of a panic that ends the export worker (ProcessorOptions.Fault).
+	Fault func(goroutine.Fault)
 	// RootPerSecond caps sampled root decisions (default 1,000); the burst
 	// equals the rate.
 	RootPerSecond int
@@ -167,6 +170,7 @@ func New(o Options) (*Tracer, error) {
 		DroppedQueueFull:   o.Counters.DroppedQueueFull,
 		DroppedExportError: o.Counters.DroppedExportError,
 		OnExport:           o.OnExport,
+		Fault:              o.Fault,
 	})
 	t.direct.proc = t.proc
 	t.SetResource(res)

@@ -20,6 +20,8 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -82,7 +84,9 @@ type transport struct {
 
 	ctx    context.Context
 	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	// wg is what close waits for. A panic in it is one of the whole store, but
+	// one in the service of a connection ends that connection alone.
+	wg     goroutine.Group
 	raftCh chan net.Conn
 
 	mu     sync.Mutex
@@ -197,9 +201,11 @@ func (t *transport) untrack(c net.Conn) {
 	delete(t.conns, c)
 }
 
-// handle completes the handshake, authorizes the class and dispatches.
+// handle completes the handshake, authorizes the class and dispatches. A panic
+// closes the connection.
 func (t *transport) handle(tc *tls.Conn) {
 	raw := tc.NetConn()
+	defer goroutine.Catch(func(f goroutine.Fault) { t.faulted(raw, f) })
 	handed := false
 	defer func() {
 		if !handed {
@@ -248,6 +254,11 @@ func (t *transport) handle(tc *tls.Conn) {
 		pc.Conn = &limitedConn{Conn: pc.Conn, ctx: t.ctx, lim: t.lim.of(pc.Peer.ServerID)}
 	}
 	h(t.ctx, pc)
+}
+
+// faulted logs the panic f in the service of a connection.
+func (t *transport) faulted(c net.Conn, f goroutine.Fault) {
+	t.log.Error("8092 connection panicked", append([]any{catalog.KeyAddress, c.RemoteAddr().String()}, faultlog.Attrs(f)...)...)
 }
 
 // accept completes the handshake of an accepted connection within
@@ -526,7 +537,14 @@ func newRaftTransport(t *transport, patience time.Duration, log hclog.Logger) *r
 func (r *raftTransport) TimeoutNow(id hraft.ServerID, target hraft.ServerAddress, args *hraft.TimeoutNowRequest, resp *hraft.TimeoutNowResponse) error {
 	var answer hraft.TimeoutNowResponse
 	asked := make(chan error, 1)
-	if !r.t.begin(func() { asked <- r.NetworkTransport.TimeoutNow(id, target, args, &answer) }) {
+	if !r.t.begin(func() {
+		// A panic is a failure of this attempt: raft calls from a goroutine of its own.
+		err := goroutine.Try(func() error { return r.NetworkTransport.TimeoutNow(id, target, args, &answer) })
+		asked <- err
+		if f := faultlog.Of(err); f != nil {
+			r.t.log.Error("leadership transfer panic recovered", append([]any{catalog.KeyServerID, string(id)}, f...)...)
+		}
+	}) {
 		return errTransportClosed
 	}
 	limit := r.t.rclk.NewTimer(r.patience)

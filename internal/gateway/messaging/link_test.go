@@ -17,6 +17,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 // patience ends only a test that fails.
@@ -292,6 +294,67 @@ func TestKeepEndsWithItsContext(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// brokenRand is a rand.Source that panics.
+type brokenRand struct{}
+
+func (brokenRand) Uint64() uint64 {
+	goroutinetest.Panic()
+	return 0
+}
+
+// TestKeepFault checks a panic in Keep: the link is closed, for a message that waits too,
+// and the panic goes to OnFault, once, or on in Keep where nobody set that.
+func TestKeepFault(t *testing.T) {
+	t.Parallel()
+	for name, with := range map[string]func(c *Connection){
+		"at the clock":            func(c *Connection) { c.Clock = goroutinetest.OnUse(c.Clock, goroutinetest.PanicIn("(*Link).Keep(")) },
+		"at the random numbers":   func(c *Connection) { c.Rand = brokenRand{} },
+		"as it tells its state":   func(c *Connection) { c.OnState = func(State) { goroutinetest.Panic() } },
+		"in a session of its own": func(c *Connection) { c.Addresses = []string{"panics"} },
+	} {
+		for _, told := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, OnFault %t", name, told), func(t *testing.T) {
+				t.Parallel()
+				clk, faults := newClock(), make(chan goroutine.Fault, 2)
+				c := &Connection{Clock: clk, Rand: draws(0)}
+				if told {
+					c.OnFault = func(f goroutine.Fault) { faults <- f }
+				}
+				with(c)
+				link := NewLink(c)
+				waiting := make(chan error, 1)
+				go func() { waiting <- link.Wait(t.Context(), time.Hour) }()
+				armed(t, clk)
+
+				fault := goroutinetest.Run(t, "Keep", func() {
+					link.Keep(t.Context(), func(context.Context, func()) error {
+						if len(c.Addresses) > 0 {
+							goroutinetest.Panic()
+						}
+						return refusedConnection()
+					})
+				})()
+				if told {
+					if fault != nil || len(faults) != 1 {
+						t.Fatalf("Keep ended with %v and told of %d panics, want one that it told of", fault, len(faults))
+					}
+					f := <-faults
+					fault = &f
+				}
+				goroutinetest.Check(t, fault)
+				goroutinetest.Within(t, "the link", func() {
+					if err := <-waiting; !errors.Is(err, ErrClosed) {
+						t.Errorf("Wait before the panic = %v, want ErrClosed", err)
+					}
+					if err := link.Wait(t.Context(), time.Hour); !errors.Is(err, ErrClosed) {
+						t.Errorf("Wait after the panic = %v, want ErrClosed", err)
+					}
+				})
+			})
+		}
 	}
 }
 

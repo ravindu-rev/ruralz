@@ -206,7 +206,11 @@ func (t *Term) check(ctx context.Context, d controlstore.Digest) *verdict {
 	}
 	t.checking = true
 	t.jobs.start(ctx, func(ctx context.Context) func() {
-		codes, err := t.e.reproduce(ctx, d)
+		var codes []string
+		err := t.e.attempt(ctx, func() (err error) {
+			codes, err = t.e.reproduce(ctx, d)
+			return err
+		})
 		return func() {
 			t.checking = false
 			next := &verdict{known: err == nil, codes: codes}

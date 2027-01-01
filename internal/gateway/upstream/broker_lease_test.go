@@ -19,6 +19,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -127,6 +128,17 @@ func TestLeaseConnection(t *testing.T) {
 	if c.Dial == nil || c.Clock != f.m.clk || c.Rand == nil || c.OnState != nil {
 		t.Errorf("the consumer has Dial %t, the clock of the Node %t, Rand %t and an OnState %t", c.Dial != nil, c.Clock == f.m.clk, c.Rand != nil, c.OnState != nil)
 	}
+}
+
+// TestLeaseFault checks that a panic on the goroutine which opens the connections of a
+// consumer is one of the Node: it goes on in Run.
+func TestLeaseFault(t *testing.T) {
+	f := newBrokers(t)
+	ended := runUntil(t, f.m)
+	l, _ := f.lease(f.way(f.compile(nil, source(brokerUpstream(kafka))), events))
+	defer l.Release()
+	l.Connection().OnFault(*goroutinetest.Caught(goroutinetest.Panic))
+	goroutinetest.Check(t, <-ended)
 }
 
 // TestLeaseDial checks the connections of a consumer, which go through the egress guard,

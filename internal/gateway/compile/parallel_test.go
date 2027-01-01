@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 // TestParallelRunsEveryItem covers parallel: every item runs exactly once
@@ -118,6 +119,16 @@ func TestParallelPanic(t *testing.T) {
 	})
 	if up, ok := v.(*unitPanic); !ok || !errors.Is(up, errGoexit) || up.item != 1 {
 		t.Errorf("recovered %v, want a *unitPanic of item 1 wrapping errGoexit", v)
+	}
+}
+
+// TestParallelPanicOutsideAnItem: a panic of a worker outside the items, as in
+// the clock that it reads between them, goes on in the caller too.
+func TestParallelPanicOutsideAnItem(t *testing.T) {
+	for _, workers := range []int{1, 3} {
+		goroutinetest.EachUse(t, func(use func()) {
+			_ = parallel(t.Context(), 4, workers, func() time.Time { use(); return time.Time{} }, func(int) {})
+		})
 	}
 }
 

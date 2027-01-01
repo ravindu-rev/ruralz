@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"slices"
 	"sync"
@@ -18,6 +17,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -67,11 +67,15 @@ type fakeBinding struct {
 	log      *callLog
 	retires  atomic.Int32
 	releases atomic.Int32
+	onRetire func()
 	onRel    func()
 }
 
 func (b *fakeBinding) Retire() {
 	b.retires.Add(1)
+	if b.onRetire != nil {
+		b.onRetire()
+	}
 	b.log.add(b.name + ".retire")
 }
 
@@ -325,7 +329,7 @@ func (w *deadlineWriter) WriteHeader(code int) { w.writtenStatus = code }
 
 func (w *deadlineWriter) SetReadDeadline(t time.Time) error {
 	if w.panicOnRead {
-		panic("handler finished")
+		goroutinetest.Panic()
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -347,38 +351,6 @@ func (w *deadlineWriter) deadlines() (read, write []time.Time) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return slices.Clone(w.read), slices.Clone(w.write)
-}
-
-// logRecords captures log records for assertions: each message, and each
-// message followed by " (<operation>)" when the record has an operation
-// attribute.
-type logRecords struct {
-	mu   sync.Mutex
-	msgs []string
-}
-
-func (l *logRecords) Enabled(context.Context, slog.Level) bool { return true }
-
-func (l *logRecords) Handle(_ context.Context, r slog.Record) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.msgs = append(l.msgs, r.Message)
-	r.Attrs(func(a slog.Attr) bool {
-		if a.Key == "operation" {
-			l.msgs = append(l.msgs, r.Message+" ("+a.Value.String()+")")
-		}
-		return true
-	})
-	return nil
-}
-
-func (l *logRecords) WithAttrs([]slog.Attr) slog.Handler { return l }
-func (l *logRecords) WithGroup(string) slog.Handler      { return l }
-
-func (l *logRecords) has(msg string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return slices.Contains(l.msgs, msg)
 }
 
 var errCloseFailed = errors.New("close failed")

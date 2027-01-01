@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -174,15 +176,15 @@ func (w *Watchdog) Interval() time.Duration { return w.interval }
 // Watchdog once it took the lock, while the service manager's timer runs
 // from its predecessor's last ping, up to a half interval earlier.
 // Without an interval it returns at once. It returns nil once ctx is done
-// and every probe it started has returned.
+// and every probe it started has returned. A panic of a probe is a probe
+// that failed; one where its result is taken goes on in Run
+// (docs/architecture/03-data-plane.md "Goroutines").
 func (w *Watchdog) Run(ctx context.Context) error {
 	if w.interval <= 0 {
 		return nil
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	var probes sync.WaitGroup
-	defer probes.Wait()
-	defer cancel()
+	probes, ctx := goroutine.NewGroup(ctx)
+	defer probes.Stop()
 	half := w.interval / 2
 	started := w.clk.Now()
 	// ran wakes the wait for the first ping when a probe succeeds.
@@ -197,7 +199,7 @@ func (w *Watchdog) Run(ctx context.Context) error {
 		if sent {
 			failing = w.ping(ctx, tick, failing)
 		}
-		w.startProbes(ctx, &probes, ran)
+		w.startProbes(ctx, probes, ran)
 		if !sent && !pinged {
 			sent, failing = w.awaitFirst(ctx, tick, started, ran, failing)
 		}
@@ -266,7 +268,7 @@ func (w *Watchdog) alive(ctx context.Context, started time.Time) bool {
 // startProbes starts the probe of every part with none in flight; each
 // records its success time on the Watchdog's clock and then signals ran
 // without blocking.
-func (w *Watchdog) startProbes(ctx context.Context, probes *sync.WaitGroup, ran chan<- struct{}) {
+func (w *Watchdog) startProbes(ctx context.Context, probes *goroutine.Group, ran chan<- struct{}) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, p := range w.parts {
@@ -292,12 +294,10 @@ func (w *Watchdog) startProbes(ctx context.Context, probes *sync.WaitGroup, ran 
 }
 
 // probe runs one part's probe; a panic counts as a failed probe.
-func (w *Watchdog) probe(ctx context.Context, p *part) (err error) {
-	defer func() {
-		if v := recover(); v != nil {
-			err = fmt.Errorf("sdnotify: probe %q panicked: %v", p.Name, v)
-			w.log.ErrorContext(ctx, "watchdog probe panicked", "part", p.Name, catalog.KeyError, err.Error())
-		}
-	}()
-	return p.Probe(ctx)
+func (w *Watchdog) probe(ctx context.Context, p *part) error {
+	err := goroutine.Try(func() error { return p.Probe(ctx) })
+	if stack := faultlog.Of(err); stack != nil {
+		w.log.ErrorContext(ctx, "watchdog probe panicked", append([]any{"part", p.Name, catalog.KeyError, err.Error()}, stack...)...)
+	}
+	return err
 }

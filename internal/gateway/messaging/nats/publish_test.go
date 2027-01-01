@@ -22,8 +22,10 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/brokermsg"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/messagingtest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/wire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/wire/wiretest"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -294,34 +296,37 @@ func TestOnlyAStreamConfirms(t *testing.T) {
 	}
 }
 
-// piped returns a connection without a library to a server that says nothing.
-func piped(t *testing.T) *conn {
+// piped returns a connection without a library to a server that says nothing, and the
+// panics that it tells of.
+func piped(t *testing.T) (*conn, *messagingtest.Panics) {
 	t.Helper()
 	ours, server := net.Pipe()
 	t.Cleanup(func() { _ = server.Close() })
+	set := &messaging.Connection{}
+	panics := messagingtest.Hear(set)
 	c := newConn(clocktest.New(wiretest.Epoch()), nil, "", inboxes+"x.")
-	c.wire = wire.New(ours, ours, func([]byte) error { return nil })
-	return c
+	c.wire = wire.New(set, ours, ours, func([]byte) error { return nil })
+	return c, panics
 }
 
 // The confirmations come on a goroutine of the library, where a panic would end
 // the Node.
 func TestAFaultAtAConfirmationEndsTheConnectionAlone(t *testing.T) {
 	t.Parallel()
-	c := piped(t)
+	c, panics := piped(t)
 	answer := make(chan error)
 	close(answer) // So the answer panics.
 	c.waiting[1] = &pending{subject: "orders", answer: answer}
 	c.hear(&nats.Msg{Subject: c.inbox + "1", Data: []byte(`{"stream":"ORDERS","seq":1}`)})
-	if err := c.wire.Err(); err == nil || !strings.Contains(err.Error(), "closed channel") {
-		t.Errorf("the connection has the error %v, want the fault", err)
+	if f, ok := errors.AsType[goroutine.Fault](c.wire.Err()); !ok || !strings.Contains(f.RuntimeText(), "closed channel") || panics.Count() != 1 {
+		t.Errorf("the connection has the error %v and told of %d panics, want the fault, told once", c.wire.Err(), panics.Count())
 	}
 	c.close()
 }
 
 func TestAFaultOfTheLibraryLeavesNothingOpen(t *testing.T) {
 	t.Parallel()
-	c := piped(t)
+	c, _ := piped(t)
 	c.lib = new(nats.Conn) // One that never connected cannot close.
 	func() {
 		defer func() {

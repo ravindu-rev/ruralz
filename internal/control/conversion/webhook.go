@@ -26,6 +26,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/render"
 	"github.com/ravindu-rev/ruralz/internal/control/crd"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/kube"
 )
@@ -57,6 +58,7 @@ type Webhook struct {
 	text          *budget
 	slots         chan struct{}
 	failed        failures
+	log           *slog.Logger
 	met           *Metrics
 }
 
@@ -84,7 +86,7 @@ func newWebhook(o WebhookOptions, most limits) *Webhook {
 	h := &Webhook{
 		conv: o.Converters, version: o.Version, clk: o.Clock, served: Versions(o.Converters.Served()), max: most,
 		text: &budget{left: most.text}, slots: make(chan struct{}, most.conversions), failed: failures{clk: o.Clock, log: o.Logger},
-		met: o.Metrics,
+		log: o.Logger, met: o.Metrics,
 	}
 	for _, res := range resources() {
 		h.kinds = append(h.kinds, res.Kind)
@@ -117,7 +119,7 @@ func (h *Webhook) Server(ln net.Listener, certificate func() (*tls.Certificate, 
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
 	return &http.Server{
-		Handler: h, Protocols: protocols, MaxHeaderBytes: MaxHeaderBytes,
+		Handler: faultlog.Handler(h.log, h), Protocols: protocols, MaxHeaderBytes: MaxHeaderBytes,
 		ReadHeaderTimeout: ReadHeaderTimeout, ReadTimeout: ReadTimeout, WriteTimeout: WriteTimeout, IdleTimeout: IdleTimeout,
 		TLSConfig: &tls.Config{
 			MinVersion:     tls.VersionTLS13,

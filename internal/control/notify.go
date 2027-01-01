@@ -60,8 +60,8 @@ func (r *replica) notifyReady(ctx context.Context, watchdog time.Duration) error
 		return fmt.Errorf("watchdog: %w", err)
 	}
 	r.deliver(ctx, "READY=1", r.notifier.Ready)
-	r.wg.Go(func() { r.followStart(r.ctx) })
-	r.wg.Go(func() { _ = wd.Run(r.ctx) })
+	r.run("readiness status", func() { r.followStart(r.ctx) })
+	r.run(componentWatchdog, func() { _ = wd.Run(r.ctx) })
 	return nil
 }
 
@@ -93,9 +93,11 @@ func (r *replica) syncStatus(ctx context.Context) { r.deliver(ctx, "STATUS=", r.
 func (r *replica) deliver(ctx context.Context, what string, send func(context.Context) error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), notifyBound)
 	defer cancel()
-	if err := send(ctx); err != nil {
-		r.log.WarnContext(ctx, "service manager notification not delivered", slog.String(catalog.KeyReason, what), slog.String(catalog.KeyError, err.Error()))
-	}
+	r.guarded("service manager", func() {
+		if err := send(ctx); err != nil {
+			r.log.WarnContext(ctx, "service manager notification not delivered", slog.String(catalog.KeyReason, what), slog.String(catalog.KeyError, err.Error()))
+		}
+	})
 }
 
 // probeStore is the Control Store's watchdog probe: one read of the

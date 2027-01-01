@@ -63,7 +63,7 @@ type BrokerWay interface {
 // BrokerLease is what a consumer has of a BrokerWay. Keep and Release are called one at a
 // time for a lease, whatever its consumer does meanwhile.
 type BrokerLease interface {
-	// Connection returns how the consumer connects. It has no OnState.
+	// Connection returns how the consumer connects. It has no OnState and no OnRecover.
 	Connection() messaging.Connection
 	// Release gives the lease back, once the consumer has closed its connections.
 	Release()

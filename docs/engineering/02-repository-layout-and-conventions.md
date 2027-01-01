@@ -89,6 +89,7 @@ github.com/ravindu-rev/ruralz
 │   ├── signing/                 digests, OCI registry access and credentials, Sigstore verification
 │   ├── telemetry/               catalog, emit handles, aggregates, tracing, logs, OTLP runtime
 │   ├── clock/, phase/, problem/ leaf contracts: clock, Phases and Filter classes, RFC 9457 writer
+│   ├── goroutine/               how a part starts goroutines, and who hears of a panic in one; its log record
 │   ├── errcode/                 RZ-<AREA>-<NNN> registry
 │   ├── buildinfo/               version, commit and flavor set by -ldflags -X
 │   ├── milestone/               which milestones and tracks of the roadmap this build serves
@@ -245,6 +246,7 @@ L1    expr    secret    config/{tree,hub}    telemetry/emit    statestore    fil
       gateway/stream{,/sse}    gateway/grpc/{field,protocol}    signed    graphql/{planner,restparam}
       controlstore{,/frame,/contentdir,/backupstream,/upkeep}    portlimit
 L0    errcode    buildinfo    milestone    clock    phase    problem    adminapi    config/{diag,revision}
+      goroutine{,/faultlog}
       telemetry/catalog    ai{,/estimate,/price,/provider,/usage,/mcpschema,/dialect,/dialect/eventstream}
       ai/dialect/isolation    grpc/{wire,descriptor,httprule,message,transcode,reach,argschema}    gateway/websocket/handshake
       gateway/mqtt/packet    graphql{,/syntax,/lru,/supergraph}
@@ -252,7 +254,8 @@ L0    errcode    buildinfo    milestone    clock    phase    problem    adminapi
       awspartition    serviceaccount    sockbuf    cgroup    fdlimit    pluginhost/proxywasm    pkg/config/{v1alpha1,v1beta1}
       api/{schema,openapi}    console
       gen/proto/ruralz/{control/v1,control/v1/controlv1connect,plugin/v1}
-test  clock/clocktest    filter/filtertest    filter/builtin/builtintest    filter/authz/geoip/geoiptest    cel/celtest
+test  clock/clocktest    goroutine/goroutinetest
+      filter/filtertest    filter/builtin/builtintest    filter/authz/geoip/geoiptest    cel/celtest
       gateway/handler/handlertest    gateway/messaging/messagingtest    gateway/messaging/wire/wiretest
       gateway/ingress/ingresstest    gateway/device/devicetest    grpc/descriptor/descriptortest
       ai/modelcall/modelcalltest
@@ -312,7 +315,7 @@ Build tools stay out of `go.mod`. Go 1.24 added `tool` directives that put execu
 | Build constraints | Platform, Go version and `goexperiment` constraints, plus the test-only tag `integration` (the integration tests) on `_test.go` files, and two test-only build tags that `internal/testkit/binaries` sets, each on one pair of files: `ruralz_testclock`, for the controllable-clock builds of `ruralzd` and `ruralz-control`, on the `internal/clock` files that pick the process clock ([Hermetic rule scope](03-testing-and-quality-strategy.md#hermetic-rule-scope)), and `ruralz_preview`, for the builds that serve the whole milestone in progress, on the `internal/milestone` files that hold that constant ([Preview builds](03-testing-and-quality-strategy.md#preview-builds)). Release tooling refuses a binary built with either. No feature tags (P1) |
 | Context | First parameter of any function that blocks or calls the network or the State Store; never stored in a struct |
 | Ended requests | A client that has read an answer checks the request's context: one that has ended fails the call with its cause, whatever came. A server that sees its client leave may still answer with an empty 200 or end a body as if it were whole, and `net/http` returns that when it races the end of the request. Only a reader that refuses an empty or cut answer anyway, such as a JSON decoder, needs no check. Tests use a transport that answers only once the request has ended |
-| Goroutines | Each has an owner that cancels and waits for it; every channel, queue and pool is bounded (System overview) |
+| Goroutines | Each has an owner that cancels and waits for it, and recovers a panic, which its owner hears of: a part starts its goroutines with `internal/goroutine` ([Faults](../architecture/03-data-plane.md#faults)). Every channel, queue and pool is bounded (System overview) |
 | Errors | Wrap with `%w`; client-facing errors carry an `RZ-<AREA>-<NNN>` code registered in `internal/errcode`, map to a status through it and leave through `problem.Write` (RFC 9457) |
 | Time | Code that measures or schedules time takes an `internal/clock.Clock`; only `clock.Real` calls `time.Now`; tests use `clocktest.Fake`; a timer due at a deadline is armed with `NewTimerAt`, `AfterFuncAt` or `ResetAt`, which read the clock as they arm it, never with a duration computed from `Now`, which an advance of a test's clock in between would push past the deadline; the steps of one deadline share that instant; a loop that does what is due by the clock arms its next look with `ResetAt` from the time it read, so what passes while it works brings another look at once; `clocktest.Held` tests both, as it lets time pass right after a reading |
 | Logging | `log/slog` through `internal/telemetry` only ([ADR-0018](../adr/0018-telemetry-opentelemetry-prometheus-exporter.md)) |

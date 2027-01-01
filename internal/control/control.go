@@ -43,6 +43,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/conversion"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/postgres"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/sockbuf"
@@ -332,7 +333,14 @@ func runOnClock(ctx context.Context, args []string, stdout, stderr io.Writer, pr
 
 // RunWith is Run with the process's dependencies replaced, for a process
 // that runs several replicas.
-func RunWith(ctx context.Context, args []string, stdout, stderr io.Writer, o Options) int {
+func RunWith(ctx context.Context, args []string, stdout, stderr io.Writer, o Options) (code int) {
+	// A panic of a part stops the replica in order. What comes here is one of the
+	// start, which took back what it had started, or one of the last step of a
+	// stop, after which no log is left that could tell of it.
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		_, _ = fmt.Fprintf(stderr, "ruralz-control: %v\n", f)
+		code = ExitFailure
+	})
 	if len(args) > 0 {
 		_, _ = fmt.Fprintf(stderr, "ruralz-control takes no flags or arguments; its settings are the RURALZ_* environment variables and the %s file\n", EnvConfig)
 		return ExitRefused

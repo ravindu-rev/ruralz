@@ -6,12 +6,12 @@ package reload
 import (
 	"context"
 	"errors"
-	"runtime/debug"
 
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/gateway/lkg"
 	"github.com/ravindu-rev/ruralz/internal/gateway/source"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -243,10 +243,6 @@ func (l *Loader) validate(ctx context.Context, c *candidate, req pipeline.Canoni
 // runCanonical runs the pipeline on canonical content, recovering a panic
 // as a fault.
 func (l *Loader) runCanonical(ctx context.Context, req pipeline.CanonicalRequest) (res *pipeline.Result, err error) {
-	defer func() {
-		if v := recover(); v != nil {
-			res, err = nil, &source.PanicError{Value: v, Stack: debug.Stack()}
-		}
-	}()
+	defer goroutine.Catch(func(f goroutine.Fault) { res, err = nil, &source.PanicError{Value: f.Value, Stack: f.Stack} })
 	return l.cfg.Pipeline.FromCanonical(ctx, req)
 }

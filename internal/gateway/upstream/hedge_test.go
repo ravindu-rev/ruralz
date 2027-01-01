@@ -25,6 +25,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/health"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -1550,6 +1552,58 @@ func TestHedgePanics(t *testing.T) {
 		}
 		first.reply <- says(http.StatusOK, "a")
 		d.check(await(t, leg), ledger{answer: `200 "a" from ` + epA, attempts: 2, counted: []string{"200"}, retries: 1, lost: 1, legs: 1})
+	})
+	t.Run("as it comes due", func(t *testing.T) {
+		var clk *goroutinetest.Clock
+		log, records := goroutinetest.NewLog()
+		d := newDuelWith(t, func(o *Options) {
+			clk = goroutinetest.NewClock(o.Clock)
+			o.Clock, o.Log = clk, log
+		}, nil)
+		leg := goLeg(t.Context(), d.up, get(&hooks{}))
+		first := d.next()
+		clk.Break()
+		d.clk.Advance(hedgeAfter)
+		waitFor(t, "the log", func() bool { return len(records.Records("hedge panic recovered")) > 0 })
+		records.Fault(t, "hedge panic recovered", "upstream=orders")
+		d.alone("a hedge that panicked")
+		first.reply <- says(http.StatusOK, "a")
+		d.check(await(t, leg), ledger{answer: `200 "a" from ` + epA, attempts: 1, counted: []string{"200"}, legs: 1})
+	})
+	t.Run("where it gives back what it had", func(t *testing.T) {
+		var broken atomic.Bool
+		log, records := goroutinetest.NewLog()
+		d := newDuelWith(t, func(o *Options) {
+			o.Log, o.Clock = log, usedClock{o.Clock, func() {
+				if broken.CompareAndSwap(true, false) {
+					goroutinetest.Panic()
+				}
+			}}
+		}, nil)
+		fault := make(chan *goroutine.Fault, 1)
+		go func() {
+			fault <- goroutinetest.Caught(func() { _, _ = d.up.Leg(t.Context(), get(nil), Target{}) })
+		}()
+		first := d.next()
+		d.clk.Advance(hedgeAfter)
+		hedge := d.next()
+		first.reply <- says(http.StatusServiceUnavailable, "a")
+		d.judged(1)
+		waitFor(t, "the leg to wait for the hedge", func() bool { return d.slots() == 1 })
+		hedge.reply <- func(r *http.Request) (*http.Response, error) {
+			broken.Store(true)
+			return boom(r)
+		}
+		select {
+		case f := <-fault:
+			if f == nil || f.Value != "boom" {
+				t.Errorf("the leg panicked with %v, want the fault of the hedge", f)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the leg did not return")
+		}
+		d.idle()
+		records.Fault(t, "hedge panic recovered", "upstream=orders")
 	})
 	t.Run("in a Phase before it went out", func(t *testing.T) {
 		d := newDuel(t, nil)

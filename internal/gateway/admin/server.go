@@ -20,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
 	"github.com/ravindu-rev/ruralz/internal/gateway/readiness"
 	"github.com/ravindu-rev/ruralz/internal/gateway/tap"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/portlimit"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -82,7 +83,7 @@ type Config struct {
 	// Status reports the admin hop of ruralz_security_cleartext_hops; nil
 	// reports nothing.
 	Status emit.NodeStatus
-	// ErrorLog receives net/http's own errors
+	// ErrorLog receives net/http's own errors and a panic of an endpoint
 	// (telemetry.Runtime.ErrorLog); nil discards them.
 	ErrorLog slog.Handler
 	// Version is the Node's build version, which every response to an
@@ -158,11 +159,11 @@ func New(cfg Config) (*Server, error) {
 		stop:      stop,
 	}
 	s.endpoints = s.buildEndpoints(cfg)
-	s.handler = portlimit.Unread(clk, cfg.Auth.Middleware(http.HandlerFunc(s.route)))
 	errorLog := cfg.ErrorLog
 	if errorLog == nil {
 		errorLog = slog.DiscardHandler
 	}
+	s.handler = faultlog.Handler(slog.New(errorLog), portlimit.Unread(clk, cfg.Auth.Middleware(http.HandlerFunc(s.route))))
 	var protocols http.Protocols
 	protocols.SetHTTP1(true)
 	protocols.SetHTTP2(true)

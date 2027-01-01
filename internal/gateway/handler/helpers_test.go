@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/cel/celtest"
+	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
@@ -89,7 +90,9 @@ type kitOptions struct {
 	// are built with.
 	env     map[string]string
 	brokers map[v1alpha1.UpstreamProtocol]messaging.Open
-	filters func(*builtin.Options)
+	// sessions, when set, makes the clock of its GraphQL sessions from that of the kit.
+	sessions func(clock.Clock) clock.Clock
+	filters  func(*builtin.Options)
 }
 
 // newKit returns a kit whose connection comes from 192.0.2.10:40000 on the

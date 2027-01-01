@@ -76,12 +76,15 @@ func (c *runCommand) runBundle(ctx context.Context, sio command.IO, files []*cas
 		Source: c.bundle, Environments: c.render.Source(c.render.Env), Environment: c.render.Env,
 		Variables: subst.Environ(sio.Environ), EphemeralPorts: true, Overrides: c.overrides, MemoryStateStore: c.memory,
 	})
-	err = c.launched(ctx, sio, launchParts{errw: errw, sup: sup, renderer: renderer, ws: ws, bin: bin, lo: lo}, files, out)
-	sup.ShutdownAtOnce(ctx)
-	if rmErr := ws.Remove(); rmErr != nil {
-		_ = errw.Line("warning: " + rmErr.Error())
-	}
-	return err
+	// However the launch ends, with a panic too, its child and then its private
+	// directory go.
+	defer func() {
+		if err := ws.Remove(); err != nil {
+			_ = errw.Line("warning: " + err.Error())
+		}
+	}()
+	defer sup.ShutdownAtOnce(ctx)
+	return c.launched(ctx, sio, launchParts{errw: errw, sup: sup, renderer: renderer, ws: ws, bin: bin, lo: lo}, files, out)
 }
 
 // launchParts are the parts of one launch.

@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,7 +14,9 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/messagingtest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 // line is a Session whose test says what becomes of each message.
@@ -66,10 +67,11 @@ func follow(ctx context.Context, p *Publisher, l *line) error {
 	}
 }
 
-// bench is a Publisher with the states that it told.
+// bench is a Publisher with the states and the panics that it told.
 type bench struct {
 	*Publisher
-	clk *clocktest.Fake
+	clk    *clocktest.Fake
+	panics *messagingtest.Panics
 
 	mu     sync.Mutex
 	states []messaging.State
@@ -78,14 +80,16 @@ type bench struct {
 func start(t *testing.T, session func(ctx context.Context, p *Publisher, up func()) error) *bench {
 	t.Helper()
 	b := &bench{clk: clocktest.New(epoch())}
-	b.Publisher = Start(&messaging.Connection{
+	set := &messaging.Connection{
 		ConnectTimeout: time.Second, Clock: b.clk,
 		OnState: func(s messaging.State) {
 			b.mu.Lock()
 			defer b.mu.Unlock()
 			b.states = append(b.states, s)
 		},
-	}, session)
+	}
+	b.panics = messagingtest.Hear(set)
+	b.Publisher = Start(set, session)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
@@ -231,14 +235,18 @@ func TestAFaultOfASessionEndsItAlone(t *testing.T) {
 		connected bool
 		kind      resilience.Kind
 	}{
-		{"before it is connected", func(context.Context, *Publisher, func(), *line) error { panic("a fault") }, false, resilience.KindConnect},
+		{"before it is connected", func(context.Context, *Publisher, func(), *line) error {
+			goroutinetest.Panic()
+			return nil
+		}, false, resilience.KindConnect},
 		{"while it is connected", func(_ context.Context, p *Publisher, up func(), l *line) error {
 			p.Use(l, up)
-			panic("a fault")
+			goroutinetest.Panic()
+			return nil
 		}, true, resilience.KindReset},
 		{"in what runs beside it", func(ctx context.Context, p *Publisher, up func(), l *line) error {
 			p.Use(l, up)
-			p.Go(func() { panic("a fault") })
+			p.Go(goroutinetest.Panic)
 			return follow(ctx, p, l)
 		}, true, resilience.KindReset},
 	} {
@@ -260,9 +268,11 @@ func TestAFaultOfASessionEndsItAlone(t *testing.T) {
 				wait(t, first.cut, "the connection of the session goes on")
 				told++
 			}
-			if s := b.await(t, told); s.Connected || s.Err.Kind != tc.kind || !strings.Contains(s.Err.Error(), "a fault") {
-				t.Errorf("state = %+v, want the fault", s)
+			away := b.await(t, told)
+			if away.Connected || away.Err.Kind != tc.kind {
+				t.Errorf("state = %+v, want the kind %v", away, tc.kind)
 			}
+			goroutinetest.CheckError(t, away.Err)
 			if err := b.clk.BlockUntil(t.Context(), 1); err != nil {
 				t.Fatal(err)
 			}
@@ -273,6 +283,7 @@ func TestAFaultOfASessionEndsItAlone(t *testing.T) {
 			if err := b.publish(t.Context(), t); err != nil {
 				t.Errorf("Publish = %v", err)
 			}
+			b.panics.Once(t, away)
 		})
 	}
 }

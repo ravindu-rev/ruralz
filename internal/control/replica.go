@@ -45,6 +45,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore/postgres"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/fdlimit"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/portlimit"
@@ -147,8 +148,12 @@ type replica struct {
 	begun    chan struct{}
 	bound    atomic.Bool
 	draining atomic.Bool
-	// failed receives the error that stops a serving replica: a halt.
-	failed chan error
+	// failed receives the error that stops a serving replica: a halt, a server
+	// that ended or a part that panicked. panicked is closed at the first panic,
+	// also at one while the replica stops.
+	failed    chan error
+	panicked  chan struct{}
+	panicOnce sync.Once
 
 	// reloadKick and renewKick wake the reload and renewal loops.
 	reloadKick chan struct{}
@@ -163,7 +168,8 @@ type replica struct {
 
 	ctx    context.Context
 	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	// wg is the parts of the replica, which run starts.
+	wg goroutine.Group
 }
 
 // start brings a replica up to serving: settings, process configuration,
@@ -189,8 +195,9 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 	}
 	r := &replica{
 		o: o, s: s, clk: o.clock(), dir: replicadir.Dir{Root: s.dataDir}, start: cfg,
-		retirement: newRetirement(), begun: make(chan struct{}),
-		failed: make(chan error, 1), reloadKick: make(chan struct{}, 1), renewKick: make(chan struct{}, 1),
+		log: slog.New(slog.DiscardHandler), retirement: newRetirement(), begun: make(chan struct{}),
+		failed: make(chan error, 1), panicked: make(chan struct{}),
+		reloadKick: make(chan struct{}, 1), renewKick: make(chan struct{}, 1),
 	}
 	r.cfg.Store(cfg)
 	r.ctx, r.cancel = context.WithCancel(context.WithoutCancel(ctx))
@@ -223,6 +230,7 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 		return nil, refuse("telemetry: %w", err)
 	}
 	r.log = r.rt.Logger(componentControl)
+	r.run("telemetry", func() { _ = r.rt.Run(r.ctx) })
 	files, setMemoryLimit := o.memory()
 	cgroup.SetGoLimit(ctx, r.log, files, o.getenv(), setMemoryLimit)
 	fdlimit.Check(ctx, r.log, o.fileLimit, o.filesNeeded(r.ports()))
@@ -297,11 +305,12 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 	}); err != nil {
 		return nil, err
 	}
+	r.run("forwarded requests", func() { r.rest.Run(r.ctx) })
 	r.queueConfigAudit(cfg.Digest)
 	if err := r.serveHTTP(); err != nil {
 		return nil, err
 	}
-	r.wg.Go(func() { r.reloadLoop(r.ctx) })
+	r.run("process configuration", func() { r.reloadLoop(r.ctx) })
 	if errors.Is(r.store.View(func(controlstore.View) {}), controlstore.ErrLoading) {
 		r.log.InfoContext(ctx, "replica waits for its Control Store", slog.String(catalog.KeyServerID, r.id), slog.String(catalog.KeyAddress, r.advertise))
 	} else if err := r.begin(ctx); err != nil {
@@ -338,10 +347,10 @@ func (r *replica) begin(ctx context.Context) error {
 		r.endService(ctx)
 	}
 	r.up.Store(true)
-	r.wg.Go(func() { r.leaderLoop(r.ctx) })
-	r.wg.Go(func() { r.renewLoop(r.ctx) })
-	r.wg.Go(func() { r.watchRetirement(r.ctx) })
-	r.wg.Go(func() { r.watchBootstrapCredential(r.ctx) })
+	r.run("leader work", func() { r.leaderLoop(r.ctx) })
+	r.run("certificate renewal", func() { r.renewLoop(r.ctx) })
+	r.run("retirement", func() { r.watchRetirement(r.ctx) })
+	r.run("bootstrap credential", func() { r.watchBootstrapCredential(r.ctx) })
 	r.startServices()
 	close(r.begun)
 	r.log.InfoContext(ctx, "replica started",
@@ -524,6 +533,7 @@ func (r *replica) openStore(peer net.Listener, kek, previous *keys.KEK) error {
 	if err != nil {
 		return err
 	}
+	r.run("Control Store", func() { r.store.Run(r.ctx) })
 	if r.first && !r.onPostgres() {
 		if err := r.checkAlone(); err != nil {
 			return err
@@ -583,12 +593,7 @@ func (r *replica) serveForwarded(ctx context.Context, c *controlstore.PeerConn) 
 }
 
 // halted stops the replica, whose Control Store halted.
-func (r *replica) halted(h *controlstore.HaltError) {
-	select {
-	case r.failed <- h:
-	default:
-	}
-}
+func (r *replica) halted(h *controlstore.HaltError) { r.failWith(h) }
 
 // isHalt reports whether err is a *controlstore.HaltError.
 func isHalt(err error) bool {
@@ -664,7 +669,10 @@ func (r *replica) serve(ctx context.Context, sigs <-chan os.Signal) int {
 		select {
 		case <-loaded:
 			loaded = nil
-			if err := r.begin(ctx); err != nil {
+			var err error
+			// A panic here stops the replica in order, as one of its parts does.
+			r.guarded("start", func() { err = r.begin(ctx) })
+			if err != nil {
 				return r.fail(ctx, err)
 			}
 		case s := <-sigs:
@@ -700,7 +708,8 @@ func (r *replica) fail(ctx context.Context, err error) int {
 // Control Store serves until the requests in flight ended, as the leader may
 // have to answer one that this replica forwarded, such as the one that removed
 // this replica. Only a stop that was asked for sends STOPPING=1: a replica that
-// failed keeps its STATUS=, and the service manager restarts it.
+// failed keeps its STATUS=, and the service manager restarts it. A part or a
+// step that panics meanwhile makes the code ExitFailure.
 func (r *replica) stop(parent context.Context, sigs <-chan os.Signal, code int) int {
 	r.draining.Store(true)
 	// The Nodes go to other replicas at once, not after the transfer.
@@ -709,33 +718,40 @@ func (r *replica) stop(parent context.Context, sigs <-chan os.Signal, code int) 
 	if code == ExitOK {
 		r.deliver(parent, "STOPPING=1", r.notifier.Stopping)
 	}
-	ctx, release := r.stopContext(parent, sigs)
-	if err := r.store.StepDown(ctx); err != nil && !errors.Is(err, context.Canceled) {
-		r.log.WarnContext(ctx, "leadership transfer at shutdown failed", slog.String(catalog.KeyError, err.Error()))
-	}
-	release()
-	bounded, cancel := context.WithTimeout(context.WithoutCancel(parent), stopBound)
-	closeServers(bounded, r.api, r.stream)
-	cancel()
+	r.guarded("Control Store", func() {
+		ctx, release := r.stopContext(parent, sigs)
+		defer release()
+		if err := r.store.StepDown(ctx); err != nil && !errors.Is(err, context.Canceled) {
+			r.log.WarnContext(ctx, "leadership transfer at shutdown failed", slog.String(catalog.KeyError, err.Error()))
+		}
+	})
+	r.guarded("HTTP servers", func() {
+		bounded, cancel := context.WithTimeout(context.WithoutCancel(parent), stopBound)
+		defer cancel()
+		closeServers(bounded, r.api, r.stream)
+	})
 	r.abort(parent)
+	if r.faulted() {
+		return ExitFailure
+	}
 	return code
 }
 
 // closeServers closes the listeners of srvs, whose requests in flight have
 // until the end of ctx to end.
 func closeServers(ctx context.Context, srvs ...*http.Server) {
-	var wg sync.WaitGroup
+	var closing goroutine.Group
 	for _, srv := range srvs {
 		if srv == nil {
 			continue
 		}
-		wg.Go(func() {
+		closing.Go(func() {
 			if err := srv.Shutdown(ctx); errors.Is(err, context.DeadlineExceeded) {
 				_ = srv.Close()
 			}
 		})
 	}
-	wg.Wait()
+	closing.Wait()
 }
 
 // stopContext returns the context of a stop's leadership transfer, which
@@ -747,7 +763,7 @@ func (r *replica) stopContext(parent context.Context, sigs <-chan os.Signal) (co
 		return ctx, cancel
 	}
 	done := make(chan struct{})
-	var watch sync.WaitGroup
+	var watch goroutine.Group
 	watch.Go(func() {
 		for {
 			select {
@@ -763,9 +779,9 @@ func (r *replica) stopContext(parent context.Context, sigs <-chan os.Signal) (co
 		}
 	})
 	return ctx, func() {
+		defer cancel()
 		close(done)
 		watch.Wait()
-		cancel()
 	}
 }
 
@@ -773,29 +789,33 @@ func (r *replica) stopContext(parent context.Context, sigs <-chan os.Signal) (co
 // even when ctx has ended; it is idempotent. The loops end with the
 // replica's context and the servers with Shutdown before the wait for
 // their goroutines, the conversion webhook last, as the Kubernetes API server
-// may still call it, and the Control Store after all that reads it.
+// may still call it, and the Control Store after all that reads it. A step that
+// panics keeps none of the others from running, but the last, which stops the
+// log that tells of it, panics in the caller.
 func (r *replica) abort(ctx context.Context) {
 	if r.cancel != nil {
 		r.cancel()
 	}
 	sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), stopBound)
 	defer scancel()
-	closeServers(sctx, r.api, r.stream, r.admin)
+	r.guarded("HTTP servers", func() { closeServers(sctx, r.api, r.stream, r.admin) })
 	for _, ln := range r.lns {
-		_ = ln.Close()
+		r.guarded("HTTP servers", func() { _ = ln.Close() })
 	}
-	r.webhook.shutdown(sctx)
-	r.wg.Wait()
+	r.guarded(componentConversion, func() { r.webhook.shutdown(sctx) })
+	r.guarded("parts", func() { r.awaitParts(ctx) })
 	if r.rest != nil {
-		r.rest.Close()
+		r.guarded("forwarded requests", r.rest.Close)
 	}
 	if r.exporter != nil {
-		_ = r.exporter.Close()
+		r.guarded("audit export", func() { _ = r.exporter.Close() })
 	}
 	if r.store != nil {
-		if err := r.store.Shutdown(sctx); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, controlstore.ErrClosed) {
-			r.log.WarnContext(sctx, "Control Store shutdown", slog.String(catalog.KeyError, err.Error()))
-		}
+		r.guarded("Control Store", func() {
+			if err := r.store.Shutdown(sctx); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, controlstore.ErrClosed) {
+				r.log.WarnContext(sctx, "Control Store shutdown", slog.String(catalog.KeyError, err.Error()))
+			}
+		})
 	}
 	if r.rt != nil {
 		_ = r.rt.Shutdown(sctx)

@@ -63,8 +63,8 @@ func TestCompactLine(t *testing.T) {
 func TestLogWriter(t *testing.T) {
 	var out bytes.Buffer
 	sw := &syncWriter{w: &out}
-	compact := newLogWriter(sw, true)
-	raw := newLogWriter(sw, false)
+	compact := newLogWriter(sw, true, nil)
+	raw := newLogWriter(sw, false, nil)
 	for _, part := range []string{`{"time":"t","level":"IN`, `FO","msg":"up"}` + "\nnot json\n", `{"msg":"last"}`} {
 		_, _ = compact.Write([]byte(part))
 	}
@@ -79,7 +79,7 @@ func TestLogWriter(t *testing.T) {
 	out.Reset()
 	var wg sync.WaitGroup
 	line := func(c byte) string { return strings.Repeat(string(c), 100) + "\n" }
-	for i, w := range []*logWriter{newLogWriter(sw, false), newLogWriter(sw, false)} {
+	for i, w := range []*logWriter{newLogWriter(sw, false, nil), newLogWriter(sw, false, nil)} {
 		c := byte('a' + i)
 		wg.Go(func() {
 			for range 50 {
@@ -101,7 +101,7 @@ func TestLogWriter(t *testing.T) {
 // pieces instead of growing without limit.
 func TestLogWriterLongLine(t *testing.T) {
 	var out bytes.Buffer
-	w := newLogWriter(&syncWriter{w: &out}, true)
+	w := newLogWriter(&syncWriter{w: &out}, true, nil)
 	long := strings.Repeat("x", maxLogLine+10)
 	_, _ = w.Write([]byte(long))
 	if out.Len() != maxLogLine+10 {

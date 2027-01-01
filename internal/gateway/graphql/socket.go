@@ -19,6 +19,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/internal/gateway/websocket"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	gql "github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/graphql/planner"
 )
@@ -125,10 +126,17 @@ func (f *feed) overSocket(ctx context.Context, conn *websocket.Conn) error {
 		over: make(chan struct{}), acked: make(chan struct{}), asked: make(chan struct{}),
 	}
 	s.session = f.sockets.NewSession(nil, conn, alone{})
-	f.hop = s
 	// The time of the service begins before the first word to it.
-	go s.serve(ctx, f.clk.NewTimer(ackTimeout))
-	return s.talk(ctx, <-s.works)
+	late := f.clk.NewTimer(ackTimeout)
+	f.hop = s
+	go s.serve(ctx, late)
+	select {
+	case work := <-s.works:
+		return s.talk(ctx, work)
+	case <-s.over:
+		// A fault has ended the session before it began. The feed raises it (close).
+		return errFault
+	}
 }
 
 // serve runs the session of the connection, which late ends unless the service has
@@ -137,12 +145,7 @@ func (f *feed) overSocket(ctx context.Context, conn *websocket.Conn) error {
 func (s *socket) serve(ctx context.Context, late clock.Timer) {
 	defer close(s.over)
 	defer late.Stop()
-	defer func() {
-		if v := recover(); v != nil {
-			fault := faultOf(v)
-			s.fault = &fault
-		}
-	}()
+	defer goroutine.Catch(func(f goroutine.Fault) { s.fault = &f })
 	s.session.Run(context.WithoutCancel(ctx), s.hold, func(work context.Context) websocket.End { return s.watch(ctx, work, late) })
 }
 

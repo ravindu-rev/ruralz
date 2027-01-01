@@ -7,13 +7,11 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
-	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,6 +29,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/mirror"
 	"github.com/ravindu-rev/ruralz/internal/gateway/websocket/handshake"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
@@ -336,26 +336,17 @@ func (st *state) release() {
 // state and the pin, ServeHTTP the in-flight unit. An http.ErrAbortHandler
 // panic is the handler's own abort and passes on.
 func (st *state) recoverFault(ctx context.Context) {
-	v := recover()
-	if v == nil {
+	f := goroutine.Recovered(recover())
+	if f == nil {
 		return
 	}
-	var stack []byte
-	if f, ok := v.(snapshot.Fault); ok {
-		v, stack = f.Value, f.Stack
-	}
-	if err, ok := v.(error); ok && errors.Is(err, http.ErrAbortHandler) {
-		panic(v)
-	}
-	if stack == nil {
-		stack = debug.Stack()
+	if err, ok := f.Value.(error); ok && errors.Is(err, http.ErrAbortHandler) {
+		f.Raise()
 	}
 	h := st.h
-	h.log.LogAttrs(ctx, slog.LevelError, "request handling panic recovered",
-		slog.String(catalog.KeyListener, st.listenerName),
-		slog.String(catalog.KeyTraceID, hex.EncodeToString(st.decision.TraceID[:])),
-		slog.String(catalog.KeyPanicType, fmt.Sprintf("%T", v)),
-		slog.String(catalog.KeyStack, string(stack)))
+	h.log.ErrorContext(ctx, "request handling panic recovered", append([]any{
+		catalog.KeyListener, st.listenerName, catalog.KeyTraceID, hex.EncodeToString(st.decision.TraceID[:]),
+	}, faultlog.Attrs(*f)...)...)
 	committed := !st.commitBare(codeFault)
 	status, code := h.statusOf(codeFault), codeFault
 	if committed {

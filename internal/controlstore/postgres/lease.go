@@ -11,6 +11,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -83,21 +84,29 @@ func (s *Store) extend(t *term, start time.Time) {
 // applied, as the lease goes only to a replica that applied the whole log. It
 // reports false when the replica halted or stops.
 func (s *Store) publish(t *term) bool {
-	s.mu.Lock()
-	over := s.halted != nil || s.closed
-	if !over {
-		t.barrier = s.machine.Index()
-		t.watch = s.rclk.AfterFuncAt(t.until, func() { s.expire(t) })
-		s.lead = t
-	}
-	s.taking = false
-	s.leadChangedLocked()
-	s.mu.Unlock()
-	if over {
+	if !s.leads(t) {
 		return false
 	}
 	s.log.Info("leader services start")
 	s.leaderServices(t)
+	return true
+}
+
+// leads has this replica lead in t, and reports false when it halted or stops.
+func (s *Store) leads(t *term) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.taking = false
+	s.leadChangedLocked()
+	if s.halted != nil || s.closed {
+		return false
+	}
+	t.barrier = s.machine.Index()
+	t.watch = s.rclk.AfterFuncAt(t.until, func() {
+		defer goroutine.Catch(s.wg.Fail)
+		s.expire(t)
+	})
+	s.lead = t
 	return true
 }
 
@@ -139,33 +148,45 @@ func (s *Store) awaitElection(ctx context.Context) {
 // expire ends t once its time is over; the timer that calls it may have been
 // set again meanwhile.
 func (s *Store) expire(t *term) {
-	s.mu.Lock()
-	over := s.lead == t && !s.rclk.Now().Before(t.until)
-	s.mu.Unlock()
-	if over {
+	if s.expired(t) {
 		s.log.Warn("the lease was not renewed in time, so this replica stops leading")
 		s.endTerm()
 	}
 }
 
+// expired reports whether this replica leads in t, whose time is over.
+func (s *Store) expired(t *term) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lead == t && !s.rclk.Now().Before(t.until)
+}
+
 // endTerm ends the published leadership, if any.
 func (s *Store) endTerm() {
+	if s.leadsNoLonger() {
+		s.log.Info("leader services stop")
+		signal(s.reportCh)
+	}
+}
+
+// leadsNoLonger takes back what leads published, and reports whether there was
+// anything.
+func (s *Store) leadsNoLonger() bool {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	t := s.lead
 	if t == nil {
-		s.mu.Unlock()
-		return
+		return false
 	}
 	s.lead = nil
-	t.watch.Stop()
 	close(t.lost)
 	if t.renewed.After(s.contact) {
 		s.contact = t.renewed
 	}
 	s.leadChangedLocked()
-	s.mu.Unlock()
-	s.log.Info("leader services stop")
-	signal(s.reportCh)
+	// Last, as the clock is not the store's: whoever waits knows by then.
+	t.watch.Stop()
+	return true
 }
 
 // leaderServices are the store's own work in a term: this replica's status
@@ -410,8 +431,14 @@ func (s *Store) transfer(ctx context.Context) error {
 				case <-ctx.Done():
 					return err
 				}
-				if herr := <-h.done; herr != nil {
-					err = herr
+				select {
+				case herr := <-h.done:
+					if herr != nil {
+						err = herr
+					}
+				case <-s.stopped:
+					// A panic ended the loop before it answered.
+					return s.gone()
 				}
 			}
 		} else if l, known := s.leaderRow(); known && l.Holder != s.id {
@@ -440,6 +467,9 @@ func (s *Store) awaitChange(ctx context.Context, lead, seen <-chan struct{}) err
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-s.ctx.Done():
+		return controlstore.ErrClosed
+	case <-s.stopped:
+		// Nobody looks at the database any more.
 		return controlstore.ErrClosed
 	case <-lead:
 	case <-seen:

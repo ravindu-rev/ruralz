@@ -18,6 +18,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/internal/testkit/wspeer"
 )
 
@@ -569,6 +571,36 @@ func TestSessionHopFault(t *testing.T) {
 			if f, ok := await(t, r.fault, "panic").(snapshot.Fault); !ok || f.Value != "boom" || !bytes.Contains(f.Stack, []byte("relay")) {
 				t.Errorf("the session panics with %+v, want the fault of the relay", f)
 			}
+		})
+	}
+}
+
+// TestSessionLoopFault checks a panic of the loop itself: every goroutine of the
+// session ends as with one of a Task, and the panic goes on.
+func TestSessionLoopFault(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		// do has the loop use its clock, which is broken.
+		do func(r *rig)
+		// told is what both peers get, nothing for connections that just end.
+		told Close
+	}{
+		{"as it begins to go away", func(r *rig) { r.owner.away <- "RZ-RT-014" }, Close{Code: CodeInternal}},
+		{"as it closes the hops", func(r *rig) { r.session.End(Both(CodeNormal, "")) }, Close{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var clk *goroutinetest.Clock
+			r := newRig(t, func(o *rigOptions) {
+				o.clock = func(c clock.Clock) clock.Clock {
+					clk = goroutinetest.NewClock(c)
+					return clk
+				}
+			})
+			clk.Break()
+			tt.do(r)
+			r.client.wantGoodbye(tt.told)
+			r.upstream.wantGoodbye(tt.told)
+			goroutinetest.Check(t, goroutine.Recovered(await(t, r.fault, "panic")))
 		})
 	}
 }

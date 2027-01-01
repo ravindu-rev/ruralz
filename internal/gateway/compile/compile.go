@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -32,6 +33,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/websocket"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	gql "github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
 	"github.com/ravindu-rev/ruralz/internal/secret"
@@ -334,38 +337,36 @@ type resources struct {
 }
 
 // release closes every Filter, the supergraphs, the set, what the calls to LLM
-// providers hold and the handles. A Filter whose Close panics is logged, and the
-// rest are still closed.
+// providers hold and the handles. A panic of one is logged, and the rest are
+// still closed.
 func (r *resources) release() {
-	for i := len(r.filters) - 1; i >= 0; i-- {
-		closeContained(r.log, r.filters[i])
+	for _, c := range slices.Backward(r.filters) {
+		r.contain("filter", c.Close)
 	}
 	r.filters = nil
 	for _, c := range r.graphs {
-		_ = c.Close()
+		r.contain("supergraph", c.Close)
 	}
 	r.graphs = nil
 	if r.set != nil {
-		_ = r.set.Close()
+		r.contain("upstreams", r.set.Close)
 		r.set = nil
 	}
 	for _, c := range r.models {
-		_ = c.Close()
+		r.contain("model calls", c.Close)
 	}
 	r.models = nil
-	r.handles.Release()
+	r.contain("state store handles", func() error { r.handles.Release(); return nil })
 	r.handles = manager.Handles{}
 }
 
-// closeContained closes c, logging a panic instead of raising it, so one
-// faulty Filter never keeps the others open.
-func closeContained(log *slog.Logger, c io.Closer) {
-	defer func() {
-		if v := recover(); v != nil {
-			log.Error("a Filter of a discarded snapshot panicked while closing", slog.Any("panic", v))
-		}
-	}()
-	_ = c.Close()
+// contain runs end, which closes part, and logs its panic instead of raising it,
+// so one faulty part never keeps the others open.
+func (r *resources) contain(part string, end func() error) {
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		r.log.Error("a part of a discarded snapshot panicked while closing", append([]any{"part", part}, faultlog.Attrs(f)...)...)
+	})
+	_ = end()
 }
 
 // Compile compiles one Revision. It returns the Compiled snapshot; or,

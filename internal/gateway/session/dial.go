@@ -9,7 +9,6 @@ import (
 	"errors"
 	"io"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
@@ -17,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/gateway/enrollment"
 	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -159,30 +159,27 @@ func reconnectReason(r *controlv1.Reconnect) string {
 // ends. An identity that expired is dialed with all the same: the Node
 // then enrolls again, and Ruralz Control answers when it is reachable.
 func (s *Session) serve(ctx context.Context) ending {
+	var cs controlstream.ClientStream
+	defer func() {
+		if cs != nil {
+			cs.Close()
+		}
+	}()
+	work, ctx := goroutine.NewGroup(ctx)
+	defer work.Stop() // nothing sends on a closed stream
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	st := s.next(ctx, cancel)
 	if st == nil {
 		return ending{}
 	}
-	var wg sync.WaitGroup
-	var cs controlstream.ClientStream
-	defer func() {
-		s.mu.Lock()
-		s.stream = nil
-		s.mu.Unlock()
-		cancel()
-		wg.Wait() // nothing sends on a closed stream
-		if cs != nil {
-			cs.Close()
-		}
-	}()
+	defer s.noStream()
 	if st.id.Expired(s.clk.Now()) {
 		s.enroll(wantAccepted)
 	}
-	wg.Go(func() { st.send(ctx) })
+	work.Go(func() { st.send(ctx) })
 	if st.at == second {
-		wg.Go(func() { st.askFirst(ctx) })
+		work.Go(func() { st.askFirst(ctx) })
 	}
 	open, err := s.cfg.Addresses.list[st.at].Client.Open(ctx, s.hello(st.id))
 	if err != nil {
@@ -209,19 +206,17 @@ func (s *Session) next(ctx context.Context, cancel context.CancelFunc) *stream {
 	return s.stream
 }
 
+// noStream notes that the stream ended.
+func (s *Session) noStream() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stream = nil
+}
+
 // established notes the first message Ruralz Control sent on a stream: the
 // Node is attached, and its identity accepted.
 func (s *Session) established(ctx context.Context, st *stream) {
-	s.mu.Lock()
-	again, since := s.retrying, s.since
-	s.attached, s.retrying, s.since = true, false, time.Time{}
-	if s.want == wantAccepted {
-		s.want = wantNone
-	}
-	s.degradedLocked(false)
-	s.reachedLocked(st)
-	s.cfg.Addresses.established()
-	s.mu.Unlock()
+	again, since := s.attach(st)
 	if again {
 		count(s.cfg.Metrics.Reconnected)
 	}
@@ -229,6 +224,22 @@ func (s *Session) established(ctx context.Context, st *stream) {
 		catalog.KeyNodeID, st.id.NodeID.String(), catalog.KeyCluster, st.id.Cluster, "after", s.clk.Since(since).String())
 	s.loader.SourceAnswered()
 	notify(st.owed)
+}
+
+// attach notes that Ruralz Control answered on st. It returns whether a stream
+// or an attempt came before it, and since when the Node was not attached.
+func (s *Session) attach(st *stream) (again bool, since time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	again, since = s.retrying, s.since
+	s.attached, s.retrying, s.since = true, false, time.Time{}
+	if s.want == wantAccepted {
+		s.want = wantNone
+	}
+	s.degradedLocked(false)
+	s.reachedLocked(st)
+	s.cfg.Addresses.established()
+	return again, since
 }
 
 // reachedLocked drops the wish to dial at once that a SIGHUP left while st
@@ -245,6 +256,7 @@ func (s *Session) reachedLocked(st *stream) {
 // lost notes a stream that ended, or an attempt that established none.
 func (s *Session) lost(e ending) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.retrying = s.retrying || !e.left || e.established
 	if s.attached {
 		s.attached, s.since = false, s.clk.Now()
@@ -252,7 +264,6 @@ func (s *Session) lost(e ending) {
 			s.degradedLocked(true)
 		}
 	}
-	s.mu.Unlock()
 	if !e.established && !e.left {
 		count(s.cfg.Metrics.Failed)
 	}

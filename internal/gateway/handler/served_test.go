@@ -133,6 +133,10 @@ func newServed(t *testing.T, replace map[v1alpha1.PolicyType]filter.Factory, ans
 	}
 	stores := manager.New(t.Context(), manager.Config{Deps: statestore.Deps{Clock: n.clk}, Openers: manager.Openers{Memory: memory.Open}})
 	t.Cleanup(func() { _ = stores.Close(context.Background()) })
+	graphs := graphql.EngineConfig{Clock: n.clk, Budget: n.budget, Units: n.units, Logger: slog.New(n.logs)}
+	if o.sessions != nil {
+		graphs.Clock = o.sessions(n.clk)
+	}
 	replayer, err := replay.New(replay.Deps{
 		Snapshots: n.holder, Units: n.units, Exchanges: n.exchanges, Executor: n.executor, Tracer: n.tracer, Clock: n.clk,
 	})
@@ -147,7 +151,7 @@ func newServed(t *testing.T, replace map[v1alpha1.PolicyType]filter.Factory, ans
 			Bodies: n.budget, Brokers: o.brokers, Log: slog.New(n.logs),
 		}),
 		Composition: composition.New(composition.Deps{Clock: n.clk, Budget: n.budget, Units: n.units, Decoder: tools.cel}),
-		GraphQL:     graphql.NewEngine(t.Context(), graphql.EngineConfig{Clock: n.clk, Budget: n.budget, Units: n.units, Logger: slog.New(n.logs)}),
+		GraphQL:     graphql.NewEngine(t.Context(), graphs),
 		Meter:       n.meter, Clock: n.clk, Rand: lowDraws{}, Replayer: replayer,
 		HasConsumer: func(p v1alpha1.UpstreamProtocol) bool { return o.brokers[p] != nil },
 	})

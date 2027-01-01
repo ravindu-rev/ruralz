@@ -4,15 +4,12 @@
 package listener
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
 	"io"
-	"log/slog"
 	"net"
 	"net/netip"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -22,6 +19,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
 	"github.com/ravindu-rev/ruralz/internal/gateway/reuseport"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -53,7 +51,7 @@ func newFakeDevices() *fakeDevices {
 
 func (d *fakeDevices) Serve(ctx context.Context, rec *Conn, conn net.Conn) {
 	if d.faulty.Load() {
-		panic("a fault with this device")
+		goroutinetest.Panic()
 	}
 	d.wg.Add(1)
 	defer d.wg.Done()
@@ -559,13 +557,14 @@ func TestCloseCutsDevices(t *testing.T) {
 }
 
 // TestDevicePanicEndsItsConnection: a panic over one device closes its connection,
-// gives its place back and leaves the listener serving.
+// gives its place back and leaves the listener serving. The log has the type and the
+// stack of the panic, and not its value, which may hold a part of what the device sent.
 func TestDevicePanicEndsItsConnection(t *testing.T) {
 	d, m := newFakeDevices(), newFakeMetrics()
-	var log bytes.Buffer
+	logger, log := goroutinetest.NewLog()
 	l := mqttListener(1)
 	l.Metrics = m.m
-	h := newHarness(t, serving(d), func(o *Options) { o.Logger = slog.New(slog.NewTextHandler(&log, nil)) })
+	h := newHarness(t, serving(d), func(o *Options) { o.Logger = logger })
 	h.activate(t, snap(l), nil)
 	addr := h.addr(t, "devices")
 	d.faulty.Store(true)
@@ -578,9 +577,7 @@ func TestDevicePanicEndsItsConnection(t *testing.T) {
 		t.Error("the next device got no answer")
 	}
 	_ = h.set.Close()
-	if s := log.String(); !strings.Contains(s, "listener device connection panicked") || !strings.Contains(s, "a fault with this device") {
-		t.Errorf("the log has no record of the panic: %s", s)
-	}
+	log.Fault(t, "listener device connection panicked", "listener=devices")
 }
 
 // TestDevicesNeeded: a Revision with a listener of devices is refused by a Set that

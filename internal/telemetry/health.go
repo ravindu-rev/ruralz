@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -71,7 +72,7 @@ func (h *exportHealth) record(sig signal, err error) {
 		}
 		if h.lastWarn[sig].IsZero() || now.Sub(h.lastWarn[sig]) >= h.interval {
 			h.lastWarn[sig] = now
-			h.log.Warn("OTLP export failed", slog.String("signal", sig.String()), slog.Any("error", err))
+			h.log.Warn("OTLP export failed", append([]any{"signal", sig.String(), catalog.KeyError, err}, faultlog.Of(err)...)...)
 		}
 	}
 	h.update(now)

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 // interval is the T5 unit's WatchdogSec=30s.
@@ -363,14 +364,56 @@ func TestWatchdogProbePanicIsAFailure(t *testing.T) {
 	var calls atomic.Int64
 	d := runDog(t, Part{Name: "admin", Probe: func(context.Context) error {
 		calls.Add(1)
-		panic("admin probe broke")
+		goroutinetest.Panic()
+		return nil
 	}})
-	waitFor(t, "the panic record", func() bool { return d.logs.count("ERROR", "watchdog probe panicked", "part=admin") == 1 })
+	waitFor(t, "the panic record", func() bool {
+		return d.logs.count("ERROR", "watchdog probe panicked", "part=admin", "panic_type=string", goroutinetest.Place) == 1
+	})
 	d.settle(t, "admin")
 	d.tick(t)
 	waitFor(t, "the second probe", func() bool { return calls.Load() == 2 })
 	d.settle(t, "admin")
 	d.wantPings(t)
+}
+
+// TestWatchdogFault checks a panic where the Watchdog takes the result of a
+// probe: it goes on in Run once the other probes have ended
+// (docs/architecture/03-data-plane.md "Goroutines").
+func TestWatchdogFault(t *testing.T) {
+	fake := clocktest.New(time.Unix(0, 0))
+	clk := goroutinetest.NewClock(fake)
+	started, answer := make(chan struct{}, 2), make(chan struct{})
+	var ended atomic.Bool
+	w, err := NewWatchdog(WatchdogOptions{
+		Notifier: &fakePinger{clk: fake}, Interval: interval, Clock: clk,
+		Parts: []Part{
+			{Name: "admin", Probe: func(context.Context) error {
+				started <- struct{}{}
+				<-answer
+				return nil
+			}},
+			{Name: "retirer", Probe: func(ctx context.Context) error {
+				started <- struct{}{}
+				<-ctx.Done()
+				ended.Store(true)
+				return ctx.Err()
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := goroutinetest.Run(t, "Run", func() { _ = w.Run(t.Context()) })
+	for range 2 {
+		recv(t, "a probe", started)
+	}
+	clk.Break()
+	close(answer)
+	goroutinetest.Check(t, run())
+	if !ended.Load() {
+		t.Error("Run ended before the other probe")
+	}
 }
 
 // TestWatchdogRunWaitsForItsProbes checks that Run ends its probes and

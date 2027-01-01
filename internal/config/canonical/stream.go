@@ -6,10 +6,10 @@ package canonical
 import (
 	"context"
 	"errors"
-	"sync"
 	"sync/atomic"
 
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // streamChunk is how many consecutive resources make one unit of decode
@@ -76,7 +76,7 @@ func (d *Decoder) stream(ctx context.Context, in *input, r *run, y *yielder) (do
 	var (
 		cur      *chunk
 		work     chan *chunk
-		wg       sync.WaitGroup
+		wg       goroutine.Group
 		ps       panics
 		own      = d.newChecker(in, r, y)
 		canceled error

@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"runtime/debug"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
@@ -18,7 +17,10 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/lkg"
 	"github.com/ravindu-rev/ruralz/internal/gateway/readiness"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
+	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/source"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/signing"
@@ -130,17 +132,14 @@ func (l *Loader) activate(ctx context.Context, c *candidate) (ok bool) {
 		sws       []Switch
 		published bool
 	)
-	defer func() {
-		if v := recover(); v != nil {
-			stack := debug.Stack()
-			abortAll(sws)
-			if cmp != nil && !published {
-				cmp.Discard()
-			}
-			l.reject(ctx, c, withWarnings(c, faultRejection(c.digest, fmt.Errorf("panic: %v", v), stack)))
-			ok = false
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		abortAll(sws)
+		if cmp != nil && !published {
+			cmp.Discard()
 		}
-	}()
+		l.reject(ctx, c, withWarnings(c, faultRejection(c.digest, f.Err(), f.Stack)))
+		ok = false
+	})
 
 	// Steps 7, 9 and 10.
 	l.mu.Lock()
@@ -189,47 +188,22 @@ func (l *Loader) activate(ctx context.Context, c *candidate) (ok bool) {
 
 	// Step 4 of Activation: one atomic pointer store.
 	snap, owed := cmp.Snapshot(), l.needsOf(c, cmp)
-	l.mu.Lock()
-	if l.stopped {
-		l.mu.Unlock()
-		abortAll(sws)
-		cmp.Discard()
-		return false
+	var held []Switch
+	if deferred {
+		held = sws
 	}
-	if l.cfg.Meter != nil && snap.Metrics != nil {
-		snap.Binding = l.cfg.Meter.Bind(snap.Metrics)
-	}
-	if l.cfg.Control != nil {
-		snap.Rollout = l.cfg.Control.Rollouts.Handle(c.assignment.RolloutID)
-	}
-	_, perr := l.cfg.Holder.Publish(snap)
-	if perr != nil {
-		l.mu.Unlock()
+	prev, err := l.publish(c, snap, owed, held, &published)
+	if err != nil {
 		if snap.Binding != nil {
 			snap.Binding.Release()
 		}
 		abortAll(sws)
 		cmp.Discard()
-		l.unpublished(ctx, c, perr)
+		if !errors.Is(err, errStopped) {
+			l.unpublished(ctx, c, err)
+		}
 		return false
 	}
-	published = true
-	prev := l.active
-	l.active, l.origin, l.needs = c.res.Validated.Revision, c.origin, owed
-	l.seqMark, l.seqWritten = c.seqMark, false
-	if c.seqMark != nil {
-		l.cfg.LKG.Hold(*c.seqMark)
-	}
-	if l.next != nil && l.next.digest == c.digest && l.next.delivery == nil {
-		l.next = nil
-	}
-	if deferred {
-		l.held = sws
-	}
-	l.servedLocked(c, snap.Rollout)
-	l.setLKGBootLocked(c.origin == OriginLastKnownGood && !l.answered)
-	l.setHeaderLimitCappedLocked(snap.Gateway.Limits.HeaderLimitCapped)
-	l.mu.Unlock()
 	cmp.Activate()
 
 	var unbound []readiness.Issue
@@ -256,6 +230,45 @@ func (l *Loader) activate(ctx context.Context, c *candidate) (ok bool) {
 	// Step 6: the candidate, which file mode promotes to Last-Known-Good.
 	l.writeLKG(ctx)
 	return true
+}
+
+// publish makes snap, compiled from c, the active snapshot, and sets published
+// as soon as it is. It returns the Revision that was active, and the error of the
+// retirer or errStopped when snap is not published. owed is what a restart needs
+// for the Revision, and held the switches that a handover successor commits
+// later.
+func (l *Loader) publish(c *candidate, snap *snapshot.Snapshot, owed needs, held []Switch, published *bool) (prev revision.Revision, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.stopped {
+		return revision.Revision{}, errStopped
+	}
+	if l.cfg.Meter != nil && snap.Metrics != nil {
+		snap.Binding = l.cfg.Meter.Bind(snap.Metrics)
+	}
+	if l.cfg.Control != nil {
+		snap.Rollout = l.cfg.Control.Rollouts.Handle(c.assignment.RolloutID)
+	}
+	if _, err := l.cfg.Holder.Publish(snap); err != nil {
+		return revision.Revision{}, err
+	}
+	*published = true
+	prev = l.active
+	l.active, l.origin, l.needs = c.res.Validated.Revision, c.origin, owed
+	l.seqMark, l.seqWritten = c.seqMark, false
+	if c.seqMark != nil {
+		l.cfg.LKG.Hold(*c.seqMark)
+	}
+	if l.next != nil && l.next.digest == c.digest && l.next.delivery == nil {
+		l.next = nil
+	}
+	if held != nil {
+		l.held = held
+	}
+	l.servedLocked(c, snap.Rollout)
+	l.setLKGBootLocked(c.origin == OriginLastKnownGood && !l.answered)
+	l.setHeaderLimitCappedLocked(snap.Gateway.Limits.HeaderLimitCapped)
+	return prev, nil
 }
 
 // failed rejects c after an activation step failed with findings ds or
@@ -483,26 +496,36 @@ func (l *Loader) writeLKG(ctx context.Context) {
 	if lock == nil || stopped || rev.Digest.IsZero() {
 		return
 	}
-	var err error
-	if mark != nil && !markDone {
-		if err = l.cfg.LKG.WriteMark(lock, *mark); err == nil {
+	err := l.tryWrite(func() error {
+		if mark != nil && !markDone {
+			if err := l.cfg.LKG.WriteMark(lock, *mark); err != nil {
+				return err
+			}
 			l.mu.Lock()
 			if l.seqMark == mark {
 				l.seqWritten = true
 			}
 			l.mu.Unlock()
 		}
-	}
-	if err == nil {
-		err = l.keep(ctx)
-	}
-	if err == nil {
-		err = l.cfg.LKG.Write(lock, rev, true)
-	}
+		if err := l.keep(ctx); err != nil {
+			return err
+		}
+		return l.cfg.LKG.Write(lock, rev, true)
+	})
 	l.wroteLKG(ctx, rev.Digest, err, func() {
 		l.lkgCandidate, l.lkgPointer = rev.Digest, rev.Digest
 		l.metrics.RevisionInfo("lkg", rev.Digest.Short())
 	})
+}
+
+// tryWrite runs write, one write of what lkg/ owes. A panic of it is a failed
+// write, which the Node does without until the next one.
+func (l *Loader) tryWrite(write func() error) error {
+	err := goroutine.Try(write)
+	if _, ok := errors.AsType[goroutine.Fault](err); ok {
+		l.cfg.LKG.WriteFailed()
+	}
+	return err
 }
 
 // wroteLKG records how a write of d under lkg/ ended: done runs under
@@ -522,8 +545,10 @@ func (l *Loader) wroteLKG(ctx context.Context, d revision.Digest, err error, don
 		l.lkgFailures++
 		wait := lkg.RetryDelay(l.lkgFailures)
 		l.lkgDue = now.Add(wait)
-		l.log.WarnContext(ctx, "Last-Known-Good write failed", catalog.KeyRevision, d.Short(),
-			catalog.KeyError, err.Error(), catalog.KeyReason, catalog.ReasonLKGWriteFailed.String(), "retry_in", wait.String())
+		l.log.WarnContext(ctx, "Last-Known-Good write failed", append([]any{
+			catalog.KeyRevision, d.Short(),
+			catalog.KeyError, err.Error(), catalog.KeyReason, catalog.ReasonLKGWriteFailed.String(), "retry_in", wait.String(),
+		}, faultlog.Of(err)...)...)
 	}
 }
 

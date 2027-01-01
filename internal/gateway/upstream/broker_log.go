@@ -8,6 +8,8 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/logsink"
 )
@@ -68,10 +70,26 @@ func newRefusals(m *Manager, name string) *refusals {
 			return
 		}
 		m.log.Warn(msgBrokerRefuses, attrs...)
-	})
+	}, m.faults.Fail)
 }
 
 // refused counts a message, or a connection, that was refused with e.
 func (b *broker) refused(e *messaging.Error) {
 	b.refusals.Add(refusalKind{kind: e.Kind, reason: e.Reason}, e)
 }
+
+// panics log what the clients that publish to one Upstream panic with, by the type of the
+// value, as refusals do: a client can panic at every message.
+type panics = logsink.Repeats[string, goroutine.Fault]
+
+// newPanics returns the panics of the named Upstream. A line has the stack of the last one,
+// and not the value, since that could hold a part of a message
+// (docs/architecture/03-data-plane.md "Faults").
+func newPanics(m *Manager, name string) *panics {
+	return logsink.NewRepeats(m.clk, func(_ string, f goroutine.Fault, n int) {
+		m.log.Error(msgBrokerPanic, append(append([]any{catalog.KeyUpstream, name}, faultlog.Attrs(f)...), catalog.KeyCount, n)...)
+	}, m.faults.Fail)
+}
+
+// panicked counts a panic of a client of the Upstream, whatever becomes of its connection.
+func (b *broker) panicked(f goroutine.Fault) { b.panics.Add(f.Type(), f) }

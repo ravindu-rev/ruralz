@@ -17,6 +17,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/backupstream"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/contentdir"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/ulid"
 )
 
@@ -56,7 +57,10 @@ type RestoreConfig struct {
 // schema there, or it holds a Control Store. It changes nothing.
 func CheckVacant(ctx context.Context, url func() (string, error)) error {
 	clk := clock.Real()
-	db, err := openDatabase(ctx, url, migrations(), clk)
+	// A panic while a connection opens goes on here, once the others are closed.
+	var opening goroutine.Group
+	defer opening.Wait()
+	db, err := openDatabase(ctx, url, migrations(), clk, opening.Fail)
 	if err != nil {
 		return err
 	}
@@ -95,8 +99,11 @@ func Restore(ctx context.Context, r io.Reader, cfg RestoreConfig) (controlstore.
 		cfg.migrations = migrations()
 	}
 	t := &restoreTarget{cfg: cfg, db: cfg.tables}
+	// A panic while a connection opens goes on here, once the restore is undone.
+	var opening goroutine.Group
+	defer opening.Wait()
 	if t.db == nil {
-		db, err := openDatabase(ctx, cfg.URL, cfg.migrations, cfg.waits)
+		db, err := openDatabase(ctx, cfg.URL, cfg.migrations, cfg.waits, opening.Fail)
 		if err != nil {
 			return fail(err)
 		}

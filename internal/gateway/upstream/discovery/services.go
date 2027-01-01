@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -14,7 +15,10 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/kube"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
 // SliceReader reads and follows the EndpointSlices of Services through the
@@ -44,6 +48,8 @@ type ServicesOptions struct {
 	// Rand draws the backoff; it must be safe for concurrent use. nil means
 	// the math/rand/v2 global source.
 	Rand rand.Source
+	// Log has the stack of a list or a watch that panicked; nil logs nothing.
+	Log *slog.Logger
 }
 
 // Services holds the EndpointSlice watches of the Node's kubernetes
@@ -56,6 +62,7 @@ type Services struct {
 	reason error // why slices is nil
 	clk    clock.Clock
 	rnd    rand.Source
+	log    *slog.Logger
 	wake   chan struct{}
 
 	mu      sync.Mutex
@@ -75,7 +82,7 @@ func (n serviceName) String() string { return n.namespace + "/" + n.name }
 // NewServices returns Services that follow nothing yet; Run does.
 func NewServices(o ServicesOptions) *Services {
 	s := &Services{
-		slices: o.Slices, reason: o.Unavailable, clk: o.Clock, rnd: o.Rand,
+		slices: o.Slices, reason: o.Unavailable, clk: o.Clock, rnd: o.Rand, log: logger(o.Log),
 		wake: make(chan struct{}, 1), watches: map[serviceName]*serviceWatch{},
 	}
 	if s.slices == nil && s.reason == nil {
@@ -96,16 +103,11 @@ func (s *Services) Run(ctx context.Context) {
 	if s.slices == nil {
 		return
 	}
-	var wg sync.WaitGroup
-	defer wg.Wait()
+	follows, ctx := goroutine.NewGroup(ctx)
+	defer follows.Stop()
 	runs := map[*serviceWatch]context.CancelFunc{}
-	defer func() {
-		for _, stop := range runs {
-			stop()
-		}
-	}()
 	for {
-		s.sync(ctx, &wg, runs)
+		s.sync(ctx, follows, runs)
 		select {
 		case <-ctx.Done():
 			return
@@ -115,7 +117,7 @@ func (s *Services) Run(ctx context.Context) {
 }
 
 // sync starts the watches that are ready and stops those no source uses.
-func (s *Services) sync(ctx context.Context, wg *sync.WaitGroup, runs map[*serviceWatch]context.CancelFunc) {
+func (s *Services) sync(ctx context.Context, follows *goroutine.Group, runs map[*serviceWatch]context.CancelFunc) {
 	s.mu.Lock()
 	keep := make(map[*serviceWatch]bool, len(s.watches))
 	for _, w := range s.watches {
@@ -130,7 +132,7 @@ func (s *Services) sync(ctx context.Context, wg *sync.WaitGroup, runs map[*servi
 		}
 		wctx, stop := context.WithCancel(ctx)
 		runs[w] = stop
-		wg.Go(func() { w.run(wctx) })
+		follows.Go(func() { w.run(wctx) })
 	}
 	for w, stop := range runs {
 		if !keep[w] {
@@ -293,7 +295,7 @@ func (w *serviceWatch) snapshot() (serviceState, <-chan struct{}) {
 // load lists the Service unless something is known of it already, a
 // failure included, so that the sources compiled together cost one list
 // and a Service whose watch retries costs none. The watch starts from what
-// the list returned.
+// the list returned. A list that panics is one that failed.
 func (w *serviceWatch) load(ctx context.Context) {
 	if w.hub.slices == nil {
 		return
@@ -309,7 +311,15 @@ func (w *serviceWatch) load(ctx context.Context) {
 		w.from(kube.Start{Failures: 1})
 		return
 	}
-	s, state, more, err := w.hub.slices.List(ctx, w.name.namespace, w.name.name)
+	var (
+		s     []kube.EndpointSlice
+		state string
+		more  bool
+	)
+	err := w.try(ctx, func() (err error) {
+		s, state, more, err = w.hub.slices.List(ctx, w.name.namespace, w.name.name)
+		return err
+	})
 	if ctx.Err() != nil {
 		return
 	}
@@ -323,6 +333,17 @@ func (w *serviceWatch) load(ctx context.Context) {
 	w.from(kube.Start{State: state})
 }
 
+// try makes the request f, whose panic is the error of a request that failed
+// (docs/architecture/03-data-plane.md "Goroutines"), and logs the panic.
+func (w *serviceWatch) try(ctx context.Context, f func() error) error {
+	err := goroutine.Try(f)
+	if stack := faultlog.Of(err); stack != nil {
+		err = fmt.Errorf("the EndpointSlices of Service %s: %w", w.name, err)
+		w.hub.log.ErrorContext(ctx, msgPanic, append([]any{catalog.KeyError, err}, stack...)...)
+	}
+	return err
+}
+
 // from sets where the first Follow begins.
 func (w *serviceWatch) from(s kube.Start) {
 	w.mu.Lock()
@@ -330,28 +351,54 @@ func (w *serviceWatch) from(s kube.Start) {
 	w.start = s
 }
 
-// run follows the Service until ctx ends. A Follow goes on until the
-// answer needs another list (recheckLocked), which the next one makes.
+// run follows the Service until ctx ends.
 func (w *serviceWatch) run(ctx context.Context) {
 	for ctx.Err() == nil {
-		rctx, end := context.WithCancel(ctx)
-		w.mu.Lock()
-		start := w.start
-		w.start = kube.Start{Latest: true}
-		w.endRound = end
-		if start.State != "" {
-			// What the first list found may need another; a Follow that
-			// begins with a list schedules by its answer.
-			w.recheckLocked()
-		}
-		w.mu.Unlock()
-		w.hub.slices.Follow(rctx, w.name.namespace, w.name.name, start, w.backoff, w)
-		w.mu.Lock()
-		w.stopRecheckLocked()
-		w.endRound = nil
-		w.mu.Unlock()
-		end()
+		w.follow(ctx)
 	}
+}
+
+// follow follows the Service until ctx ends or the answer needs another list
+// (recheckLocked), which the next Follow makes. One that panics has failed, as
+// a watch that broke off has: what is known of the Service stays, and the next
+// Follow, which lists it again, waits for the backoff.
+func (w *serviceWatch) follow(ctx context.Context) {
+	ctx, end := context.WithCancel(ctx)
+	defer end()
+	start := w.startRound(end)
+	defer w.stopRound()
+	err := w.try(ctx, func() error {
+		w.hub.slices.Follow(ctx, w.name.namespace, w.name.name, start, w.backoff, w)
+		return nil
+	})
+	if err != nil {
+		w.Failed(err)
+		st, _ := w.snapshot()
+		_ = w.hub.clk.Sleep(ctx, w.backoff(st.failures))
+	}
+}
+
+// startRound returns where the Follow begins that end ends.
+func (w *serviceWatch) startRound(end context.CancelFunc) kube.Start {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	start := w.start
+	w.start = kube.Start{Latest: true}
+	w.endRound = end
+	if start.State != "" {
+		// What the first list found may need another; a Follow that
+		// begins with a list schedules by its answer.
+		w.recheckLocked()
+	}
+	return start
+}
+
+// stopRound is called once a Follow is over.
+func (w *serviceWatch) stopRound() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.stopRecheckLocked()
+	w.endRound = nil
 }
 
 // backoff is the full-jitter delay after the n-th failure in a row.

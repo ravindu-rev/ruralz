@@ -21,6 +21,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // read returns the records of the entries in p, unpacked.
@@ -349,7 +350,7 @@ func TestAnyByteWrong(t *testing.T) {
 				func() {
 					defer func() {
 						if v := recover(); v != nil {
-							t.Errorf("%s with %#x as byte %d: %v", name, x, i, fault(v))
+							t.Errorf("%s with %#x as byte %d: %v", name, x, i, goroutine.Recovered(v))
 						}
 					}()
 					got, _ := read(bad)

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 // epoch is when the tests start.
@@ -205,10 +206,13 @@ func (p *pod) dials() []string {
 	return append([]string(nil), p.dialed...)
 }
 
-// volume and join start the pod's init containers.
-func (p *pod) volume() *command {
-	return start(p.t, p.environment(), "volume", "--marker", p.marker, "--peers", "peers.edge.svc", "--state", p.state, "--termination-log", p.message)
+// volumeArgs is the command of the pod's first init container.
+func (p *pod) volumeArgs() []string {
+	return []string{"volume", "--marker", p.marker, "--peers", "peers.edge.svc", "--state", p.state, "--termination-log", p.message}
 }
+
+// volume and join start the pod's init containers.
+func (p *pod) volume() *command { return start(p.t, p.environment(), p.volumeArgs()...) }
 
 func (p *pod) join() *command {
 	return start(p.t, p.environment(), "join", "--tokens", p.tokens, "--state", p.state, "--termination-log", p.message)
@@ -327,6 +331,76 @@ func TestRunOutsideKubernetes(t *testing.T) {
 	if code != ExitFailure || !strings.Contains(stdout.String(), "not running in a Kubernetes Pod") || stderr.String() != "" {
 		t.Errorf("exit code %d, log %q, stderr %q", code, stdout.String(), stderr.String())
 	}
+}
+
+// brokenOutput is a standard output whose writes panic.
+type brokenOutput struct{}
+
+func (brokenOutput) Write([]byte) (int, error) {
+	goroutinetest.Panic()
+	return 0, nil
+}
+
+// TestCommandFault: a command that panics is one that failed, with the type and the
+// stack of the panic in its log. A panic of the worker of the log ends the command that
+// runs, and a panic before the log starts ends it at once: both go to stderr. Neither
+// has the value of the panic, which may hold a part of a secret.
+func TestCommandFault(t *testing.T) {
+	t.Run("the command", func(t *testing.T) {
+		p := newPod(t, "control-0")
+		p.lookup = func(string) ([]netip.Addr, error) {
+			goroutinetest.Panic()
+			return nil, nil
+		}
+		c := p.volume()
+		c.ends(ExitFailure)
+		for _, want := range []string{`"msg":"command failed"`, `"error":"panicked with a value of type string"`, `"panic_type":"string"`, goroutinetest.Place} {
+			if got := strings.Count(c.stdout.String(), want); got != 1 {
+				t.Errorf("the log holds %s %d times, want once:\n%s", want, got, c.stdout)
+			}
+		}
+		goroutinetest.NoValue(t, "the log", c.stdout.String())
+		if got := c.stderr.String(); got != "" {
+			t.Errorf("stderr is %q, want nothing beside the log", got)
+		}
+	})
+
+	t.Run("the worker of the log", func(t *testing.T) {
+		p := newPod(t, "control-0")
+		// The command logs that it waits for this file, and waits.
+		config, err := json.Marshal(map[string]string{"keyEncryptionKeyFile": filepath.Join(p.files, "key")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.write(p.config, string(config))
+		var stderr output
+		code := ExitOK
+		ended := goroutinetest.Run(t, "the command", func() {
+			code = run(t.Context(), p.volumeArgs(), brokenOutput{}, &stderr, p.environment())
+		})
+		if fault := ended(); fault != nil {
+			t.Fatalf("the panic went on outside the command: %v", fault)
+		}
+		got := stderr.String()
+		if code != ExitFailure || strings.Count(got, "ruralz-control-kube: panicked with a value of type string\n") != 1 || !strings.Contains(got, goroutinetest.Place) {
+			t.Errorf("exit code %d, stderr %q; want %d and the panic with its stack, once", code, got, ExitFailure)
+		}
+		goroutinetest.NoValue(t, "stderr", got)
+	})
+
+	t.Run("before the log", func(t *testing.T) {
+		p := newPod(t, "control-0")
+		env := p.environment()
+		env.getenv = func(string) string {
+			goroutinetest.Panic()
+			return ""
+		}
+		c := start(t, env, p.volumeArgs()...)
+		c.ends(ExitFailure)
+		if got := c.stderr.String(); !strings.Contains(got, goroutinetest.Place) || c.stdout.String() != "" {
+			t.Errorf("stderr %q, log %q; want the stack of the panic on stderr", got, c.stdout)
+		}
+	})
 }
 
 // TestRunProcess: Run reads the process's own environment.

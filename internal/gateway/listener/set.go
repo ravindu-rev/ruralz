@@ -25,6 +25,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
 	"github.com/ravindu-rev/ruralz/internal/gateway/reuseport"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -108,7 +109,8 @@ type Set struct {
 	errLog *slog.Logger
 	errH   slog.Handler
 
-	wg sync.WaitGroup
+	// running are the goroutines of the Set.
+	running goroutine.Group
 
 	// hosts are the hosts each listener binds, Options.Hosts or the one
 	// empty host of every interface.
@@ -222,6 +224,16 @@ func checkHosts(hosts []string) ([]string, error) {
 		seen[a] = true
 	}
 	return slices.Clone(hosts), nil
+}
+
+// Run returns when ctx ends, and panics as soon as a goroutine of the Set did,
+// such as an accept loop, whose listener then takes no connection any more: the
+// supervisor drains the Node (docs/architecture/03-data-plane.md
+// "Goroutines"). A panic in the work on one connection ends that connection
+// and goes no further.
+func (s *Set) Run(ctx context.Context) error {
+	s.running.Watch(ctx)
+	return nil
 }
 
 // stripe returns the stripe of a new connection.
@@ -608,8 +620,7 @@ func (s *Set) startLocked(ep *endpoint) error {
 		ep.group.Store(s.newGroupLocked(ep))
 	}
 	for _, sk := range ep.socks {
-		s.wg.Add(1)
-		go sk.acceptLoop()
+		s.running.Go(sk.acceptLoop)
 	}
 	s.log.Info("listener serving", catalog.KeyListener, ep.key.Name)
 	if ep.quic != nil {
@@ -677,9 +688,7 @@ func (s *Set) replaceGroupsLocked(ep *endpoint) {
 func (s *Set) lingerLocked(ep *endpoint) {
 	s.lingering[ep] = struct{}{}
 	t := s.clk.NewTimer(Linger)
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	s.running.Go(func() {
 		defer t.Stop()
 		select {
 		case <-t.C():
@@ -688,7 +697,7 @@ func (s *Set) lingerLocked(ep *endpoint) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.stopLocked(context.Background(), ep, true)
-	}()
+	})
 }
 
 // stopLocked closes ep's sockets once, which closes their dispatching
@@ -788,8 +797,7 @@ func (s *Set) newGroupLocked(ep *endpoint) *shardGroup {
 		}
 		g.shards[i] = sv
 		s.servers[sv] = struct{}{}
-		s.wg.Add(1)
-		go s.serve(sv)
+		s.running.Go(func() { s.serve(sv) })
 	}
 	return g
 }
@@ -805,13 +813,7 @@ func (s *Set) shutdownGroupLocked(ctx context.Context, g *shardGroup) {
 // closes with it, so the dispatching listener never waits on a shard that
 // stopped serving.
 func (s *Set) serve(sv *server) {
-	defer s.wg.Done()
 	defer func() { _ = sv.ln.Close() }()
-	defer func() {
-		if v := recover(); v != nil {
-			s.log.Error("listener server panicked", catalog.KeyListener, sv.ep.key.Name, catalog.KeyError, fmt.Sprint(v))
-		}
-	}()
 	if err := sv.http.Serve(sv.ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		s.log.Error("listener server stopped", catalog.KeyListener, sv.ep.key.Name, catalog.KeyError, err.Error())
 	}
@@ -842,9 +844,7 @@ func (s *Set) shutdownLocked(ctx context.Context, sv *server) {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	sv.cancel = cancel
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	s.running.Go(func() {
 		defer close(sv.done)
 		defer cancel()
 		if err := srv.Shutdown(ctx); err != nil {
@@ -857,7 +857,7 @@ func (s *Set) shutdownLocked(ctx context.Context, sv *server) {
 			sv.quic.live--
 			s.settleQUICLocked(sv.quic)
 		}
-	}()
+	})
 }
 
 // reportHopsLocked reports the http and mqtt listeners as cleartext client hops.
@@ -1101,20 +1101,11 @@ func (s *Set) endpointsLocked() []*endpoint {
 // it waits until every connection has ended or ctx is done; then it closes
 // the remaining connections and returns ctx's error.
 func (s *Set) Shutdown(ctx context.Context) error {
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return ErrStopped
+	done, err := s.shutdownAll(ctx)
+	if err != nil {
+		return err
 	}
-	s.stopAllLocked(ctx, true)
-	done := make([]chan struct{}, 0, len(s.servers))
-	for sv := range s.servers {
-		s.shutdownLocked(ctx, sv)
-		done = append(done, sv.done)
-	}
-	s.mu.Unlock()
 	// The shards shut down meanwhile, each on a goroutine of its own.
-	var err error
 	if s.opts.Devices != nil {
 		if err = s.opts.Devices.Shutdown(ctx); err != nil {
 			s.cutDevices()
@@ -1140,31 +1131,55 @@ func (s *Set) Shutdown(ctx context.Context) error {
 	return err
 }
 
+// shutdownAll closes every socket, starts the shutdown of every Server shard
+// and returns the channel of each that is closed when it stopped; ErrStopped
+// after Close.
+func (s *Set) shutdownAll(ctx context.Context) ([]chan struct{}, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, ErrStopped
+	}
+	s.stopAllLocked(ctx, true)
+	done := make([]chan struct{}, 0, len(s.servers))
+	for sv := range s.servers {
+		s.shutdownLocked(ctx, sv)
+		done = append(done, sv.done)
+	}
+	return done, nil
+}
+
 // Close stops everything at once: sockets close, Servers close with their
 // connections, as do the connections of devices, and Close waits for every
 // goroutine the Set started, a
 // handshake still running included (net/http bounds it by
 // ReadHeaderTimeout). It is idempotent.
 func (s *Set) Close() error {
-	s.mu.Lock()
-	if !s.closed {
-		s.closed = true
-		s.cutDevices()
-		s.stopAllLocked(context.Background(), false)
-		for sv := range s.servers {
-			if sv.cancel != nil {
-				sv.cancel()
-			}
-			_ = sv.server().Close()
-		}
-		for q := range s.quics {
-			s.cutQUICLocked(q)
-		}
-		if s.opts.Status != nil {
-			s.opts.Status.SetCleartextHops(catalog.HopClient, 0)
-		}
-	}
-	s.mu.Unlock()
-	s.wg.Wait()
+	s.closeAll()
+	s.running.Wait()
 	return nil
+}
+
+// closeAll is Close without its wait.
+func (s *Set) closeAll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	s.closed = true
+	s.cutDevices()
+	s.stopAllLocked(context.Background(), false)
+	for sv := range s.servers {
+		if sv.cancel != nil {
+			sv.cancel()
+		}
+		_ = sv.server().Close()
+	}
+	for q := range s.quics {
+		s.cutQUICLocked(q)
+	}
+	if s.opts.Status != nil {
+		s.opts.Status.SetCleartextHops(catalog.HopClient, 0)
+	}
 }

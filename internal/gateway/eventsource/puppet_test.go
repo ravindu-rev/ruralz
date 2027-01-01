@@ -174,15 +174,20 @@ func (r *rig) settled() {
 	// What the source does may end a consumer, and another one may start once that is gone.
 	r.looked(s)
 	r.await("the consumers that end to know that", func() bool {
+		// Each has a goroutine of its own, as the source has.
 		return !slices.ContainsFunc(strings.Split(stacks(), "\n\n"), func(stack string) bool {
-			return strings.Contains(stack, "created by "+pkg+".(*source).leave") && !strings.Contains(stack, pkg+".(*puppet).Close")
+			return strings.Contains(stack, "created by "+starter) && !strings.Contains(stack, pkg+".(*source).run(") && !strings.Contains(stack, pkg+".(*puppet).Close(")
 		})
 	})
 	r.looked(s)
 }
 
-// pkg is the path of this package in a stack.
-const pkg = "github.com/ravindu-rev/ruralz/internal/gateway/eventsource"
+// pkg is the path of this package in a stack, and starter what starts the goroutines of an
+// Engine.
+const (
+	pkg     = "github.com/ravindu-rev/ruralz/internal/gateway/eventsource"
+	starter = "github.com/ravindu-rev/ruralz/internal/goroutine.(*Group).Go"
+)
 
 // looked returns once s has looked at what there was before.
 func (r *rig) looked(s *source) {

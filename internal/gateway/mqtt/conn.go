@@ -10,11 +10,11 @@ import (
 	"io"
 	"math"
 	"net"
-	"runtime/debug"
 	"sync"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt/packet"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // The times that a device has, on the Node clock. They are those of an HTTP client to which the
@@ -450,11 +450,13 @@ func (c *Conn) guard(f func()) (ok bool) {
 	return true
 }
 
-// panicked tells of a panic with the value v, for whoever recovered it.
+// panicked tells of a panic with the value v, for whoever recovered it: with the stack of the
+// place, also where that was another goroutine which this one waited for.
 func (c *Conn) panicked(v any) {
 	// There is nobody to tell of a panic in the hook itself.
 	defer func() { _ = recover() }()
 	if c.s.hooks.Panicked != nil {
-		c.s.hooks.Panicked(v, debug.Stack())
+		f := goroutine.Recovered(v)
+		c.s.hooks.Panicked(f.Value, f.Stack)
 	}
 }

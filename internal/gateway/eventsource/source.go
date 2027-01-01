@@ -5,7 +5,6 @@ package eventsource
 
 import (
 	"errors"
-	"runtime/debug"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -60,7 +60,7 @@ type source struct {
 func newSource(e *Engine, name string) *source {
 	s := &source{e: e, name: name, stripe: e.c.Snapshots.ConnStripe(), looks: make(chan struct{}, 1)}
 	s.metrics.Store(emit.NoopEventSource())
-	s.log = newLines(e.c.Clock, e.c.Log, name)
+	s.log = newLines(e.c.Clock, e.c.Log, name, e.work.Fail)
 	return s
 }
 
@@ -78,17 +78,29 @@ func (s *source) look(fresh bool) {
 }
 
 // run keeps the consumers of s in line with the active Revision until nothing is left of
-// the source.
+// the source. A fault that is not one of a look at the source ends it, and the Node drains
+// (Engine.Run).
 func (s *source) run() {
-	defer func() {
-		if v := recover(); v != nil {
-			s.log.fault(v, debug.Stack())
-		}
-	}()
-	for !s.settled() {
+	defer s.log.end()
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		s.e.work.Fail(f)
+		s.quit()
+	})
+	for !s.settled() || !s.e.forget(s) {
 		s.wait()
 	}
-	s.log.end()
+}
+
+// quit ends the consumers of a source that nobody looks after any more, and returns once
+// they are gone. Their messages have the time that they would have in a Hot Reload or a Drain.
+func (s *source) quit() {
+	s.leave(&s.next, true)
+	s.leave(&s.cur, true)
+	for s.letGo(); len(s.leaving) > 0; s.letGo() {
+		<-s.looks
+	}
+	s.setDown(false)
+	s.e.remove(s)
 }
 
 // wait returns once there is something new to look at, or the next try to start a consumer
@@ -108,14 +120,12 @@ func (s *source) wait() {
 }
 
 // settled is settle with a fault of it recovered, which ends this look at the source and
-// not the source.
+// not the source: it has failed as a try to start a consumer does, and the next one follows.
 func (s *source) settled() (over bool) {
-	defer func() {
-		if v := recover(); v != nil {
-			s.log.fault(v, debug.Stack())
-			s.failed(errFault)
-		}
-	}()
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		s.log.fault(f)
+		s.failed(errFault)
+	})
 	return s.settle()
 }
 
@@ -124,9 +134,9 @@ var errFault = errors.New("the Node has a fault")
 
 // settle brings the consumers of s in line with the active Revision, by the bullet "Hot
 // Reload" of docs/architecture/07-multi-protocol.md "Limits of an event source". It
-// reports whether the source is gone with all that it had.
+// reports whether the source is not in the Revision and has nothing left.
 func (s *source) settle() (over bool) {
-	s.leaving = slices.DeleteFunc(s.leaving, func(c *consumer) bool { return c.gone.Load() })
+	s.letGo()
 	if s.fresh.Swap(false) {
 		s.again, s.tries = time.Time{}, 0
 	}
@@ -137,7 +147,7 @@ func (s *source) settle() (over bool) {
 		s.leave(&s.cur, true)
 		s.cause, s.again = nil, time.Time{}
 		s.setDown(false)
-		return len(s.leaving) == 0 && s.e.forget(s)
+		return len(s.leaving) == 0
 	}
 	src := snap.EventSources[s.name]
 	s.metrics.Store(src.Metrics)
@@ -226,7 +236,12 @@ func (s *source) leave(at **consumer, first bool) {
 	}
 	*at, c.first = nil, first
 	s.leaving = append(s.leaving, c)
-	go c.close(then)
+	s.e.work.Go(func() { c.close(then) })
+}
+
+// letGo forgets the consumers on their way out that are gone.
+func (s *source) letGo() {
+	s.leaving = slices.DeleteFunc(s.leaving, func(c *consumer) bool { return c.gone.Load() })
 }
 
 // report says whether the source takes messages, and why not: by the consumer that

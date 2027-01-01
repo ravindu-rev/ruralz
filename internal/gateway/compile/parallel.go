@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // yieldAfter is how long a build worker runs before it yields the
@@ -46,6 +47,9 @@ func (p *unitPanic) Unwrap() error {
 	return err
 }
 
+// Fault returns the panic value and the worker's stack (goroutine.Recovered).
+func (p *unitPanic) Fault() (value any, stack []byte) { return p.value, p.stack }
+
 // parallel calls fn(i) for every i in [0, n) on at most workers
 // goroutines, which it starts and waits for; each yields the processor
 // after every yieldAfter of work by now. Items are handed out in order.
@@ -62,7 +66,7 @@ func parallel(ctx context.Context, n, workers int, now func() time.Time, fn func
 		stop  atomic.Bool
 		mu    sync.Mutex
 		first *unitPanic
-		wg    sync.WaitGroup
+		wg    goroutine.Group
 	)
 	record := func(u *unitPanic) {
 		stop.Store(true)

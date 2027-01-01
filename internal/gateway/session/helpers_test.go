@@ -25,6 +25,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/reload"
 	"github.com/ravindu-rev/ruralz/internal/gateway/rollout"
 	"github.com/ravindu-rev/ruralz/internal/gateway/source"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -208,6 +210,9 @@ type rig struct {
 	s      *Session
 	served chan struct{}
 	cancel context.CancelFunc
+	// fault receives the panic of Serve, which fails a test that does not
+	// take it.
+	fault chan *goroutine.Fault
 }
 
 // newRig returns a Node that holds the lock of a new data directory and an
@@ -345,16 +350,26 @@ func (r *rig) serve() {
 	}
 	s.Attach(r.loader)
 	ctx, cancel := context.WithCancel(r.t.Context())
-	r.s, r.cancel, r.served = s, cancel, make(chan struct{})
+	r.s, r.cancel, r.served, r.fault = s, cancel, make(chan struct{}), make(chan *goroutine.Fault, 1)
 	go func() {
 		defer close(r.served)
-		if err := s.Serve(ctx); err != nil {
-			r.t.Errorf("Serve() = %v", err)
+		f := goroutinetest.Caught(func() {
+			if err := s.Serve(ctx); err != nil {
+				r.t.Errorf("Serve() = %v", err)
+			}
+		})
+		if f != nil {
+			r.fault <- f
 		}
 	}()
 	r.t.Cleanup(func() {
 		cancel()
 		r.wait("Serve to return", r.served)
+		select {
+		case f := <-r.fault:
+			r.t.Errorf("Serve ended with a %v", f)
+		default:
+		}
 	})
 }
 

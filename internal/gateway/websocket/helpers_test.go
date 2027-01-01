@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
@@ -384,8 +385,10 @@ type rigOptions struct {
 	budget   stream.Budget
 	// tasks run beside the two directions.
 	tasks []Task
-	// client and upstream change the Node's ends of the connections.
+	// client and upstream change the Node's ends of the connections, and clock its
+	// clock.
 	client, upstream func(net.Conn) net.Conn
+	clock            func(clock.Clock) clock.Clock
 }
 
 // rig is a direct session whose client and Upstream a test drives.
@@ -414,6 +417,9 @@ func newRig(t *testing.T, mods ...func(*rigOptions)) *rig {
 	}
 	r := &rig{t: t, clk: clocktest.New(epoch()), owner: &owner{away: make(chan string, 1)}, done: make(chan End, 1), fault: make(chan any, 1)}
 	r.e = NewEngine(r.clk)
+	if o.clock != nil {
+		r.e = NewEngine(o.clock(r.clk))
+	}
 	near, far := net.Pipe()
 	if o.upstream != nil {
 		near = o.upstream(near)

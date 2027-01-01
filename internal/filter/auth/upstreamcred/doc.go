@@ -69,7 +69,8 @@
 // the request path; each failed fetch adds one to the failures counter and
 // to the counter of its reason, and logs one warning, MsgFetchFailed, with
 // the name of the Policy, the AIProvider or the Upstream and the failure,
-// never a credential. A Source gives the reason of what it knows of (Failure): a
+// never a credential; one that panicked logs an error with the stack instead,
+// MsgFetchPanicked. A Source gives the reason of what it knows of (Failure): a
 // secret it cannot use, an answer other than 200 (ReasonOfStatus) and one
 // that holds no credential; the Registry finds that of a request without an
 // answer. A Credential prints as secret.Redacted.

@@ -4,7 +4,9 @@
 package eventsource
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +14,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress/ingresstest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
@@ -360,6 +364,28 @@ func TestRunnerPanics(t *testing.T) {
 			t.Error("the log has the value of a message")
 		}
 	})
+}
+
+// TestFaultOfAnotherGoroutine checks that the log has the type and the stack of a fault as
+// they were where it happened, also when the attempt had to wait for that goroutine.
+func TestFaultOfAnotherGoroutine(t *testing.T) {
+	r := run(t, ingresstest.Kafka, nil)
+	n := 0
+	r.answer(func(*ingress.Arrival) ingress.Ending {
+		if n++; n == 1 {
+			var work goroutine.Group
+			defer work.Wait()
+			work.Go(goroutinetest.Panic)
+		}
+		return ok()
+	})
+	r.send("a")
+	r.due(time.Second)
+	r.confirmed()
+	lines := r.log.lines(t, msgFault)
+	if len(lines) != 1 || lines[0]["panic_type"] != "string" || !strings.Contains(fmt.Sprint(lines[0]["stack"]), goroutinetest.Place) {
+		t.Errorf("the log has %v, want the type and the place of the fault", lines)
+	}
 }
 
 // TestLettersPanic checks that a fault while a dead letter goes out holds the message, and

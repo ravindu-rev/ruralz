@@ -53,6 +53,7 @@ type broker struct {
 	// snapshot and client of the Upstream together.
 	unconfirmed atomic.Int64
 	refusals    *refusals
+	panics      *panics
 
 	// mu guards the fields below and those of the links and their clients. Only the
 	// locks of the Node's status and of Manager.ends are taken while it is held, and
@@ -69,7 +70,7 @@ type broker struct {
 
 // newBroker returns the broker of rt, which no snapshot publishes to yet.
 func newBroker(rt *runtime) *broker {
-	return &broker{rt: rt, refusals: newRefusals(rt.m, rt.name), links: map[string]*link{}}
+	return &broker{rt: rt, refusals: newRefusals(rt.m, rt.name), panics: newPanics(rt.m, rt.name), links: map[string]*link{}}
 }
 
 // link is where the messages of every snapshot go whose settings of an Upstream
@@ -151,8 +152,23 @@ func (b *broker) join(u *Upstream, st *settings, secrets secret.Store) error {
 // newest snapshot that is left.
 func (l *link) leave(a *access, until time.Time) {
 	a.unfollow()
+	lent, outlived := l.letGo(a, until)
+	if !lent {
+		// The clients still read the certificates and the tokens of the last
+		// snapshot until they are closed (closed).
+		a.close()
+	}
+	if outlived {
+		_ = l.renew()
+	}
+}
+
+// letGo is leave but for what a holds: lent says that a client still reads that, and
+// outlived that a was of the newest snapshot, and there are others.
+func (l *link) letGo(a *access, until time.Time) (lent, outlived bool) {
 	b := l.b
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	l.holders = slices.DeleteFunc(l.holders, func(h *access) bool { return h == a })
 	last, newest := len(l.holders) == 0, l.lender == a
 	switch {
@@ -169,16 +185,7 @@ func (l *link) leave(a *access, until time.Time) {
 	case newest:
 		l.lender = l.holders[len(l.holders)-1]
 	}
-	lent := last && l.clients > 0
-	b.mu.Unlock()
-	if !lent {
-		// The clients still read the certificates and the tokens of the last
-		// snapshot until they are closed (closed).
-		a.close()
-	}
-	if newest && !last {
-		_ = l.renew()
-	}
+	return last && l.clients > 0, newest && !last
 }
 
 // rotated is told that a secret or a certificate of the snapshot that lent a has
@@ -216,12 +223,7 @@ func (l *link) renew() error {
 	switch {
 	case cur != nil && cur.with.equal(&with):
 		// The value that it has came back.
-		b.mu.Lock()
-		if l.next != nil {
-			l.next.retireLocked(time.Time{})
-			l.next = nil
-		}
-		b.mu.Unlock()
+		l.keep()
 		return nil
 	case next != nil && next.with.equal(&with):
 		return nil
@@ -246,21 +248,33 @@ func (l *link) renew() error {
 	return nil
 }
 
+// keep has the client that takes the messages go on without one beside it.
+func (l *link) keep() {
+	l.b.mu.Lock()
+	defer l.b.mu.Unlock()
+	l.next.retireLocked(time.Time{})
+	l.next = nil
+}
+
 // open opens a client of l that signs in with the values of with.
 func (l *link) open(with material) (*brokerClient, error) {
 	b, m := l.b, l.b.rt.m
 	c := &brokerClient{l: l, with: with, idle: make(chan struct{})}
 	p := l.set.producer
 	p.Connection = m.connection(&l.set.way, &with, l)
-	p.OnState = c.onState
+	p.OnState, p.OnRecover = c.onState, b.panicked
 	b.mu.Lock()
 	b.open++
 	l.clients++
 	b.mu.Unlock()
 	m.ends.opened()
+	defer func() {
+		if c.pub == nil {
+			l.closed()
+		}
+	}()
 	pub, err := l.set.open(p)
 	if err != nil {
-		l.closed()
 		code := codeSchema
 		if len(l.set.secrets) > 0 {
 			code = codeUnresolved
@@ -279,6 +293,7 @@ func (l *link) open(with material) (*brokerClient, error) {
 // of a runtime that no snapshot has any more.
 func (l *link) closed() {
 	b := l.b
+	defer b.rt.m.ends.closed()
 	b.mu.Lock()
 	b.open--
 	l.clients--
@@ -291,22 +306,28 @@ func (l *link) closed() {
 		lent.close()
 	}
 	b.rt.m.dropBroker(b.rt)
-	b.rt.m.ends.closed()
 }
 
 // onState implements messaging.Connection.OnState. The client may hold a lock of
 // its own, so nothing of it is called here, and a client that lost its place is
 // closed elsewhere.
 func (c *brokerClient) onState(s messaging.State) {
-	l, b := c.l, c.l.b
-	b.mu.Lock()
-	c.state = s
-	quiet, beside := c.retired, l.cur != nil && l.cur != c
-	l.settleLocked()
-	b.mu.Unlock()
-	if !quiet {
-		b.rt.m.sayState(b.rt.name, s, beside)
+	quiet, beside := c.settle(s)
+	if rt := c.l.b.rt; !quiet {
+		rt.m.sayState(rt.name, s, beside)
 	}
+}
+
+// settle records that c has the state s. quiet says that nobody wants to hear of it, and
+// beside that another client takes the messages.
+func (c *brokerClient) settle(s messaging.State) (quiet, beside bool) {
+	l := c.l
+	l.b.mu.Lock()
+	defer l.b.mu.Unlock()
+	c.state = s
+	quiet, beside = c.retired, l.cur != nil && l.cur != c
+	l.settleLocked()
+	return quiet, beside
 }
 
 // settleLocked gives the messages to the client with the new secrets once it is
@@ -383,10 +404,10 @@ func (c *brokerClient) retireLocked(until time.Time) {
 		return
 	}
 	m := c.l.b.rt.m
-	c.retired = true
-	if c.by = until; until.IsZero() {
-		c.by = m.clk.Now().Add(m.grace)
+	if until.IsZero() {
+		until = m.clk.Now().Add(m.grace)
 	}
+	c.retired, c.by = true, until
 	c.restLocked()
 	m.ends.add(c)
 	m.poke()
@@ -505,6 +526,7 @@ func (m *Manager) dropBroker(rt *runtime) {
 	m.mu.Unlock()
 	if drop {
 		rt.broker.refusals.Flush()
+		rt.broker.panics.Flush()
 	}
 }
 

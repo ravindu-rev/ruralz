@@ -18,6 +18,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/wire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 const (
@@ -613,8 +614,9 @@ func (s *session) move(ctx context.Context) {
 	s.again = time.Time{}
 	s.beside.Go(func() {
 		var d dialed
-		wire.Guard(func() { d.feed, d.err = s.connect(ctx, s.in, s.news) }, func(cause error) { d.err = cause })
-		s.dialed <- d
+		defer func() { s.dialed <- d }()
+		defer goroutine.Catch(func(f goroutine.Fault) { d.err = s.s.Panicked(f) })
+		d.feed, d.err = s.connect(ctx, s.in, s.news)
 	})
 }
 
@@ -636,7 +638,10 @@ func (s *session) swap(f *feed) {
 func (s *session) leave() {
 	old := s.old
 	s.old = nil
-	s.beside.Go(func() { wire.Guard(old.close, old.Cut) })
+	s.beside.Go(func() {
+		defer goroutine.Catch(func(f goroutine.Fault) { old.Cut(s.s.Panicked(f)) })
+		old.close()
+	})
 }
 
 // end closes the connections. What the server said before counts.
