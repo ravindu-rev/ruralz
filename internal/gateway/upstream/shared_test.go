@@ -818,7 +818,7 @@ func TestSharedDialGivenUp(t *testing.T) {
 		u := sharedUpstream(bad.addr, srv.addr)
 		u.Spec.Retries = nil
 		up := f.upstream(f.compile(nil, Config{Upstream: u, Metrics: met.m}), "chat")
-		for up.rt.res.Budget().TryRetry() {
+		for up.rt.res.Budget().TryRetry(&up.res.Retry.Budget) {
 			// Until there is no retry left.
 		}
 		c := newCommons()

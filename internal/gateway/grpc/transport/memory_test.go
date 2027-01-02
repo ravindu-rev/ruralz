@@ -522,7 +522,7 @@ func TestHeldFrames(t *testing.T) {
 	want := slices.Concat(slices.Concat(parts[:4]...), slices.Concat(parts[5:]...))
 	for size := 1; size <= len(all); size++ {
 		s := new(socket)
-		c := newConn(s, func() {}, func() {})
+		c := wrap(t, s)
 		poor := &purse{limit: 1 << 30, asked: make(chan int64), given: make(chan bool)}
 		rich := &purse{limit: 1 << 30}
 		for _, m := range []*purse{poor, rich} {

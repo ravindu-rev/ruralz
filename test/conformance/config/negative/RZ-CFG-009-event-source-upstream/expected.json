@@ -1,0 +1,44 @@
+[
+  {
+    "code": "RZ-CFG-009",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 12,
+    "column": 17,
+    "resource": {
+      "kind": "Gateway",
+      "name": "edge"
+    },
+    "path": [
+      "spec",
+      "eventSources",
+      {
+        "name": "orders"
+      },
+      "upstream"
+    ],
+    "message": "Upstream \"event\" not found",
+    "hint": "did you mean \"events\"?"
+  },
+  {
+    "code": "RZ-CFG-009",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 15,
+    "column": 49,
+    "resource": {
+      "kind": "Gateway",
+      "name": "edge"
+    },
+    "path": [
+      "spec",
+      "eventSources",
+      {
+        "name": "orders"
+      },
+      "onPoison",
+      "upstream"
+    ],
+    "message": "Upstream \"rejected\" not found"
+  }
+]

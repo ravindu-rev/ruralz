@@ -6,9 +6,7 @@ package stream
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -258,14 +256,14 @@ func through(env signed.Envelope) (uint64, error) {
 }
 
 // revocationsAcked handles the Ack of the update sent, which counts only
-// with the Node's signature over the update's nonce, so no replica or relay
+// with the Node's signature over the update's nonce, so nobody on the way
 // can forge it. The Node holds no more than it was sent, whatever sequence
 // it signs, and is sent again what it says it lacks. A Node ahead of a
 // replica that fell behind signs the older mark's sequence and lacks
 // nothing.
 func (x *session) revocationsAcked(m ackMsg, now time.Time) {
 	f := &x.feed
-	sequence, err := x.openAck(m)
+	sequence, proof, err := x.openAck(m)
 	if err != nil {
 		if !f.forged {
 			f.forged = true
@@ -279,36 +277,10 @@ func (x *session) revocationsAcked(m ackMsg, now time.Time) {
 		f.from(sequence)
 		f.retryAt = now.Add(controlstream.MarkInterval)
 	}
+	// The proof comes first, so no report says the sequence without it.
+	x.s.local.prove(x, proof)
 	if held := min(sequence, sent.upTo); held != f.verified {
 		f.verified = held
 		x.update(false, func(st *fleet.NodeStatus) { st.RevocationSeq, st.LastSeen = held, now })
 	}
-}
-
-// openAck verifies the signature of an Ack with the key of the Node's
-// certificate, or of one it was issued on this stream, and returns the
-// sequence it signs.
-func (x *session) openAck(m ackMsg) (uint64, error) {
-	if m.signature == nil {
-		return 0, errors.New("the Ack of a RevocationUpdate has no signature")
-	}
-	keys := map[string]*ecdsa.PublicKey{}
-	if pub, ok := x.peer.Certificate.PublicKey.(*ecdsa.PublicKey); ok {
-		id, err := signed.KeyID(pub)
-		if err != nil {
-			return 0, err
-		}
-		keys[id] = pub
-	}
-	for id, pub := range x.renewals.keys {
-		keys[id] = pub
-	}
-	var a signed.RevocationAck
-	if err := signed.Open(*m.signature, keys, &a); err != nil {
-		return 0, err
-	}
-	if !bytes.Equal(a.Nonce, m.nonce) {
-		return 0, errors.New("the Ack signs another nonce than its own")
-	}
-	return a.Sequence, nil
 }

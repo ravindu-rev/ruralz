@@ -65,12 +65,12 @@ func rolloutsResource() resource {
 		operations: []Operation{
 			{Name: "rollouts.list", Method: http.MethodGet, Path: path, Role: access.RoleViewer, Scoped: true},
 			{Name: "rollouts.get", Method: http.MethodGet, Path: path + "/{id}", Role: access.RoleViewer, Scoped: true, Placing: Leader},
-			{Name: "rollouts.start", Method: http.MethodPost, Path: path, Role: access.RoleOperator, Scoped: true, StepUp: true, Placing: Leader},
+			{Name: "rollouts.start", Method: http.MethodPost, Path: path, Role: access.RoleOperator, Scoped: true, StepUp: true, Placing: Leader, MaxBody: MaxBody},
 			{Name: "rollouts.pause", Method: http.MethodPost, Path: path + "/{id}/pause", Role: access.RoleOperator, Scoped: true, Placing: Leader},
 			{Name: "rollouts.resume", Method: http.MethodPost, Path: path + "/{id}/resume", Role: access.RoleOperator, Scoped: true, Placing: Leader},
 			{Name: "rollouts.rollback", Method: http.MethodPost, Path: path + "/{id}/rollback", Role: access.RoleOperator, Scoped: true, Placing: Leader},
-			{Name: "rollouts.approve", Method: http.MethodPost, Path: path + "/{id}/approve", Role: access.RoleApprover, Scoped: true, StepUp: true, Placing: Leader},
-			{Name: "rollouts.reject", Method: http.MethodPost, Path: path + "/{id}/reject", Role: access.RoleOperator, Scoped: true, Placing: Leader},
+			{Name: "rollouts.approve", Method: http.MethodPost, Path: path + "/{id}/approve", Role: access.RoleApprover, Scoped: true, StepUp: true, Placing: Leader, MaxBody: MaxBody},
+			{Name: "rollouts.reject", Method: http.MethodPost, Path: path + "/{id}/reject", Role: access.RoleOperator, Scoped: true, Placing: Leader, MaxBody: MaxBody},
 		},
 		handlers: func(s *Server) map[string]handler {
 			return map[string]handler{

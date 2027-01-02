@@ -69,16 +69,17 @@ const (
 )
 
 // Reasons for a failed fetch of the token or the keyless credentials of an
-// AIProvider, in catalog.AIRefreshFailureReasons() order: secret, connect,
-// timeout, denied, unavailable, invalid.
+// AIProvider or of the Upstream of a message broker, in
+// catalog.RefreshFailureReasons() order: secret, connect, timeout, denied,
+// unavailable, invalid.
 const (
-	AIRefreshSecret = iota
-	AIRefreshConnect
-	AIRefreshTimeout
-	AIRefreshDenied
-	AIRefreshUnavailable
-	AIRefreshInvalid
-	NumAIRefreshFailureReasons
+	RefreshSecret = iota
+	RefreshConnect
+	RefreshTimeout
+	RefreshDenied
+	RefreshUnavailable
+	RefreshInvalid
+	NumRefreshFailureReasons
 )
 
 // Token Budget results, in catalog.AIBudgetResults() order: reserved,
@@ -206,15 +207,17 @@ type AIProviderMetrics struct {
 	EstimateError Histogram
 }
 
-// AICredentialMetrics are the handles of the token or the keyless credentials
-// that the Node fetches for one AIProvider.
-type AICredentialMetrics struct {
+// CredentialMetrics are the handles of the token or the keyless credentials
+// that the Node fetches for one AIProvider, or to sign in at the brokers of one
+// Upstream.
+type CredentialMetrics struct {
 	// Age records ruralz_ai_provider_token_age_seconds: how long ago the one that
-	// an attempt used was asked for.
+	// an attempt used was asked for. For an Upstream it records
+	// ruralz_upstream_token_age_seconds, of the one that a sign-in used.
 	Age Gauge
-	// Failures count ruralz_ai_provider_refresh_failures_total by the AIRefresh*
-	// reason.
-	Failures [NumAIRefreshFailureReasons]Counter
+	// Failures count ruralz_ai_provider_refresh_failures_total, or
+	// ruralz_upstream_token_refresh_failures_total, by the Refresh* reason.
+	Failures [NumRefreshFailureReasons]Counter
 }
 
 // AIModelCallMetrics are the handles of one model of an AIProvider as a
@@ -240,7 +243,7 @@ type AIModelCallMetrics struct {
 	// Prompt Cache markers that a translation left out.
 	MarkersDropped Counter
 	// Unfit counts ruralz_ai_unfit_candidates_total: the requests that passed
-	// the candidate over because its API cannot express them.
+	// the candidate over because its API or its model cannot take them.
 	Unfit Counter
 	*AIProviderMetrics
 }
@@ -486,7 +489,7 @@ type AIShape struct {
 	Routes []AIRouteShape
 	// Credentials name the AIProviders of all these calls for which the Node
 	// fetches a token or keyless credentials, each once: only they get the label
-	// sets of AICredentialMetrics.
+	// sets of CredentialMetrics.
 	Credentials []string
 }
 
@@ -541,6 +544,9 @@ func (noopAIGauge) Add(Stripe, int64) {}
 // Set implements Gauge.
 func (noopAIGauge) Set(int64) {}
 
+// Clear implements OptionalGauge.
+func (noopAIGauge) Clear() {}
+
 // Add implements MoneyCounter.
 func (noopAIMoney) Add(Stripe, price.Cost) {}
 
@@ -563,10 +569,10 @@ func NoopAIProvider() *AIProviderMetrics {
 	return m
 }
 
-// NoopAICredential returns handles of the credentials of an AIProvider that
-// record nothing.
-func NoopAICredential() *AICredentialMetrics {
-	m := &AICredentialMetrics{Age: noopAIGauge{}}
+// NoopCredential returns handles of the credentials of an AIProvider or an
+// Upstream that record nothing.
+func NoopCredential() *CredentialMetrics {
+	m := &CredentialMetrics{Age: noopAIGauge{}}
 	for i := range m.Failures {
 		m.Failures[i] = noopAICounter{}
 	}

@@ -93,12 +93,13 @@ type Config struct {
 // distribution API that serves each artifact under the repository
 // relayref.Repository names, to enrolled Nodes only.
 type Relay struct {
-	// Address is the HOST:8091 of RURALZ_CONFIG. Required.
-	Address string
-	// Transport returns a transport to Address that presents the Node's
-	// certificate and pins Ruralz Control's server CA. Each pull takes one
-	// and closes its connections, so none outlives for long the identity
-	// it was opened with. Required.
+	// Address returns the HOST:PORT of RURALZ_CONFIG that the Node uses
+	// now, which each pull asks for. Required.
+	Address func() string
+	// Transport returns a transport to any address of RURALZ_CONFIG that
+	// presents the Node's certificate and pins Ruralz Control's server CA.
+	// Each pull takes one and closes its connections, so none outlives for
+	// long the identity it was opened with. Required.
 	Transport func() *http.Transport
 }
 
@@ -185,7 +186,7 @@ func New(cfg Config) (*Store, error) {
 	if cfg.DataDir == "" {
 		return nil, fmt.Errorf("%w: DataDir is required", ErrConfig)
 	}
-	if r := cfg.Relay; r != nil && (r.Address == "" || r.Transport == nil) {
+	if r := cfg.Relay; r != nil && (r.Address == nil || r.Transport == nil) {
 		return nil, fmt.Errorf("%w: a Relay needs its Address and Transport", ErrConfig)
 	}
 	s := &Store{
@@ -304,7 +305,7 @@ func (s *Store) repository(r signing.Reference) (*signing.Repository, func(), er
 func (s *Store) relay(name string) (*signing.Repository, func(), error) {
 	t := s.cfg.Relay.Transport()
 	t.IdleConnTimeout = relayIdleTimeout
-	repo, err := signing.NewRepository(signing.Reference{Registry: s.cfg.Relay.Address, Repository: name},
+	repo, err := signing.NewRepository(signing.Reference{Registry: s.cfg.Relay.Address(), Repository: name},
 		signing.RegistryOptions{Transport: t, UserAgent: s.cfg.Registry.UserAgent, Clock: s.cfg.Registry.Clock})
 	if err != nil {
 		return nil, nil, err

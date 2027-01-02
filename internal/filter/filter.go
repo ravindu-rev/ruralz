@@ -43,7 +43,9 @@ type Outcome uint8
 const (
 	// Continue passes the request or response on.
 	Continue Outcome = iota
-	// Respond short-circuits with Result.Response (request Phases only).
+	// Respond answers with Result.Response: in a request Phase in the place of
+	// the Upstream, and in a response Phase before commit in that of the
+	// response, which ends the leg in those of a leg.
 	Respond
 	// CannotDecide applies the Policy's failureMode.
 	CannotDecide
@@ -119,6 +121,9 @@ type Received struct {
 	// body of unknown length (a Transfer-Encoding, or an HTTP/2 or HTTP/3
 	// stream without content-length that carries data).
 	ContentLength int64
+	// Version is the version of HTTP by which the request came: HTTP/1.0, HTTP/1.1,
+	// HTTP/2 or HTTP/3.
+	Version string
 	// Internal marks a request the Node makes for a Filter of a client's
 	// request (Exchange.Internal). The credentials it carries are for the
 	// Policies of its Route alone, so its Upstream answers without them.
@@ -152,6 +157,16 @@ type Received struct {
 	// for its user whatever page asks: a Cookie or an Authorization field, whatever a
 	// Policy has made of it since, or a client certificate of its connection.
 	Credentials bool
+	// PageCredentials has, with Upgrade, what the script of a page sent for the auth
+	// Policies in the list of subprotocols, since it can set no header field on a
+	// WebSocket: the base64url text of each "ruralz.credential.<text>", "" for one
+	// without it (docs/architecture/08-security-and-identity.md "Credentials of a page
+	// that opens a WebSocket"). The header section has none of them any more. They are no
+	// Credentials, since only a page that has one can send it.
+	PageCredentials []string
+	// Connect is the CONNECT of a device that signs in, nil for a request. No header field
+	// has anything of it.
+	Connect *Connect
 }
 
 // Result is a Filter's answer for one Phase.
@@ -366,7 +381,11 @@ type Message interface {
 	// Header is the live header map; edits are seen by later Policies.
 	Header() http.Header
 	// Body returns the whole body when the Phase is a gate for it;
-	// ErrNotAvailable otherwise; nil for an empty body.
+	// ErrNotAvailable otherwise; nil for an empty body. It is read only, since
+	// the value of a message of a broker is the message's own, which the next
+	// attempt needs as it came
+	// (docs/architecture/07-multi-protocol.md "A message as a request"): what
+	// a Filter puts in its place is written into memory of the Filter's own.
 	Body(ctx context.Context) ([]byte, error)
 	// SetBody replaces the body with one that is there already: it reserves
 	// what b takes, its spare capacity included, from the buffer budget
@@ -536,11 +555,14 @@ type Final struct {
 	RejectedAfter bool
 	// UpstreamReached is true when some attempt of the request reached an
 	// Upstream: it connected and finished TLS, so the Upstream may have
-	// served it. It is false when no attempt was made, as for a Node
-	// rejection before any attempt (RZ-RT-003, RZ-RT-004, RZ-RT-007,
-	// RZ-RT-014, RZ-RT-016) or an Upstream that took none (RZ-UP-005,
-	// RZ-UP-006, RZ-UP-008), and when every attempt failed to connect or
-	// to finish TLS (RZ-UP-001, RZ-UP-002). A quota Policy refunds a
+	// served it, and an attempt to publish reached a broker once it had a
+	// connection that was signed in. It is false when no attempt was made,
+	// as for a Node rejection before any attempt (RZ-RT-003, RZ-RT-004,
+	// RZ-RT-007, RZ-RT-014, RZ-RT-016, and RZ-RT-015 of a message whose
+	// expression failed) or an Upstream that took none (RZ-UP-005,
+	// RZ-UP-006, RZ-UP-008, RZ-UP-012), and when every attempt failed to
+	// connect or to finish TLS (RZ-UP-001, RZ-UP-002) or the broker refused
+	// the sign-in of the Node (RZ-UP-013). A quota Policy refunds a
 	// request no attempt reached unless a Filter served it
 	// (docs/architecture/09-traffic-management-and-resilience.md
 	// "Quotas"). The request handler sets it with Status and Code.
@@ -875,6 +897,19 @@ type Signer interface {
 // block: State Store writes go to the post-commit queue.
 type Finisher interface {
 	Finish(ctx context.Context, x Exchange)
+}
+
+// Withdrawer is implemented by Filters that take something for a request which
+// goes back when the request leaves no trace, such as the tokens of a Rate Limit.
+// Such a request is an attempt of a message of an event source that found
+// something which it needs away or full: the message waits and comes again as if
+// the attempt had not been
+// (docs/architecture/07-multi-protocol.md "How a message ends"). The executor
+// calls Withdraw for every Filter that implements it and ran in at least one Phase
+// of the request, in request order and before any Finish. No Filter runs in onLog
+// then, so one that settles there settles here. Like Finish it must not block.
+type Withdrawer interface {
+	Withdraw(ctx context.Context, x Exchange)
 }
 
 // Invalidator is implemented by Filters that act after every request on

@@ -43,6 +43,22 @@ groups:
         annotations:
           dashboard: SLO burn rates
           summary: 'Fewer than half of the requests spend at most 150 µs in the gateway (SLO-GW-3)'
+      - alert: RuralzBrokerCredentialRefresh
+        expr: increase(ruralz_upstream_token_refresh_failures_total[15m]) > 0 or (ruralz_upstream_token_refresh_failures_total > 0 unless ruralz_upstream_token_refresh_failures_total offset 15m)
+        labels:
+          severity: ticket
+        annotations:
+          dashboard: Upstreams and resilience
+          summary: 'Node {{ $labels.instance }} could not fetch the token or credentials with which Upstream {{ $labels.upstream }} signs in to its message brokers: {{ $labels.reason }}'
+      - alert: RuralzEventSourcePaused
+        expr: ruralz_ingress_paused_partitions > 0
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          dashboard: Upstreams and resilience
+          description: The messages behind it wait. The Node tries the message again every minute and with each new Revision; GET /debug/event-sources on its admin port has the message, its position and what its last attempt ended with, and so has its log
+          summary: Event source {{ $labels.listener }} of Node {{ $labels.instance }} is paused at a message that cannot succeed
       - alert: RuralzStateWritesDropped
         expr: rate(ruralz_state_writes_dropped_total[5m]) > 0
         for: 10m

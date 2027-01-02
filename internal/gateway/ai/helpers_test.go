@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net"
@@ -187,7 +188,7 @@ func newRig(t *testing.T) *rig {
 		node: handlertest.NewNode(),
 	}
 	var d net.Dialer
-	g.manager = upstream.NewManager(upstream.Options{Clock: g.clk, Resolver: discoverytest.NoNames{}, Rand: lowSource{}, Dial: d.DialContext, Tracer: g.spans})
+	g.manager = upstream.NewManager(upstream.Options{Clock: g.clk, Resolver: names{}, Rand: lowSource{}, Dial: d.DialContext, Tracer: g.spans})
 	g.routing = routing.New(routing.Options{Clock: g.clk, Rand: lowSource{}}).NewSet()
 	g.factory = credential.Factory{Registry: upstreamcred.NewRegistry(upstreamcred.Options{Clock: g.clk}), Clock: g.clk}
 	g.env = Env{
@@ -207,11 +208,30 @@ func newRig(t *testing.T) *rig {
 	return g
 }
 
+// bedrockHost is a name of Amazon Bedrock that the mocks of a rig have beside their address.
+const bedrockHost = "bedrock-runtime.eu-west-1.amazonaws.com"
+
+// names is a DNS client that knows bedrockHost alone.
+type names struct{ discoverytest.NoNames }
+
+// LookupIPAddr answers with the address of the mocks.
+func (n names) LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error) {
+	if host != bedrockHost {
+		return n.NoNames.LookupIPAddr(ctx, host)
+	}
+	return []net.IPAddr{{IP: net.IPv4(127, 0, 0, 1)}}, nil
+}
+
+// atBedrock has the Node call the mock of a provider by a name of Amazon Bedrock.
+func atBedrock(s *v1alpha1.AIProviderSpec) {
+	s.BaseURL = strings.Replace(s.BaseURL, "127.0.0.1", bedrockHost, 1)
+}
+
 // provider starts the mock of an account of dialect d and makes the AIProvider name
 // of it.
 func (g *rig) provider(name string, d v1alpha1.AIDialect, change ...func(*v1alpha1.AIProviderSpec)) *mockai.Server {
 	g.t.Helper()
-	leaf, err := g.ca.Server("127.0.0.1")
+	leaf, err := g.ca.Server("127.0.0.1", bedrockHost)
 	if err != nil {
 		g.t.Fatal(err)
 	}
@@ -222,7 +242,7 @@ func (g *rig) provider(name string, d v1alpha1.AIDialect, change ...func(*v1alph
 	// The mock outlives the context of the test, whose end comes before the
 	// cleanups.
 	m, err := mockai.Start(context.WithoutCancel(g.t.Context()), mockai.Config{
-		Dialect: d, TLS: config, Prefix: g.prefix, Credentials: mockai.Credentials{APIKey: providerKey},
+		Dialect: d, TLS: config, Prefix: g.prefix, Credentials: mockai.Credentials{APIKey: providerKey}, Account: name,
 	})
 	if err != nil {
 		g.t.Fatal(err)
@@ -245,7 +265,7 @@ func (g *rig) model(name string, spec v1alpha1.AIModelSpec, providers ...string)
 		spec.CaptureContent = ptr(true)
 	}
 	for _, p := range providers {
-		spec.Candidates = append(spec.Candidates, v1alpha1.AIModelCandidate{Name: p, Provider: p, Model: p + "-model"})
+		spec.Candidates = append(spec.Candidates, v1alpha1.AIModelCandidate{Name: p, Provider: p, Model: g.modelAt(p)})
 	}
 	return modelcalltest.Model(g.t, name, spec, slices.Collect(func(yield func(*modelcall.Provider) bool) {
 		for _, p := range g.providers {
@@ -254,6 +274,15 @@ func (g *rig) model(name string, spec v1alpha1.AIModelSpec, providers ...string)
 			}
 		}
 	}))
+}
+
+// modelAt returns the model that a candidate asks the provider called name for: at Bedrock
+// one of Claude, the only ones that InvokeModel goes with.
+func (g *rig) modelAt(name string) string {
+	if p := g.providers[name]; p != nil && p.Spec.Dialect == v1alpha1.AIDialectBedrock {
+		return "anthropic.claude-" + name
+	}
+	return name + "-model"
 }
 
 // setup is a Route with one ai Upstream.
@@ -389,6 +418,9 @@ func (h *hooks) OnUpstreamRequest(ctx context.Context, leg *filter.Leg) *filter.
 
 // Sign implements snapshot.LegRun.
 func (*hooks) Sign(context.Context, *filter.Leg) *filter.Response { return nil }
+
+// Drop implements snapshot.LegRun. No call of an ai Upstream is hedged.
+func (*hooks) Drop() {}
 
 // OnUpstreamResponseHeaders implements snapshot.LegRun.
 func (h *hooks) OnUpstreamResponseHeaders(_ context.Context, leg *filter.Leg) (retry bool, replace *filter.Response) {
@@ -831,6 +863,35 @@ func chat(more string) string {
 		more = "," + more
 	}
 	return `{"model":"chat","messages":[{"role":"user","content":"Say hello."}]` + more + `}`
+}
+
+// inChunks returns b, a stream of InvokeModel, with what f makes of the event in each chunk
+// in the place of its base64, and everything else as it is.
+func inChunks(b []byte, f func(event []byte) []byte) []byte {
+	const text = `"bytes":"`
+	var out []byte
+	for {
+		i := bytes.Index(b, []byte(text))
+		if i < 0 {
+			return append(out, b...)
+		}
+		i += len(text)
+		n := bytes.IndexByte(b[i:], '"')
+		if n < 0 {
+			return append(out, b...)
+		}
+		event, err := base64.StdEncoding.AppendDecode(nil, b[i:i+n])
+		if err != nil {
+			event = b[i : i+n]
+		}
+		out, b = append(append(out, b[:i]...), f(event)...), b[i+n:]
+	}
+}
+
+// readable returns got as a client reads it: a stream of InvokeModel has the words of the
+// model in base64.
+func readable(got string) string {
+	return string(inChunks([]byte(got), func(event []byte) []byte { return event }))
 }
 
 // data returns the JSON documents of the events in an event stream.

@@ -295,8 +295,8 @@ func TestRulesMatchDocument(t *testing.T) {
 			got = append(got, documentedRule{group: g.name, name: r.name, expr: r.expr, forDur: r.forDur, severity: r.severity})
 		}
 	}
-	if len(want) != 19 {
-		t.Errorf("the document lists %d rules, want 19", len(want))
+	if len(want) != 23 {
+		t.Errorf("the document lists %d rules, want 23", len(want))
 	}
 	for i := range max(len(got), len(want)) {
 		var g, w documentedRule
@@ -583,6 +583,55 @@ func panelsReading(d dashboardDef, name string) []string {
 	return out
 }
 
+// TestIngressPanels: the Upstreams dashboard charts every family of the messages
+// of event sources, with each end that a message can have, and the overview the
+// messages of devices. One family counts both, and nothing but the other
+// families of a source or a listener says which of the two a name is: each of the
+// two panels takes the names that have them.
+func TestIngressPanels(t *testing.T) {
+	upstreams, overview := upstreamsDashboard(), overviewDashboard()
+	for _, name := range []string{
+		catalog.IngressMessagesTotal, catalog.IngressLagMessages, catalog.IngressHoldsTotal, catalog.IngressHeldMessages, catalog.IngressPausedPartitions, catalog.IngressHoldExpiriesTotal,
+	} {
+		if len(panelsReading(upstreams, name)) == 0 {
+			t.Errorf("no panel of the Upstreams dashboard charts %s", name)
+		}
+	}
+	// Each Node has other partitions of Kafka, and every one has the whole stream of NATS.
+	lag := upstreams.panels[slices.IndexFunc(upstreams.panels, func(p panelDef) bool { return p.title == "Lag of event sources" })]
+	if want := []targetDef{
+		q("sum by (listener) ("+catalog.IngressLagMessages+`{protocol="kafka"})`, "{{listener}}"),
+		q("max by (listener) ("+catalog.IngressLagMessages+`{protocol="nats"})`, "{{listener}}"),
+	}; !slices.Equal(lag.targets, want) || lag.unit != unitShort {
+		t.Errorf("the lag is charted as %+v in %s, want %+v", lag.targets, lag.unit, want)
+	}
+	messages := func(of string) string {
+		return "sum by (listener, result) (rate(" + catalog.IngressMessagesTotal + rateWindow + ") and on (instance, listener) " + of + ")"
+	}
+	for _, tt := range []struct {
+		d           dashboardDef
+		title, expr string
+		results     []string
+	}{
+		{upstreams, "Messages of event sources by end", messages(catalog.IngressHeldMessages), catalog.EventSourceResults()},
+		{overview, "Messages of devices by result", messages(catalog.MQTTConnections), []string{"refused", "dropped"}},
+	} {
+		if got := panelsReading(tt.d, catalog.IngressMessagesTotal); !slices.Equal(got, []string{tt.title}) {
+			t.Errorf("%s charts messages in the panels %q, want %q alone", tt.d.title, got, tt.title)
+			continue
+		}
+		p := tt.d.panels[slices.IndexFunc(tt.d.panels, func(p panelDef) bool { return p.title == tt.title })]
+		if len(p.targets) != 1 || p.targets[0].expr != tt.expr || p.unit != unitOps {
+			t.Errorf("panel %q charts %+v in %s, want %s", tt.title, p.targets, p.unit, tt.expr)
+		}
+		for _, result := range tt.results {
+			if !strings.Contains(p.description, result+": ") {
+				t.Errorf("the description of panel %q does not say what %s is", tt.title, result)
+			}
+		}
+	}
+}
+
 // TestPluginPanels: the Plugins dashboard charts every Plugin family, the
 // Plugin degraded reasons, and the share of calls within the bound of
 // SLO-GW-4 per selected Policy.
@@ -635,7 +684,7 @@ func TestControlPanels(t *testing.T) {
 		catalog.ControlRolloutsTotal, catalog.ControlRolloutStateInfo, catalog.ControlNacksTotal, catalog.ControlDriftNodes,
 		catalog.ControlQuarantinedNodes, catalog.ControlClusterNodes, catalog.ControlSchemaSkewNodes, catalog.ControlGitDivergenceSeconds,
 		catalog.ControlBuildFailuresTotal, catalog.ControlEnrollmentsTotal, catalog.ControlAuditEventsTotal, catalog.ControlAuditExportLagEntries,
-		catalog.ControlRevocationEntries, catalog.ControlRevokedKeysServed,
+		catalog.ControlRevocationEntries, catalog.ControlRevokedKeysServed, catalog.ControlFeedSilentRelays, catalog.ControlFeedDroppedTotal,
 	} {
 		for _, p := range d.panels {
 			for _, tg := range p.targets {
@@ -775,20 +824,22 @@ func TestPromtoolSaturatedTicketCase(t *testing.T) {
 	}
 }
 
-// TestCacheRevalidationSaturatedTickets: the Response Cache's saturation
-// reason raises the RuralzNodeDegraded ticket, never the page.
-func TestCacheRevalidationSaturatedTickets(t *testing.T) {
-	reason := catalog.ReasonCacheRevalidationSaturated.String()
+// TestDegradedTickets: the saturation of the Response Cache's revalidations and an
+// event source that takes no messages raise the RuralzNodeDegraded ticket, never the
+// page.
+func TestDegradedTickets(t *testing.T) {
 	rules := map[string]alertRule{}
 	for _, r := range gatewayRules() {
 		rules[r.name] = r
 	}
 	page, ticket := rules["RuralzNodeDegradedPage"], rules["RuralzNodeDegraded"]
-	if strings.Contains(page.expr, reason) {
-		t.Errorf("RuralzNodeDegradedPage %q pages on %s", page.expr, reason)
-	}
-	if strings.Contains(ticket.expr, reason) || !strings.Contains(ticket.expr, `reason!~"`) || ticket.severity != severityTicket {
-		t.Errorf("RuralzNodeDegraded (%q, %s) does not ticket on %s", ticket.expr, ticket.severity, reason)
+	for _, r := range []catalog.Reason{catalog.ReasonCacheRevalidationSaturated, catalog.ReasonEventSourceDown} {
+		if strings.Contains(page.expr, r.String()) {
+			t.Errorf("RuralzNodeDegradedPage %q pages on %s", page.expr, r)
+		}
+		if strings.Contains(ticket.expr, r.String()) || !strings.Contains(ticket.expr, `reason!~"`) || ticket.severity != severityTicket {
+			t.Errorf("RuralzNodeDegraded (%q, %s) does not ticket on %s", ticket.expr, ticket.severity, r)
+		}
 	}
 }
 
@@ -843,7 +894,7 @@ func TestPromtoolFixtureCoverage(t *testing.T) {
 	for _, c := range catalog.AIAttemptErrorClasses() {
 		want = append(want, `ruralz_ai_failed_attempts_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",error_class="`+c+`"}'`+"\n        values: '0x40'")
 	}
-	for _, r := range catalog.AIRefreshFailureReasons() {
+	for _, r := range catalog.RefreshFailureReasons() {
 		want = append(want, `ruralz_ai_provider_refresh_failures_total{instance="n1",provider="openai-prod",reason="`+r+`"}'`+"\n        values: '0x40'")
 	}
 	for _, r := range catalog.AISemanticCacheSkipReasons() {
@@ -853,6 +904,9 @@ func TestPromtoolFixtureCoverage(t *testing.T) {
 		want = append(want, `ruralz_ai_usage_missing_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",reason="`+r+`"}'`+"\n        values: '0x40'")
 	}
 	want = append(want, `ruralz_ai_settlements_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5"}'`+"\n        values: '0x40'")
+	for _, p := range catalog.MessageProtocols() {
+		want = append(want, `ruralz_ingress_paused_partitions{instance="n1",listener="`+p+`-orders",protocol="`+p+`"}'`+"\n        values: '0x40'")
+	}
 	for _, w := range want {
 		if !strings.Contains(src, w) {
 			t.Errorf("testdata/ruralz.rules.test.yaml does not pre-create %s", strings.SplitN(w, "'", 2)[0])
@@ -872,7 +926,9 @@ func TestPromtoolFixtureCoverage(t *testing.T) {
 	for _, name := range []string{catalog.ControlQuarantinedNodes, catalog.ControlGitDivergenceSeconds} {
 		want = append(want, name+`{instance="c1",job="control",cluster="prod"}'`)
 	}
-	want = append(want, catalog.ControlAuditExportLagEntries+`{instance="c1",job="control"}'`)
+	for _, name := range []string{catalog.ControlAuditExportLagEntries, catalog.ControlFeedSilentRelays} {
+		want = append(want, name+`{instance="c1",job="control"}'`)
+	}
 	for _, w := range want {
 		if w += "\n        values: '0x90'"; !strings.Contains(control, w) {
 			t.Errorf("testdata/ruralz-control.rules.test.yaml does not pre-create %s", strings.SplitN(w, "'", 2)[0])

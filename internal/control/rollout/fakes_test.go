@@ -19,9 +19,11 @@ import (
 
 // liveFake is what the leader hears of the Nodes.
 type liveFake struct {
-	mu      sync.Mutex
-	nodes   map[string]fleet.NodeStatus
-	steady  time.Time
+	mu     sync.Mutex
+	nodes  map[string]fleet.NodeStatus
+	steady time.Time
+	// moved is when the streams of one Cluster alone were disturbed.
+	moved   map[string]time.Time
 	changed chan struct{}
 }
 
@@ -44,6 +46,14 @@ func (l *liveFake) disturb(at time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.steady = at
+}
+
+// disturbCluster notes a disturbance of the streams of one Cluster, as by a
+// regional relay that was lost.
+func (l *liveFake) disturbCluster(cluster string, at time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.moved = map[string]time.Time{cluster: at}
 }
 
 // notify tells whoever waits that a status changed.
@@ -77,10 +87,10 @@ func (l *liveFake) Nodes(cluster string) []fleet.NodeStatus {
 }
 
 // Steady implements fleet.Live.
-func (l *liveFake) Steady() time.Time {
+func (l *liveFake) Steady(cluster string) time.Time {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.steady
+	return later(l.steady, l.moved[cluster])
 }
 
 // Changed implements fleet.Live.

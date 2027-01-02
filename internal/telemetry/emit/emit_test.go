@@ -41,8 +41,22 @@ func TestLabelIndexes(t *testing.T) {
 		index map[int]string
 		num   int
 	}{
-		{catalog.HTTPListenerRequestsTotal, "protocol", map[int]string{ProtoHTTP1: "http1", ProtoHTTP2: "http2", ProtoHTTP3: "http3", ProtoSSE: "sse", ProtoWebSocket: "websocket", ProtoGRPC: "grpc", ProtoGraphQL: "graphql"}, NumRequestProtocols},
-		{catalog.ListenerOpenConnections, "protocol", map[int]string{ProtoHTTP1: "http1", ProtoHTTP2: "http2", ProtoHTTP3: "http3"}, NumProtocols},
+		{catalog.HTTPListenerRequestsTotal, "protocol", map[int]string{
+			ProtoHTTP1: "http1", ProtoHTTP2: "http2", ProtoHTTP3: "http3", ProtoMQTT: "mqtt",
+			ProtoSSE: "sse", ProtoWebSocket: "websocket", ProtoGRPC: "grpc", ProtoGraphQL: "graphql", ProtoKafka: "kafka", ProtoNATS: "nats",
+		}, NumRequestProtocols},
+		{catalog.ListenerOpenConnections, "protocol", map[int]string{ProtoHTTP1: "http1", ProtoHTTP2: "http2", ProtoHTTP3: "http3", ProtoMQTT: "mqtt"}, NumProtocols},
+		{catalog.MQTTConnections, "version", map[int]string{MQTT311: "3.1.1", MQTT5: "5.0"}, NumMQTTVersions},
+		{catalog.MQTTConnectsTotal, "version", map[int]string{MQTT311: "3.1.1", MQTT5: "5.0"}, NumMQTTVersions},
+		{catalog.MQTTConnectsTotal, "result", map[int]string{ConnectAccepted: "accepted", ConnectDenied: "denied", ConnectUnavailable: "unavailable", ConnectInvalid: "invalid", ConnectLost: "lost"}, NumConnectResults},
+		{catalog.MQTTDisconnectsTotal, "reason", map[int]string{
+			DisconnectByDevice: "disconnected", DisconnectLost: "lost", DisconnectInvalid: "invalid", DisconnectTakenOver: "taken_over",
+			DisconnectRevoked: "revoked", DisconnectWithdrawn: "withdrawn", DisconnectExpired: "expired", DisconnectSuperseded: "superseded",
+			DisconnectResend: "resend", DisconnectShutdown: "shutdown", DisconnectFault: "fault",
+		}, NumDisconnectReasons},
+		{catalog.IngressMessagesTotal, "result", map[int]string{
+			IngressAccepted: "accepted", IngressRefused: "refused", IngressDropped: "dropped", IngressDone: "done", IngressDeadLetter: "dead_letter", IngressSkip: "skip",
+		}, NumIngressResults},
 		{catalog.HTTPListenerRequestsTotal, "origin", map[int]string{OriginUpstream: "upstream", OriginNode: "node", OriginDependency: "dependency"}, NumOrigins},
 		{catalog.ListenerConnectionsTotal, "result", map[int]string{ConnAccepted: "accepted", ConnTLSFailure: "tls_failure", ConnRefused: "refused"}, NumConnResults},
 		{catalog.CacheRequestsTotal, "result", map[int]string{CacheHit: "hit", CacheMiss: "miss", CacheBypass: "bypass", CacheStale: "stale", CacheStaleError: "stale_error", CacheCoalesced: "coalesced"}, NumCacheResults},
@@ -54,11 +68,12 @@ func TestLabelIndexes(t *testing.T) {
 		{catalog.QuotaDecisionsTotal, "result", map[int]string{QuotaAllow: "allow", QuotaDeny: "deny", QuotaNoQuota: "no_quota", QuotaFailOpen: "fail_open", QuotaFailClosed: "fail_closed"}, NumQuotaResults},
 		{catalog.CacheStoreSkippedTotal, "reason", map[int]string{SkipSizeLimit: "size_limit", SkipBufferBudget: "buffer_budget", SkipMemory: "memory"}, NumSkipReasons},
 		{catalog.FilterFailuresTotal, "mode", map[int]string{ModeOpen: "open", ModeClosed: "closed"}, NumModes},
-		{catalog.UpstreamAttemptsTotal, "error", map[int]string{ErrNone: "none", ErrConnect: "connect", ErrTimeout: "timeout", ErrReset: "reset", ErrTLS: "tls"}, NumAttemptErrors},
+		{catalog.UpstreamAttemptsTotal, "error", map[int]string{ErrNone: "none", ErrConnect: "connect", ErrTimeout: "timeout", ErrReset: "reset", ErrTLS: "tls", ErrRefused: "refused"}, NumAttemptErrors},
+		{catalog.UpstreamHedgesTotal, "result", map[int]string{HedgeWon: "won", HedgeLost: "lost"}, NumHedgeResults},
 		{catalog.UpstreamBreakerStateInfo, "state", map[int]string{BreakerClosed: "closed", BreakerOpen: "open", BreakerHalfOpen: "half_open"}, NumBreakerStates},
 		{catalog.UpstreamEjectionsTotal, "reason", map[int]string{EjectPassive: "passive", EjectActive: "active"}, NumEjectReasons},
-		{catalog.UpstreamDegradedInfo, "reason", map[int]string{UpDegradedPanic: "panic", UpDegradedDiscoveryStale: "discovery_stale", UpDegradedBalancerBudget: "balancer_budget"}, NumUpDegraded},
-		{catalog.UpstreamCELErrorsTotal, "field", map[int]string{CELHashKey: "hashKey", CELRetryOn: "retryOn", CELFailureWhen: "failureWhen", CELWhen: "when"}, NumCELFields},
+		{catalog.UpstreamDegradedInfo, "reason", map[int]string{UpDegradedPanic: "panic", UpDegradedDiscoveryStale: "discovery_stale", UpDegradedBalancerBudget: "balancer_budget", UpDegradedBrokerUnreachable: "broker_unreachable"}, NumUpDegraded},
+		{catalog.UpstreamCELErrorsTotal, "field", map[int]string{CELHashKey: "hashKey", CELRetryOn: "retryOn", CELFailureWhen: "failureWhen", CELWhen: "when", CELTopicExpression: "topicExpression", CELKey: "key", CELHeaders: "headers", CELMessageID: "messageId"}, NumCELFields},
 		{catalog.UpstreamPoolConnections, "state", map[int]string{PoolIdle: "idle", PoolActive: "active"}, NumPoolStates},
 		{catalog.StateCallsTotal, "result", map[int]string{StateResultOK: "ok", StateResultError: "error", StateResultTimeout: "timeout", StateResultSkipped: "skipped"}, NumStateResults},
 		{catalog.StateCallDurationSeconds, "zone", map[int]string{StateZoneSame: "same", StateZoneCross: "cross", StateZoneUnknown: "unknown"}, NumStateZones},
@@ -94,7 +109,7 @@ func TestSessionIndexes(t *testing.T) {
 		handles[i].name = v
 		m.Sessions[i] = &handles[i]
 	}
-	for i := NumProtocols; i < NumRequestProtocols; i++ {
+	for _, i := range []int{ProtoSSE, ProtoWebSocket, ProtoGRPC, ProtoGraphQL} {
 		if got := m.Session(i).(*namedHistogram).name; got != requests[i] {
 			t.Errorf("Session(%d) records %q, want %q", i, got, requests[i])
 		}

@@ -38,8 +38,12 @@ const noAttempt = -1
 // legs, which rounds to none per request.
 const handleChunk = 64
 
-// errClosed is returned by a leg response body read after Close.
-var errClosed = errors.New("exchange: response body closed")
+// errClosed is returned by a leg response body read after Close, and by a request body
+// that is to be held once its leg is over.
+var errClosed = errors.New("exchange: body closed")
+
+// errHeld is returned by a request body that is to be held once more.
+var errHeld = errors.New("exchange: the body is held already")
 
 // leg is one upstream leg's pooled memory: the client request read-only,
 // with the leg's own attempt, messages, Vars copy, PolicyState slots,
@@ -285,6 +289,14 @@ func (h *legHandle) RecordShortCircuit(p *snapshot.Policy, ph phase.Phase, statu
 func (h *legHandle) RecordFailure(p *snapshot.Policy, ph phase.Phase, mode v1alpha1.FailureMode) {
 	if l := h.leg(); l != nil {
 		l.rec.failure(p, ph, mode)
+	}
+}
+
+// DropShortCircuit implements snapshot.RequestState: the response that the last
+// attempt's Policy made went to nobody.
+func (h *legHandle) DropShortCircuit() {
+	if l := h.leg(); l != nil {
+		l.rec.drop()
 	}
 }
 
@@ -540,14 +552,15 @@ func (l *leg) requestDecoded() (d *decoded, ok bool) {
 // (filter.Message.SetReservedBody in onUpstreamRequest): the leg's account, which
 // has held bytes of it, has all of it until Release. It is readable again through
 // GetBody, with the body fields updated. In a call b is the text of a message,
-// which takes its place.
-func (l *leg) setRequestBody(b []byte, held int64) error {
+// which takes its place. h is the leg's handle.
+func (l *leg) setRequestBody(h *legHandle, b []byte, held int64) error {
 	a, x := l.attempt, l.parent
 	if a == nil || a.Request == nil || x.fixed {
 		return filter.ErrNotAvailable
 	}
+	var size int64
 	err := replace(&l.acct, l.forms.request, l.requestBody(), b, held, x.limits.MaxRequestBodyBytes, func(next []byte, held int64) error {
-		size := int64(cap(next))
+		size = int64(cap(next))
 		if err := l.acct.Reserve(size - held); err != nil {
 			return err
 		}
@@ -559,7 +572,11 @@ func (l *leg) setRequestBody(b []byte, held int64) error {
 	if err != nil {
 		return err
 	}
+	_, holder := a.Request.Body.(snapshot.BodyHolder)
 	installBody(a.Request, l.reqBytes, l.forms.unary)
+	if holder {
+		a.Request.Body = &heldBody{Reader: bytes.NewReader(l.reqBytes), b: l.reqBytes, size: size, h: h}
+	}
 	setBodyFields(a.Request.Header, len(b))
 	l.reqDec.drop(&l.acct)
 	l.reqText.drop(&l.acct)
@@ -588,6 +605,45 @@ func installBody(r *http.Request, b []byte, message bool) {
 	}
 	r.Body = io.NopCloser(bytes.NewReader(b))
 	r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(b)), nil }
+}
+
+// heldBody is a body that a Policy put in the place of one that can be held, and can be
+// held as well (snapshot.BodyHolder).
+type heldBody struct {
+	*bytes.Reader
+	b []byte
+	// size is what the account of the leg has for b, and h the handle of that leg; nil
+	// once b is held.
+	size int64
+	h    *legHandle
+}
+
+// Close implements io.Closer: there is nothing to close.
+func (*heldBody) Close() error { return nil }
+
+// Hold implements snapshot.BodyHolder: what the leg has reserved for the body goes over
+// to whoever holds it. The client's body is held along with it, since a Policy may have
+// given back a part of that one.
+func (r *heldBody) Hold() (b []byte, release func(), err error) {
+	if r.h == nil {
+		return nil, nil, errHeld
+	}
+	l := r.h.leg()
+	if l == nil {
+		return nil, nil, errClosed
+	}
+	_, client, err := l.parent.reqBody.Hold()
+	if err != nil {
+		return nil, nil, err
+	}
+	own, err := l.acct.Detach(r.size)
+	if err != nil {
+		client()
+		return nil, nil, err
+	}
+	l.bodies -= r.size
+	r.h = nil
+	return r.b, func() { own(); client() }, nil
 }
 
 // gateResponse reads this attempt's response body whole within its cap

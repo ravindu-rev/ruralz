@@ -10,11 +10,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 )
 
 // Tests for the JSON goldens of the admin wire shapes (/readyz,
-// /debug/snapshots and /tap events with their member order), plus the
-// {"dropped":N} notice and the "readers ignore unknown members" rule.
+// /debug/snapshots, /test/messages and /tap events with their member order),
+// plus the {"dropped":N} notice and the "readers ignore unknown members" rule.
 
 func golden(t *testing.T, name string) []byte {
 	t.Helper()
@@ -94,6 +95,25 @@ func TestGoldens(t *testing.T) {
 		{"snapshots-rejected-parse.json", Snapshots{Snapshots: []SnapshotInfo{}, LastRejected: &Rejection{
 			Code: "RZ-CFG-001", Message: "the document is not valid YAML", At: "2026-09-26T12:05:00.25Z",
 		}}},
+		{"test-message.json", TestMessage{
+			Source: "orders", Topic: "shop.orders", Key: []byte("42"), Value: []byte{0xff, 0x00},
+			Headers: []TestHeader{{Name: "ce-type", Value: []byte("order.created")}, {Name: "empty", Value: []byte{}}},
+			Time:    time.Date(2027, 1, 31, 8, 0, 0, 250e6, time.UTC),
+		}},
+		{"test-message-mqtt.json", TestMessage{Source: "alarms", Topic: "sensors/7", Value: []byte{}, ContentType: "application/cbor"}},
+		// A record of Kafka with neither key nor value.
+		{"test-message-null.json", TestMessage{Source: "orders", Topic: "shop.orders"}},
+		{"test-outcome-waits.json", TestOutcome{Attempts: 1, Status: 503, Code: "RZ-UP-004"}},
+		{"test-outcome-held.json", TestOutcome{Attempts: 1, Status: 400, Held: true, LetterCode: "RZ-RT-004"}},
+		{"test-outcome-pause.json", TestOutcome{
+			Attempts: 1, Status: 400, LetterCode: "RZ-RT-015", LetterDetail: "messaging.topicExpression: the expression failed", Result: TestPause,
+		}},
+		{"test-outcome-dead-letter.json", TestOutcome{Attempts: 5, Status: 500, Result: TestDeadLetter, DeadLetter: &TestLetter{
+			Upstream: "rejected", Topic: "shop.orders.dead", Key: []byte("42"), Value: []byte{0xff, 0x00},
+			Headers: []TestHeader{{Name: "ruralz-dead-letter-source", Value: []byte("orders")}},
+		}}},
+		// Without an attempt, a key, a value or a header.
+		{"test-outcome-dead-letter-null.json", TestOutcome{Code: "RZ-RT-003", Result: TestDeadLetter, DeadLetter: &TestLetter{Upstream: "rejected", Topic: "dead"}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.file, func(t *testing.T) {

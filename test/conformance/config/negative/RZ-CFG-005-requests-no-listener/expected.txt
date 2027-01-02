@@ -1,0 +1,1 @@
+ruralz.yaml:45:3 error RZ-CFG-005 Route/requests spec.listeners: no request reaches this Route: the Gateway has no listener, and this Route has no match.topic (add an http or https listener)

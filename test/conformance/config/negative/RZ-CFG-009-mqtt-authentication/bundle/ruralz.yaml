@@ -1,0 +1,20 @@
+apiVersion: ruralz/v1beta1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: devices
+      protocol: mqtt
+      port: 1883
+      mqtt:
+        authentication: device-keys
+---
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata:
+  name: device-key
+spec:
+  type: auth.api-key
+  config:
+    header: x-device-key

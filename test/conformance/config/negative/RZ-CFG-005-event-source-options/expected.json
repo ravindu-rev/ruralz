@@ -1,0 +1,82 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 14,
+    "column": 14,
+    "resource": {
+      "kind": "Gateway",
+      "name": "edge"
+    },
+    "path": [
+      "spec",
+      "eventSources",
+      {
+        "name": "devices"
+      },
+      "group"
+    ],
+    "message": "group \"ruralz/devices\" of event source \"devices\": the name of a shared subscription has no /, + and #"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 15,
+    "column": 15,
+    "resource": {
+      "kind": "Gateway",
+      "name": "edge"
+    },
+    "path": [
+      "spec",
+      "eventSources",
+      {
+        "name": "devices"
+      },
+      "stream"
+    ],
+    "message": "stream of an event source applies to protocol nats only, and Upstream \"events\" has protocol mqtt"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 16,
+    "column": 14,
+    "resource": {
+      "kind": "Gateway",
+      "name": "edge"
+    },
+    "path": [
+      "spec",
+      "eventSources",
+      {
+        "name": "devices"
+      },
+      "start"
+    ],
+    "message": "start of an event source applies to protocol kafka or nats only, and Upstream \"events\" has protocol mqtt"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 17,
+    "column": 22,
+    "resource": {
+      "kind": "Gateway",
+      "name": "edge"
+    },
+    "path": [
+      "spec",
+      "eventSources",
+      {
+        "name": "devices"
+      },
+      "maxFetchBytes"
+    ],
+    "message": "maxFetchBytes of an event source applies to protocol kafka only, and Upstream \"events\" has protocol mqtt"
+  }
+]

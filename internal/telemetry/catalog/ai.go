@@ -58,13 +58,14 @@ func AIErrorClasses() []string {
 // no other candidate is tried.
 func AIAttemptErrorClasses() []string { return append(AIErrorClasses(), "invalid_request") }
 
-// AIRefreshFailureReasons returns the reason values of
-// ruralz_ai_provider_refresh_failures_total in label order: the Node lacks what
+// RefreshFailureReasons returns the reason values of
+// ruralz_ai_provider_refresh_failures_total and of
+// ruralz_upstream_token_refresh_failures_total in label order: the Node lacks what
 // it would show the endpoint, or cannot use it; it got no connection, or one that
 // broke; no answer came in time; the endpoint refused what it was shown, or could
 // not serve the request; or its answer holds no token or credentials that the Node
 // can use.
-func AIRefreshFailureReasons() []string {
+func RefreshFailureReasons() []string {
 	return []string{"secret", "connect", "timeout", "denied", "unavailable", "invalid"}
 }
 
@@ -165,7 +166,7 @@ func aiFamilies() []Family {
 		{AIFailedAttemptsTotal, Counter, BoundsNone, "{attempts}", []Label{provider, model, {Name: "error_class", Values: AIAttemptErrorClasses()}}, ClassAIProvider, false},
 		{AIAbandonedAttemptsTotal, Counter, BoundsNone, "{attempts}", []Label{provider, model}, ClassAIProvider, false},
 		{AIProviderTokenAgeSeconds, Gauge, BoundsNone, "s", []Label{provider}, ClassAIProvider, false},
-		{AIProviderRefreshFailuresTotal, Counter, BoundsNone, "{failures}", []Label{provider, {Name: "reason", Values: AIRefreshFailureReasons()}}, ClassAIProvider, false},
+		{AIProviderRefreshFailuresTotal, Counter, BoundsNone, "{failures}", []Label{provider, {Name: "reason", Values: RefreshFailureReasons()}}, ClassAIProvider, false},
 		{AIBudgetDecisionsTotal, Counter, BoundsNone, "{decisions}", []Label{pol, {Name: "result", Values: AIBudgetResults()}}, ClassPolicy, false},
 		{AISettlementsTotal, Counter, BoundsNone, "{settlements}", []Label{provider, model}, ClassAIProvider, false},
 		{AIUsageMissingTotal, Counter, BoundsNone, "{requests}", []Label{provider, model, {Name: "reason", Values: AIUsageMissingReasons()}}, ClassAIProvider, false},

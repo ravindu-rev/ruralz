@@ -1,0 +1,1 @@
+ruralz.yaml:16:3 error RZ-CFG-005 Upstream/events spec.endpoints: an Upstream of protocol kafka needs endpoints, the addresses of its brokers

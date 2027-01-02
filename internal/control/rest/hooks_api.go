@@ -4,7 +4,6 @@
 package rest
 
 import (
-	"net"
 	"net/http"
 
 	"github.com/ravindu-rev/ruralz/internal/control/gitops"
@@ -27,11 +26,7 @@ func (s *Server) gitHook(w http.ResponseWriter, req *request) error {
 	if err != nil {
 		return err
 	}
-	address := req.source
-	if host, _, err := net.SplitHostPort(address); err == nil {
-		address = host
-	}
-	if err := g.Source.Webhook(req.r.Context(), req.r.Header, req.r.Body, address); err != nil {
+	if err := g.Source.Webhook(req.r.Context(), req.r.Header, req.r.Body, req.source); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusAccepted)

@@ -31,6 +31,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost"
 	"github.com/ravindu-rev/ruralz/internal/secret"
@@ -83,8 +84,9 @@ type Plugin struct {
 	filter filter.Filter
 	cel    *cel.Compiler
 	logs   *logSink
+	// runs is the Run of engine, until cancel.
+	runs   goroutine.Group
 	cancel context.CancelFunc
-	wg     sync.WaitGroup
 }
 
 // imageName names the artifact of every harness Plugin.
@@ -93,6 +95,10 @@ const imageName = "harness.test/plugin"
 // environment is the Environment of every harness Plugin, the namespace of
 // its State Store keys.
 const environment = "harness"
+
+// requestTimeout ends a request that a filter of the proxy-wasm ABI holds, as the
+// default of a Route's timeout does on a Node. No guest of Plugin ABI v1 can hold one.
+const requestTimeout = 15 * time.Second
 
 // ActivationError is an activation that failed. It wraps the activation's
 // error, which carries its RZ code.
@@ -193,7 +199,7 @@ func Load(ctx context.Context, o Options) (*Plugin, error) {
 	})
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	p := &Plugin{o: o, engine: engine, cel: celc, logs: logs, cancel: cancel}
-	p.wg.Go(func() { _ = engine.Run(runCtx) })
+	p.runs.Go(func() { _ = engine.Run(runCtx) })
 	f, err := pluginhost.Factory{Engine: engine, Environment: environment, CEL: celc}.Build(ctx, filter.BuildEnv{
 		Policy: pol, Config: &cfg, Scope: o.Scope, Phases: phases, Bundle: b,
 		Secrets: sec, StateStore: o.State, Enqueuer: o.State, StateStoreTimeout: o.StateStoreTimeout,
@@ -213,13 +219,14 @@ func (p *Plugin) SetState(key string, n int64) {
 	p.o.State.set(string(keys.AppendPlugin(nil, environment, p.o.Policy, key)), n)
 }
 
-// Close closes the Plugin's pool and the host.
+// Close closes the Plugin's pool and the host. A panic on a goroutine of the host goes on
+// in Close.
 func (p *Plugin) Close() {
 	if c, ok := p.filter.(filter.Closer); ok {
 		_ = c.Close()
 	}
 	p.cancel()
-	p.wg.Wait()
+	p.runs.Wait()
 }
 
 // NewRequest starts a request of r: its Phase calls share the guest's
@@ -252,6 +259,13 @@ func (x *Exchange) Call(ctx context.Context, ph phase.Phase) (Result, error) {
 	if x.done {
 		return Result{}, errNoRequest
 	}
+	if x.p.o.Spec.ABI == v1alpha1.PluginABIProxyWasm {
+		cctx, cancel := context.WithCancelCause(ctx)
+		defer cancel(nil)
+		end := x.p.o.Clock.AfterFunc(requestTimeout-x.p.o.Clock.base.Since(x.began), func() { cancel(context.DeadlineExceeded) })
+		defer end.Stop()
+		ctx = cctx
+	}
 	x.enter(ph)
 	r := x.p.filter.Handle(ctx, ph, x)
 	out := Result{
@@ -270,9 +284,16 @@ func (x *Exchange) Finish(ctx context.Context) {
 		return
 	}
 	x.done = true
-	if f, ok := x.p.filter.(filter.Finisher); ok {
+	f, ok := x.p.filter.(filter.Finisher)
+	if !ok {
+		return
+	}
+	if x.legState != nil {
+		x.inLeg = true
 		f.Finish(ctx, x)
 	}
+	x.inLeg = false
+	f.Finish(ctx, x)
 }
 
 // source is the Plugin source of a harness: its one binary.

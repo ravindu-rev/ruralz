@@ -20,6 +20,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 // session is one session as the server of a test sees it.
@@ -313,6 +314,37 @@ func TestSessionsAreBounded(t *testing.T) {
 	check(t, failures(t, tg, t.TempDir(), sessionCase("/12345678", "[{expect: {text: xxxxxxxx}}]", "")))
 	check(t, failures(t, tg, t.TempDir(), sessionCase("/123456789", "[{expect: {text: xxxxxxxx}}]", "")), "steps[0] is larger than 8 bytes")
 	check(t, failures(t, tg, t.TempDir(), sessionCase("/123456789", "", "{closeCode: 1000}")), "a message larger than 8 bytes came before the target closed it")
+}
+
+// usedBody is the connection of a session, which calls use before each read.
+type usedBody struct {
+	io.ReadWriteCloser
+	use func()
+}
+
+func (b usedBody) Read(p []byte) (int, error) {
+	b.use()
+	return b.ReadWriteCloser.Read(p)
+}
+
+// TestSessionFault: a panic while the messages of a session are read goes on in the
+// case, whose step waits for one, and the session ends at the target.
+func TestSessionFault(t *testing.T) {
+	ended := make(chan websocket.StatusCode, 1)
+	base := serveSessions(t, nil, func(ctx context.Context, s session, _ string) { ended <- s.echo(ctx) })
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+	tg := targetAt(t, base, still()).through(roundTripper(func(r *http.Request) (*http.Response, error) {
+		resp, err := transport.RoundTrip(r)
+		if err == nil {
+			resp.Body = usedBody{ReadWriteCloser: resp.Body.(io.ReadWriteCloser), use: goroutinetest.PanicIn("(*inbox).fill(")}
+		}
+		return resp, err
+	}))
+	goroutinetest.Check(t, goroutinetest.Run(t, "the case", func() {
+		failures(t, tg, t.TempDir(), sessionCase("/", "[{expect: {text: a}}]", ""))
+	})())
+	<-ended
 }
 
 // TestInbox checks that an inbox holds the messages in their order and at most

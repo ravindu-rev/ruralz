@@ -16,6 +16,9 @@
 // Store and OTLP connections are not Bundle destinations and do not use the
 // guard.
 //
+// Loopback narrows a Guard to the loopback interface, for a connection that
+// carries credentials in cleartext.
+//
 // The guarded HTTP client (Client) sends no cookies, never follows https
 // to http, re-checks every redirect hop, caps response bodies and, for a
 // destination-bound secret (auth.upstream-oauth2 clientSecret and
@@ -60,6 +63,8 @@ const maxEntryEcho = 64
 var (
 	// ErrDenied reports a destination address the guard refuses.
 	ErrDenied = errors.New("egress: destination address denied")
+	// ErrNotLoopback is an ErrDenied for an address that Loopback refuses.
+	ErrNotLoopback = errors.New("not a loopback address")
 	// ErrAllowEntry reports an unparsable RURALZ_FETCH_ALLOW entry;
 	// ruralzd refuses to start (exit 2).
 	ErrAllowEntry = errors.New("egress: invalid " + EnvFetchAllow + " entry")
@@ -84,6 +89,8 @@ type Guard struct {
 	// resolver, when set, replaces the default resolver of Dialer
 	// (in-package tests use it for DNS rebinding cases).
 	resolver *net.Resolver
+	// loopback refuses every address but the loopback ones.
+	loopback bool
 }
 
 // ParseAllow parses a RURALZ_FETCH_ALLOW value: comma-separated entries,
@@ -173,6 +180,18 @@ func echo(e string) string {
 	return e
 }
 
+// Loopback returns a guard that admits what g admits among the loopback addresses,
+// and no other address, whatever the name or the peer says that leads to it. It is
+// for a connection over which credentials go in cleartext.
+func (g *Guard) Loopback() *Guard {
+	var only Guard
+	if g != nil {
+		only = *g
+	}
+	only.loopback = true
+	return &only
+}
+
 // EnvProxy reports whether the env-proxy entry is present, so the guarded
 // HTTP client honors HTTPS_PROXY, HTTP_PROXY and NO_PROXY; the guard then
 // checks the proxy's address.
@@ -221,13 +240,16 @@ func (g *Guard) inAllow(a netip.Addr) bool {
 func (g *Guard) Allowed(a netip.Addr) bool { return g.Check(a) == nil }
 
 // Check returns nil when the guard admits a, else an error wrapping
-// ErrDenied that names the address (never a secret). An invalid address
-// is denied.
+// ErrDenied that names the address (never a secret), and ErrNotLoopback
+// where Loopback is the reason. An invalid address is denied.
 func (g *Guard) Check(a netip.Addr) error {
 	if !a.IsValid() {
 		return fmt.Errorf("%w: invalid address", ErrDenied)
 	}
 	a = a.WithZone("").Unmap()
+	if g != nil && g.loopback && !a.IsLoopback() {
+		return fmt.Errorf("%w: %s is %w", ErrDenied, a, ErrNotLoopback)
+	}
 	if g.inAllow(a) {
 		return nil
 	}

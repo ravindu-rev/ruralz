@@ -273,6 +273,58 @@ func TestSubgraphLeg(t *testing.T) {
 	}
 }
 
+// TestSubgraphIdempotency covers which requests to subgraphs may come there twice: every
+// query, be it for what a mutation returns, and never the mutation.
+func TestSubgraphIdempotency(t *testing.T) {
+	sdl, err := os.ReadFile(filepath.Join("..", "..", "graphql", "supergraph", "testdata", "v2-three.graphql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph, findings := planner.Open(sdl)
+	if len(findings) > 0 {
+		t.Fatalf("the supergraph has %v", findings)
+	}
+	const person, loan = `{"data":{"_entities":[{"__typename":"Person","name":"Ann"}]}}`, `{"id":"1","borrower":{"__typename":"Person","id":"2"}}`
+	for _, tt := range []struct {
+		name, document string
+		// answer is that of "loans", and first what it may get twice.
+		answer string
+		first  snapshot.Idempotency
+	}{
+		{"a mutation", `mutation { lend(isbn: "1", to: "2") { id borrower { name } } }`, `{"data":{"lend":` + loan + `}}`, snapshot.NotIdempotent},
+		{"a query", `{ overdue { id borrower { name } } }`, `{"data":{"overdue":[` + loan + `]}}`, snapshot.Idempotent},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newShop(t)
+			ways := map[string]*way{"books": {tb: t}, "loans": {tb: t, answer: tt.answer}, "people": {tb: t, answer: person}}
+			if s.on, err = NewSupergraph(SupergraphConfig{
+				Route: "library", Graph: graph, Engine: s.engine, Sockets: websocket.NewEngine(s.clk),
+				Limits:   snapshot.Limits{MaxRequestBodyBytes: s.limit, MaxResponseBodyBytes: 1 << 16, MaxChunkBytes: chunkBytes},
+				Upstream: func(subgraph string) (string, composition.Leg, bool) { return subgraph, ways[subgraph], true },
+			}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = s.on.Close() })
+			f := s.federated()
+			x := s.begin(post(`{"query":` + quoted(tt.document) + `}`))
+			x.Enter(nil, phase.OnRequestBody, nil)
+			v, refused := f.Decode(t.Context(), x.Exchange())
+			if refused != nil {
+				t.Fatalf("Decode refuses the request with %d %s: %s", refused.Status, refused.Code, refused.Body)
+			}
+			x.SetProtocol(v)
+			if got := s.text(f.Forward(t.Context(), x.Outbound())); !strings.Contains(got, `"borrower":{"name":"Ann"}`) {
+				t.Errorf("the result is %s, want the name of the borrower", got)
+			}
+			for name, want := range map[string]snapshot.Idempotency{"loans": tt.first, "people": snapshot.Idempotent} {
+				if got := ways[name].got; len(got) != 1 || got[0].o.Idempotency != want {
+					t.Errorf("%s got %d requests, want one with the idempotency %d", name, len(got), want)
+				}
+			}
+		})
+	}
+}
+
 // TestSubgraphAnswerFails covers an answer whose body cannot be read to its end: it is
 // the failure of its request, with the code of what went wrong, whose attempt ends and
 // whose in-flight unit comes back. The rest of the operation goes on.

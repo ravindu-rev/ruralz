@@ -23,6 +23,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 // Tests for ruralz dev run that launch no ruralzd: the usage errors, the
@@ -196,6 +197,26 @@ func TestRunWatchesInvalidFirstRender(t *testing.T) {
 		if !strings.Contains(l, " error RZ-CFG-009 Route/hello ") {
 			t.Errorf("stderr line %q is not the diagnostic", l)
 		}
+	}
+	if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
+		t.Errorf("the private directory stays: %v", entries)
+	}
+}
+
+// TestRunWatchFault: a panic of the command while it waits for a change, before it
+// launched anything, ends it as an internal error, and the private directory goes.
+func TestRunWatchFault(t *testing.T) {
+	tmp := t.TempDir()
+	// os.TempDir reads TMPDIR on Unix and TMP, then TEMP, on Windows.
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("TMP", tmp)
+	t.Setenv("TEMP", tmp)
+	o := runOptions(t, clocktest.New(epoch()))
+	o.Clock = goroutinetest.OnUse(o.Clock, goroutinetest.PanicIn("(*runner).awaitChange("))
+	src := writeFile(t, t.TempDir(), "bundle.yaml", strings.Replace(helloBundle, "    - name: hello\n", "    - name: missing\n", 1))
+	r := execute(t, o, nil, "dev", "run", src, "--ruralzd", selfBinary(t))
+	if r.code != command.ExitNoResult || r.stdout != "" || !strings.Contains(r.stderr, "\nruralz dev run: internal error: "+goroutinetest.Value+"\n") || !strings.Contains(r.stderr, goroutinetest.Place) {
+		t.Errorf("dev run = exit %d, stdout %q, stderr\n%s\nwant 2 with the internal error", r.code, r.stdout, r.stderr)
 	}
 	if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
 		t.Errorf("the private directory stays: %v", entries)

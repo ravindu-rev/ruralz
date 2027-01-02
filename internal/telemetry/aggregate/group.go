@@ -32,11 +32,14 @@ const (
 )
 
 // groupKey identifies a group within its family: the values of
-// family.labels, joined by labelSep, and the Phase for per-Phase Policy
-// families (-1 else).
+// family.labels, joined by labelSep, the Phase for per-Phase Policy families
+// (-1 else), and the kind of the listener where its label sets depend on it
+// (family.byKind). A listener that changes its kind keeps the groups that do
+// not, so no label set is there twice.
 type groupKey struct {
 	res   string
 	phase int8
+	kind  listenerKind
 }
 
 // joinLabels returns the values of a key's labels as groupKey.res.
@@ -53,9 +56,13 @@ type group struct {
 	start   time.Time
 	// n is the number of fixed label sets; sets is the static admission
 	// fan-out (declared code label sets included) used for the folded
-	// label set counts.
-	n    int
-	sets int
+	// label set counts. lacks marks those of the n that the listener of the
+	// group does not have, which are never exported, and own is the number of
+	// the others; it is nil and own is n in any other group.
+	n     int
+	own   int
+	lacks []bool
+	sets  int
 	// ceil is the most series the group can export: its fixed label sets
 	// plus every code label set its code table can hold. A retiring group
 	// counts ceil against the retiring ceiling, so the exported
@@ -123,11 +130,15 @@ type codeGroup struct {
 }
 
 // compareGroups orders a family's groups for export: by the value of each
-// label they are keyed by, then by Phase. labelSep sorts before every other
-// byte, so joined values compare one after the other.
+// label they are keyed by, then by Phase and by the kind of the listener.
+// labelSep sorts before every other byte, so joined values compare one after the
+// other.
 func compareGroups(a, b *group) int {
-	return cmp.Or(cmp.Compare(a.key.res, b.key.res), cmp.Compare(a.key.phase, b.key.phase))
+	return cmp.Or(cmp.Compare(a.key.res, b.key.res), cmp.Compare(a.key.phase, b.key.phase), cmp.Compare(a.key.kind, b.key.kind))
 }
+
+// has reports whether the group exports fixed label set i.
+func (g *group) has(i int) bool { return g.lacks == nil || !g.lacks[i] }
 
 // groupSpec is what a new group needs besides its family.
 type groupSpec struct {
@@ -154,6 +165,10 @@ func (r *Registry) newGroup(f *family, s groupSpec) *group {
 		// The names of folded Policies are not kept apart: they would be
 		// unbounded together.
 		g.n = 1
+	}
+	g.own = g.n
+	if f.role == roleListener {
+		g.own, g.lacks = f.kinds[s.key.kind].n, f.kinds[s.key.kind].lacks
 	}
 	base := make([]attribute.KeyValue, 0, 4)
 	rest := s.key.res
@@ -204,6 +219,11 @@ func (r *Registry) newGroup(f *family, s groupSpec) *group {
 		if f.layout == layoutAttempts {
 			g.attempts = &attemptsTarget{none: g.slots[0], errs: g.slots[hot]}
 		}
+		if f.optional {
+			for i := range g.slots {
+				g.slots[i].set(unset)
+			}
+		}
 	}
 	g.col = make([]colState, g.n)
 	switch f.layout {
@@ -246,14 +266,14 @@ func (r *Registry) newGroup(f *family, s groupSpec) *group {
 		g.events.names = g.code.table
 	case layoutValues, layoutStatus, layoutListenerRequests, layoutAttempts, layoutRevisionInfo, layoutInfo, layoutComputed, layoutNamed, layoutMoney:
 	}
-	g.sets = g.n
+	g.sets = g.own
 	switch {
 	case f.layout == layoutResultCode:
 		g.sets += len(s.codes)
 	case g.code != nil && f.role != roleNode:
 		g.sets += int(g.code.table.max)
 	}
-	g.ceil = g.n * f.seriesPerSet()
+	g.ceil = g.own * f.seriesPerSet()
 	if g.code != nil {
 		g.ceil += int(g.code.table.max)
 	}

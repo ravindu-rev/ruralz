@@ -1,0 +1,21 @@
+format: ruralz.test.v1
+name: divided-quota-eu
+cases:
+  - name: refuses a partner without a key
+    request:
+      method: GET
+      path: /partner/v1/orders/4711
+      headers: {host: api.shop.example}
+    expect:
+      status: 401
+      json: {code: RZ-AUTH-001}
+  - name: counts an order against the share of prod-eu
+    request:
+      method: GET
+      path: /partner/v1/orders/4711
+      headers:
+        host: api.shop.example
+        x-api-key: {file: ./partner-acme.key}   # read at run time, never inlined
+    expect:
+      status: 200
+      headers: {ratelimit-policy: '"quota-partner-daily";q=600000;w=86400'}

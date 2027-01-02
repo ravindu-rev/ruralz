@@ -1,0 +1,31 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 21,
+    "column": 22,
+    "resource": {
+      "kind": "Gateway",
+      "name": "edge"
+    },
+    "path": [
+      "spec",
+      "eventSources",
+      {
+        "name": "returns"
+      },
+      "maxFetchBytes"
+    ],
+    "message": "with the maxFetchBytes of event source \"returns\" the kafka sources fetch 17825792 bytes, more than the 16777216 bytes that they may take, 25% of limits.maxBufferedBytes (67108864)",
+    "hint": "lower maxFetchBytes or raise maxBufferedBytes",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 11,
+        "column": 23,
+        "message": "maxBufferedBytes set in"
+      }
+    ]
+  }
+]

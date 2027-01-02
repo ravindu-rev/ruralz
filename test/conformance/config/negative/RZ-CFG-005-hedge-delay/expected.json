@@ -1,0 +1,56 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 21,
+    "column": 17,
+    "resource": {
+      "kind": "Upstream",
+      "name": "orders"
+    },
+    "path": [
+      "spec",
+      "retries",
+      "hedgeDelay"
+    ],
+    "message": "retries.hedgeDelay is zero, which leaves the first attempt no time to answer",
+    "hint": "remove hedgeDelay for no hedge"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 35,
+    "column": 17,
+    "resource": {
+      "kind": "Upstream",
+      "name": "stock"
+    },
+    "path": [
+      "spec",
+      "retries",
+      "hedgeDelay"
+    ],
+    "message": "retries.hedgeDelay is 1s, and retries.perTryTimeout ends the first attempt after 1s, so no hedge would go out",
+    "hint": "set a hedgeDelay below 1s"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 50,
+    "column": 17,
+    "resource": {
+      "kind": "Upstream",
+      "name": "prices"
+    },
+    "path": [
+      "spec",
+      "retries",
+      "hedgeDelay"
+    ],
+    "message": "retries.hedgeDelay is 1.5s, and timeout, 3s for 3 attempts, ends the first attempt after 1s, so no hedge would go out",
+    "hint": "set a hedgeDelay below 1s"
+  }
+]

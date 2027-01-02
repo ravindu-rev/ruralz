@@ -47,7 +47,7 @@ type typeInfo struct {
 	// enum lists the string constants of the type in source order.
 	enum []string
 	// consts maps each value of enum to the doc of its constant, whose
-	// only marker can be +ruralz:planned.
+	// only markers can be +ruralz:planned and +ruralz:since.
 	consts map[string]docInfo
 }
 
@@ -153,7 +153,7 @@ func addConsts(info sourceInfo, gd *ast.GenDecl) error {
 			return fmt.Errorf("constant %s: %w", vs.Names[0].Name, err)
 		}
 		for _, m := range d.markers {
-			if m.name != "planned" {
+			if m.name != "planned" && m.name != "since" {
 				return fmt.Errorf("constant %s: marker %s is not allowed on a constant", vs.Names[0].Name, m.name)
 			}
 		}
@@ -182,7 +182,7 @@ func knownMarker(name string) (takesValue, ok bool) {
 	switch name {
 	case "required", "secret", "open":
 		return false, true
-	case "ref", "cel", "list", "impact", "since", "validation", "default", "policyType",
+	case "ref", "cel", "celSince", "list", "impact", "since", "validation", "default", "policyType",
 		"minItems", "minimum", "maximum", "pattern", "minLength", "maxLength", "minProperties",
 		"exactlyOneOf", "atMostOneOf", "atLeastOneOf", "requiredIf", "planned":
 		return true, true

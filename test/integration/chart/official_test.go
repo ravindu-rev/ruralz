@@ -17,6 +17,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -74,7 +75,8 @@ func TestMain(m *testing.M) {
 // every pod of the chart meets.
 type official struct {
 	*apiserver.Server
-	t testing.TB
+	t  testing.TB
+	at clusterOptions
 	// ctx ends after the other cleanups of the test, which use the API.
 	ctx        context.Context
 	kubeconfig string
@@ -119,7 +121,7 @@ func shared(t testing.TB, r apiserver.Release) *official {
 		servers.started[r.Version] = s
 		servers.Unlock()
 	}
-	o := newOfficial(t, s)
+	o := newOfficial(t, s, oneCluster())
 	for _, resource := range []string{kubeapi.Secrets, kubeapi.ConfigMaps, kubeapi.Pods} {
 		if err := o.resource(resource).DeleteCollection(o.ctx, metav1.DeleteOptions{}, metav1.ListOptions{}); err != nil {
 			t.Fatal(err)
@@ -129,7 +131,7 @@ func shared(t testing.TB, r apiserver.Release) *official {
 		if !o.installed {
 			return
 		}
-		if _, err := o.helm("uninstall", release, "--namespace", namespace, "--no-hooks"); err != nil {
+		if _, err := o.helm("uninstall", o.at.release, "--namespace", o.at.namespace, "--no-hooks"); err != nil {
 			t.Error(err)
 		}
 	})
@@ -152,11 +154,11 @@ func eachOfficial(t *testing.T, f func(t *testing.T, r apiserver.Release)) {
 	}
 }
 
-// newOfficial returns the API of s for one test.
-func newOfficial(t testing.TB, s *apiserver.Server) *official {
+// newOfficial returns the API of s, a cluster with the options at, for one test.
+func newOfficial(t testing.TB, s *apiserver.Server, at clusterOptions) *official {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
-	o := &official{Server: s, t: t, ctx: ctx, kubeconfig: filepath.Join(t.TempDir(), "kubeconfig"), changed: make(chan struct{}), deleting: map[string]bool{}}
+	o := &official{Server: s, t: t, at: at, ctx: ctx, kubeconfig: filepath.Join(t.TempDir(), "kubeconfig"), changed: make(chan struct{}), deleting: map[string]bool{}}
 	cert, key := s.Admin()
 	cfg := &rest.Config{Host: s.URL(), QPS: -1, WarningHandler: warned{o}, TLSClientConfig: rest.TLSClientConfig{CAData: s.CA(), CertData: cert, KeyData: key}}
 	var errs [5]error
@@ -165,7 +167,7 @@ func newOfficial(t testing.TB, s *apiserver.Server) *official {
 	o.batch, errs[2] = batchv1client.NewForConfig(cfg)
 	o.dynamic, errs[3] = dynamic.NewForConfig(cfg)
 	o.discovery, errs[4] = discovery.NewDiscoveryClientForConfig(cfg)
-	if err := errors.Join(append(errs[:], s.Kubeconfig(o.kubeconfig, namespace))...); err != nil {
+	if err := errors.Join(append(errs[:], s.Kubeconfig(o.kubeconfig, at.namespace))...); err != nil {
 		cancel()
 		t.Fatal(err)
 	}
@@ -176,8 +178,29 @@ func newOfficial(t testing.TB, s *apiserver.Server) *official {
 			t.Log(s.Log())
 		}
 	})
-	o.namespace(namespace, map[string]string{"pod-security.kubernetes.io/enforce": "restricted", "pod-security.kubernetes.io/warn": "restricted"})
+	if !at.empty {
+		o.namespace(at.namespace, secured())
+	}
 	return o
+}
+
+// secured are the labels by which a namespace enforces the Pod Security Standard
+// that every pod of the chart meets.
+func secured() map[string]string {
+	return map[string]string{"pod-security.kubernetes.io/enforce": "restricted", "pod-security.kubernetes.io/warn": "restricted"}
+}
+
+// secure gives the release's namespace, which the operator created, the labels of
+// secured.
+func (o *official) secure() {
+	o.t.Helper()
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"labels": secured()}})
+	if err == nil {
+		_, err = o.core.Namespaces().Patch(o.ctx, o.at.namespace, types.MergePatchType, patch, metav1.PatchOptions{})
+	}
+	if err != nil {
+		o.t.Fatal(err)
+	}
 }
 
 // warned fails a test for each warning that the API server gives it but that of
@@ -248,6 +271,27 @@ func (o *official) kubectl(stdin string, args ...string) (string, error) {
 	return out, nil
 }
 
+// typed runs a command of kubectl, or several that pipes join, as somebody types
+// it into a shell, and returns what it prints.
+func (o *official) typed(command string) (string, error) {
+	o.t.Helper()
+	out := ""
+	for part := range strings.SplitSeq(command, " | ") {
+		words := regexp.MustCompile(`'[^']*'|\S+`).FindAllString(part, -1)
+		for i, w := range words {
+			words[i] = strings.Trim(w, "'")
+		}
+		if words[0] != "kubectl" {
+			return "", fmt.Errorf("%s: the suite runs kubectl alone", command)
+		}
+		var err error
+		if out, err = o.kubectl(out, words[1:]...); err != nil {
+			return "", fmt.Errorf("%s: %w", command, err)
+		}
+	}
+	return out, nil
+}
+
 // cluster returns o as the cluster of a test.
 func (o *official) cluster() cluster { return cluster{api: o, kubeconfig: o.kubeconfig} }
 
@@ -263,7 +307,7 @@ func (o *official) namespace(name string, labels map[string]string) {
 // resource returns the objects of a resource of the core group in the
 // release's namespace.
 func (o *official) resource(name string) dynamic.ResourceInterface {
-	return o.dynamic.Resource(kubeschema.GroupVersionResource{Version: "v1", Resource: name}).Namespace(namespace)
+	return o.dynamic.Resource(kubeschema.GroupVersionResource{Version: "v1", Resource: name}).Namespace(o.at.namespace)
 }
 
 // Changed is that of kubeapi.Server for the Secrets and the ConfigMaps of the
@@ -362,7 +406,7 @@ func (o *official) createPod(name string, template corev1.PodTemplateSpec, claim
 // admit is createPod with more options, such as those of a dry run.
 func (o *official) admit(name string, template corev1.PodTemplateSpec, claims []string, options metav1.CreateOptions) *corev1.Pod {
 	o.t.Helper()
-	pod, err := o.core.Pods(namespace).Create(o.ctx, podOf(name, template, claims), options)
+	pod, err := o.core.Pods(o.at.namespace).Create(o.ctx, podOf(o.at.namespace, name, template, claims), options)
 	if err != nil {
 		o.t.Fatalf("pod %s: %v", name, err)
 	}
@@ -373,7 +417,7 @@ func (o *official) admit(name string, template corev1.PodTemplateSpec, claims []
 // under deletion is the deletion, which its owner asks for.
 func (o *official) SetPod(p kubeapi.Pod) {
 	o.t.Helper()
-	pods := o.core.Pods(namespace)
+	pods := o.core.Pods(o.at.namespace)
 	o.mu.Lock()
 	deleted := p.Deleting && !o.deleting[p.UID]
 	o.deleting[p.UID] = p.Deleting
@@ -427,7 +471,7 @@ func (o *official) token(pod *corev1.Pod, of corev1.ServiceAccountTokenProjectio
 	if of.Audience != "" {
 		request.Spec.Audiences = []string{of.Audience}
 	}
-	got, err := o.core.ServiceAccounts(namespace).CreateToken(o.ctx, pod.Spec.ServiceAccountName, request, metav1.CreateOptions{})
+	got, err := o.core.ServiceAccounts(o.at.namespace).CreateToken(o.ctx, pod.Spec.ServiceAccountName, request, metav1.CreateOptions{})
 	if err != nil {
 		o.t.Fatalf("a token of %s: %v", pod.Spec.ServiceAccountName, err)
 	}
@@ -436,7 +480,7 @@ func (o *official) token(pod *corev1.Pod, of corev1.ServiceAccountTokenProjectio
 
 func (o *official) addressed() []corev1.Service {
 	o.t.Helper()
-	list, err := o.core.Services(namespace).List(o.ctx, metav1.ListOptions{})
+	list, err := o.core.Services(o.at.namespace).List(o.ctx, metav1.ListOptions{})
 	if err != nil {
 		o.t.Fatal(err)
 	}
@@ -544,12 +588,17 @@ func (o *official) conversions() (succeeded int, wrong []string) {
 // objects are in, which the operator creates.
 func (o *official) install(dir, values string, args ...string) manifest {
 	o.t.Helper()
-	for _, object := range renderChart(o.t, dir, "", values, args...).objects {
+	for _, object := range o.at.render(o.t, dir, "", values, args...).objects {
 		if name := object.GetNamespace(); name != "" {
 			o.namespace(name, nil)
 		}
 	}
 	return o.run("install", dir, values, args...)
+}
+
+func (o *official) upgrade(dir, values string, args ...string) manifest {
+	o.t.Helper()
+	return o.run("upgrade", dir, values, args...)
 }
 
 // helm runs Helm as the administrator and returns what it prints. Whatever it
@@ -566,13 +615,20 @@ func (o *official) helm(args ...string) (string, error) {
 // run has Helm install or upgrade the release and returns its objects.
 func (o *official) run(command, dir, values string, args ...string) manifest {
 	o.t.Helper()
-	if _, err := o.helm(arguments(command, dir, values, args...)...); err != nil {
+	m := o.beside(o.at.site, command, dir, values, args...)
+	o.installed = true
+	return m
+}
+
+// beside is run for the release of s, which the cluster has beside its own.
+func (o *official) beside(s site, command, dir, values string, args ...string) manifest {
+	o.t.Helper()
+	if _, err := o.helm(s.arguments(command, dir, values, args...)...); err != nil {
 		o.t.Fatal(err)
 	}
-	o.installed = true
 	var text strings.Builder
 	for _, part := range []string{"manifest", "hooks"} {
-		out, err := o.helm("get", part, release, "--namespace", namespace)
+		out, err := o.helm("get", part, s.release, "--namespace", s.namespace)
 		if err != nil {
 			o.t.Fatal(err)
 		}
@@ -583,7 +639,7 @@ func (o *official) run(command, dir, values string, args ...string) manifest {
 
 func (o *official) uninstall(_ manifest, run func(j *batchv1.Job) (code int, message string)) {
 	o.t.Helper()
-	cmd := helmCommand(o.ctx, o.t, o.kubeconfig, "uninstall", release, "--namespace", namespace)
+	cmd := helmCommand(o.ctx, o.t, o.kubeconfig, "uninstall", o.at.release, "--namespace", o.at.namespace)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Start(); err != nil {
@@ -604,7 +660,7 @@ func (o *official) uninstall(_ manifest, run func(j *batchv1.Job) (code int, mes
 			return
 		case <-tick.C:
 		}
-		jobs, err := o.batch.Jobs(namespace).List(o.ctx, metav1.ListOptions{})
+		jobs, err := o.batch.Jobs(o.at.namespace).List(o.ctx, metav1.ListOptions{})
 		if err != nil {
 			o.t.Fatal(err)
 		}
@@ -638,7 +694,7 @@ func (o *official) end(name string, code int, message string) {
 	}
 	patch, err := json.Marshal(map[string]any{"status": status})
 	if err == nil {
-		_, err = o.batch.Jobs(namespace).Patch(o.ctx, name, types.MergePatchType, patch, metav1.PatchOptions{}, "status")
+		_, err = o.batch.Jobs(o.at.namespace).Patch(o.ctx, name, types.MergePatchType, patch, metav1.PatchOptions{}, "status")
 	}
 	if err != nil {
 		o.t.Errorf("the status of the Job %s: %v", name, err)

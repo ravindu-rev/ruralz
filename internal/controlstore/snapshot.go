@@ -331,5 +331,6 @@ func (m *Machine) Restore(s *Snapshot) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.st = s.st.clone()
+	m.log.forget(m.st.index)
 	m.notifyLocked()
 }

@@ -52,6 +52,34 @@ func (it modelItem) unfitClient() bool {
 	return it.typ == v1alpha1.PolicyTypeCache || it.request || it.response
 }
 
+// unfitAnswer reports whether the client-leg item needs more of a response
+// than the confirmation of a message has: it caches it or reads its body whole.
+func (it modelItem) unfitAnswer() bool {
+	return it.typ == v1alpha1.PolicyTypeCache || it.response
+}
+
+// unfitMessage reports whether no message to a broker can run the item of its
+// Upstream: it signs an HTTP request or reads the body of a response.
+func (it modelItem) unfitMessage() bool {
+	return strings.HasPrefix(string(it.typ), "auth.upstream-") || it.set.Has(phase.OnUpstreamResponseBody)
+}
+
+// unfitTopic reports whether no Route with match.topic or, with consumes set,
+// none that takes the messages of an event source can run the client-leg item:
+// it answers a browser or an MCP client, signs in a client, stores answers or
+// runs for nothing but them, or needs the Consumer or the address of a client.
+func (it modelItem) unfitTopic(consumes bool) bool {
+	answers := phase.Of(phase.OnResponse, phase.OnChunk)
+	switch it.typ {
+	case v1alpha1.PolicyTypeAIMCP, v1alpha1.PolicyTypeCORS, v1alpha1.PolicyTypeCache:
+		return true
+	case v1alpha1.PolicyTypeQuota, v1alpha1.PolicyTypeAuthzIP, v1alpha1.PolicyTypeAuthzGeoIP:
+		return consumes || it.slot == "auth"
+	default:
+		return it.slot == "auth" || it.set&answers != 0 && it.set&^answers == 0
+	}
+}
+
 // unfitLeg reports whether no session or, with grpc set, no gRPC stream can
 // run the item of an Upstream: it reads a body whole, which for the
 // signature of a payload the empty body of an upgrade is.
@@ -149,9 +177,9 @@ func modelOf(t *testing.T, b *hub.Bundle) *precedenceModel {
 			m.add(CodeFailureMode, v1alpha1.KindPolicy, res.Name, specPath("failureMode", ""))
 		}
 	}
-	// Every list is checked once, whether or not a Route reaches it, and
-	// that of a websocket Upstream for what no session can run, or none that
-	// shares its connection.
+	// Every list is checked once, whether or not a Route reaches it, that of
+	// a websocket Upstream for what no session can run, or none that shares
+	// its connection, and that of a broker's for what no message can.
 	var gwRes *hub.Resource
 	var gw []modelItem
 	ups := map[string][]modelItem{}
@@ -170,6 +198,9 @@ func modelOf(t *testing.T, b *hub.Bundle) *precedenceModel {
 			for _, it := range ups[res.Name] {
 				shared := u.Spec.WebSocket != nil && *u.Spec.WebSocket.Mode == v1alpha1.WebSocketModeMultiplex
 				if u.Spec.Protocol == v1alpha1.UpstreamProtocolWebSocket && (it.unfitLeg(false) || shared && it.set.Has(phase.OnChunk)) {
+					m.add(CodeProtocol, v1alpha1.KindUpstream, res.Name, specPath(fieldPolicies, it.name))
+				}
+				if slices.Contains(brokerProtocols(), u.Spec.Protocol) && it.unfitMessage() {
 					m.add(CodeProtocol, v1alpha1.KindUpstream, res.Name, specPath(fieldPolicies, it.name))
 				}
 			}
@@ -245,6 +276,50 @@ func modelStream(b *hub.Bundle, rt *v1alpha1.Route) (session, grpc bool) {
 		}
 	}
 	return session, grpc && !session
+}
+
+// modelPublishes reports whether rt publishes its requests: an Upstream of
+// spec.upstreams is one of a message broker.
+func modelPublishes(b *hub.Bundle, rt *v1alpha1.Route) bool {
+	return !modelSupergraph(rt) && slices.ContainsFunc(rt.Spec.Upstreams, func(u v1alpha1.RouteUpstream) bool {
+		up, ok := modelUpstream(b, u.Name)
+		return ok && slices.Contains(brokerProtocols(), up.Spec.Protocol)
+	})
+}
+
+// modelMessages reports whether rt takes messages, and whether from event
+// sources, and names the one Policy by which the devices of each of its
+// listeners sign in when they connect: "" when there is none, or several. Only a
+// Policy of the four types that take the credential of a client can.
+func modelMessages(b *hub.Bundle, rt *v1alpha1.Route) (messages, consumes bool, signIn string) {
+	messages, consumes = rt.Spec.Match.Topic != "", len(rt.Spec.EventSources) > 0
+	if !messages || consumes || b.Gateway() == nil {
+		return messages, consumes, ""
+	}
+	named := map[string]bool{}
+	for _, l := range b.Gateway().Spec.Listeners {
+		if l.Protocol != v1alpha1.ListenerProtocolMQTT && l.Protocol != v1alpha1.ListenerProtocolMQTTS ||
+			len(rt.Spec.Listeners) > 0 && !slices.Contains(rt.Spec.Listeners, l.Name) {
+			continue
+		}
+		signIn = ""
+		if l.MQTT != nil {
+			for _, p := range b.Policies() {
+				switch p.Spec.Type {
+				case v1alpha1.PolicyTypeAuthJWT, v1alpha1.PolicyTypeAuthAPIKey, v1alpha1.PolicyTypeAuthBasic, v1alpha1.PolicyTypeAuthMTLS:
+					if p.Metadata.Name == l.MQTT.Authentication {
+						signIn = p.Metadata.Name
+					}
+				default:
+				}
+			}
+		}
+		named[signIn] = true
+	}
+	if len(named) != 1 {
+		return messages, consumes, ""
+	}
+	return messages, consumes, signIn
 }
 
 // modelEntryAt is the location positionAll gives entry i of the list
@@ -362,8 +437,18 @@ func (m *precedenceModel) route(res *hub.Resource, rt *v1alpha1.Route, gwRes *hu
 			removed[gi] = &hub.Removed{Policy: g.name, Slot: g.slot, Protocol: g.protocol, Reason: hub.NotServed}
 		}
 	}
+	// Nor does the Policy by which the devices of the Route have signed in.
+	messages, consumes, signIn := modelMessages(m.b, rt)
+	for gi, g := range gw {
+		if removed[gi] == nil && signIn != "" && g.name == signIn {
+			removed[gi] = &hub.Removed{Policy: g.name, Slot: g.slot, Reason: hub.SignedIn}
+		}
+	}
 	// Rule 2: a valid Route entry in the slot of a remaining Gateway
-	// Policy replaces it, or is RZ-CFG-019 when that Policy is locked.
+	// Policy replaces it, or is RZ-CFG-019 when that Policy is locked. The
+	// Policy by which the devices have signed in replaces one too, and does not
+	// run either.
+	var signedIn []hub.Removed
 	var chain []modelItem
 	var kept []modelItem
 	for _, it := range m.list(res, phase.ScopeRoute, rt.Spec.Policies) {
@@ -376,6 +461,10 @@ func (m *precedenceModel) route(res *hub.Resource, rt *v1alpha1.Route, gwRes *hu
 			removed[gi] = &hub.Removed{Policy: gw[gi].name, Slot: gw[gi].slot, By: it.name, Reason: hub.Replaced}
 			it.replaces = gw[gi].name
 		}
+		if signIn != "" && it.name == signIn {
+			signedIn = append(signedIn, hub.Removed{Policy: it.name, Slot: it.slot, Reason: hub.SignedIn, Own: true})
+			continue
+		}
 		kept = append(kept, it)
 	}
 	for gi, g := range gw {
@@ -387,10 +476,14 @@ func (m *precedenceModel) route(res *hub.Resource, rt *v1alpha1.Route, gwRes *hu
 
 	var c modelChain
 	c.client = modelPhases(chain)
+	// Nobody gets the answer to a message.
+	if messages {
+		c.client[phase.OnResponse], c.client[phase.OnChunk] = nil, nil
+	}
 	// Cache guardrail: one RZ-CFG-038 per cache attachment of a chain
 	// whose onRequestBody runs authz, validation other than
-	// validation.graphql, or plugin auth.
-	if slices.ContainsFunc(chain, func(it modelItem) bool {
+	// validation.graphql, or plugin auth. No message may have a cache at all.
+	if !messages && slices.ContainsFunc(chain, func(it modelItem) bool {
 		return it.set.Has(phase.OnRequestBody) && (it.class == phase.ClassAuthz ||
 			(it.class == phase.ClassValidation && it.typ != v1alpha1.PolicyTypeValidationGraphQL) ||
 			(it.class == phase.ClassAuth && it.typ == v1alpha1.PolicyTypePlugin))
@@ -408,11 +501,16 @@ func (m *precedenceModel) route(res *hub.Resource, rt *v1alpha1.Route, gwRes *hu
 	}
 	// Protocol rules, one finding per Policy: a Route Policy of a type that
 	// reads one protocol, but ai.mcp, where the Route serves another; an
-	// ai.* Policy a composition that calls an ai Upstream cannot run; and
-	// on a stream one that caches or reads a body whole. An inherited one
-	// is the Route's to exclude, and one of a grpc Upstream is at the
-	// Route's entry for it.
+	// ai.* Policy a composition that calls an ai Upstream cannot run; on a
+	// stream one that caches or reads a body whole; and where the Route
+	// publishes one that caches or reads the response body whole. An
+	// inherited one is the Route's to exclude, and one of a grpc Upstream is
+	// at the Route's entry for it. A Route that takes messages has rules of its
+	// own (unfitTopic) instead of those of a stream, a composition and a
+	// response.
 	session, grpc := modelStream(m.b, rt)
+	grpc = grpc && !messages
+	publishes := modelPublishes(m.b, rt)
 	composed := func(it modelItem) bool {
 		return rt.Spec.Composition != nil && protocols[v1alpha1.UpstreamProtocolAI] && it.protocol == v1alpha1.UpstreamProtocolAI &&
 			(it.typ != v1alpha1.PolicyTypeAITokenBudget || rt.Spec.Composition.Mode != v1alpha1.CompositionModeAggregate)
@@ -420,12 +518,18 @@ func (m *precedenceModel) route(res *hub.Resource, rt *v1alpha1.Route, gwRes *hu
 	for _, it := range chain {
 		code := ""
 		switch {
+		case messages:
+			if it.unfitTopic(consumes) || it.scope == phase.ScopeRoute && it.protocol != "" && !protocols[it.protocol] && all {
+				code = CodeProtocol
+			}
 		case it.scope == phase.ScopeRoute && it.typ == v1alpha1.PolicyTypeAIMCP:
 		case it.scope == phase.ScopeRoute && it.protocol != "" && !protocols[it.protocol] && all:
 			code = CodeProtocol
 		case composed(it):
 			code = CodeComposition
 		case (session || grpc) && it.unfitClient():
+			code = CodeProtocol
+		case publishes && it.unfitAnswer():
 			code = CodeProtocol
 		default:
 		}
@@ -481,13 +585,14 @@ func (m *precedenceModel) route(res *hub.Resource, rt *v1alpha1.Route, gwRes *hu
 			c.legs = append(c.legs, modelLeg{upstream: n, phases: modelPhases(items)})
 		}
 	}
-	for _, reason := range []hub.RemovalReason{hub.Replaced, hub.Excluded, hub.NotServed} {
+	for _, reason := range []hub.RemovalReason{hub.Replaced, hub.Excluded, hub.NotServed, hub.SignedIn} {
 		for _, r := range removed {
 			if r != nil && r.Reason == reason {
 				c.removed = append(c.removed, *r)
 			}
 		}
 	}
+	c.removed = append(c.removed, signedIn...)
 	return c
 }
 

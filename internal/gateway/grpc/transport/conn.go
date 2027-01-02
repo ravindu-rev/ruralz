@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 
 	"google.golang.org/grpc/credentials"
+
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // errClosed is why a connection that closed serves nothing any more.
@@ -29,6 +31,8 @@ type conn struct {
 	closed chan struct{}
 	lost   func()
 	once   sync.Once
+	// fault hears of a panic that ended the connection.
+	fault func(goroutine.Fault)
 	// taken is set once grpc-go got the connection: it never gets another.
 	taken atomic.Bool
 
@@ -63,9 +67,10 @@ type conn struct {
 
 // newConn wraps c. raised is called when the server allows more streams than
 // before, on the goroutine that reads the connection, and lost once when the
-// connection is closed, on the one that closes it.
-func newConn(c net.Conn, raised, lost func()) *conn {
-	out := &conn{Conn: c, closed: make(chan struct{}), lost: lost, calls: map[uint32]*call{}, next: 1, goodbyes: map[uint32]*Goodbye{}}
+// connection is closed, on the one that closes it. fault hears of a panic on a
+// goroutine that the connection started (broke).
+func newConn(c net.Conn, raised, lost func(), fault func(goroutine.Fault)) *conn {
+	out := &conn{Conn: c, closed: make(chan struct{}), lost: lost, fault: fault, calls: map[uint32]*call{}, next: 1, goodbyes: map[uint32]*Goodbye{}}
 	out.frames.raised, out.frames.ended = raised, out.ended
 	out.frames.limit.Store(unstatedStreams)
 	out.out.left = len(preface)
@@ -99,6 +104,13 @@ func (c *conn) Close() error {
 		c.lost()
 	})
 	return err
+}
+
+// broke ends the connection because of f, the panic of a goroutine that serves it.
+// grpc-go finds it closed, and the calls on it fail.
+func (c *conn) broke(f goroutine.Fault) {
+	c.fault(f)
+	_ = c.Conn.Close()
 }
 
 // join notes that c has the stream that grpc-go opened just now, for a caller that

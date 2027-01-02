@@ -77,7 +77,7 @@ func NewOnlineKey(pub *ecdsa.PublicKey) (OnlineKey, error) {
 	if err != nil {
 		return OnlineKey{}, err
 	}
-	return OnlineKey{KeyID: keyIDOf(der), PublicKey: der}, nil
+	return OnlineKey{KeyID: digestOf(der), PublicKey: der}, nil
 }
 
 // Key returns the key, checked against its ID.
@@ -86,7 +86,7 @@ func (k OnlineKey) Key() (*ecdsa.PublicKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	if keyIDOf(k.PublicKey) != k.KeyID {
+	if digestOf(k.PublicKey) != k.KeyID {
 		return nil, fmt.Errorf("%w: key ID %s does not name its key", ErrKey, k.KeyID)
 	}
 	return pub, nil
@@ -262,8 +262,8 @@ func (h HighWaterMark) Validate() error {
 
 // RevocationAck is the signed content of a Node's answer to a
 // RevocationUpdate, which the Node signs with its enrollment key: the
-// update's nonce and the sequence of its high-water mark, so no relay or
-// replica can forge the answer.
+// update's nonce and the sequence of its high-water mark, so nobody on the
+// way to the leader can forge the answer.
 type RevocationAck struct {
 	Nonce    []byte `json:"nonce"`
 	Sequence uint64 `json:"sequence"`
@@ -273,6 +273,29 @@ type RevocationAck struct {
 func (a RevocationAck) Validate() error {
 	if len(a.Nonce) != 16 {
 		return fmt.Errorf("%w: a revocation acknowledgment signs a nonce of 16 bytes", ErrContent)
+	}
+	return nil
+}
+
+// RenewalProof is the signed content with which a Node shows that it asks
+// for its next certificate, signed with the key of the one that it has: the
+// digest of the certificate request, which proves the next key alone, and
+// the time of asking, which puts the requests of one Node in order.
+type RenewalProof struct {
+	CSRDigest string `json:"csrDigest"`
+	Time      Time   `json:"time"`
+}
+
+// RenewalProofOf returns the content for a certificate request, DER, that a
+// Node makes at a time.
+func RenewalProofOf(csr []byte, at time.Time) RenewalProof {
+	return RenewalProof{CSRDigest: digestOf(csr), Time: Time{Time: at}}
+}
+
+// Validate checks the content.
+func (p RenewalProof) Validate() error {
+	if !IsDigest(p.CSRDigest) || p.Time.IsZero() {
+		return fmt.Errorf("%w: the proof of a renewal signs the digest of a certificate request and a time", ErrContent)
 	}
 	return nil
 }

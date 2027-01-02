@@ -4,10 +4,11 @@
 package upstream
 
 import (
-	"cmp"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptrace"
@@ -19,10 +20,14 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/egress"
+	"github.com/ravindu-rev/ruralz/internal/expr"
+	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/balance"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/health"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -76,6 +81,35 @@ type Options struct {
 	// grpc Upstream takes its memory while the transport holds it; nil charges it
 	// nowhere.
 	Bodies *body.Budget
+	// Decoder decodes the value of a message for the expressions of messaging that read
+	// request.body; nil treats every value as not JSON.
+	Decoder Decoder
+	// Brokers opens the client of a message broker, for each broker protocol that
+	// the Node has one for. An Upstream of another protocol is not served.
+	Brokers map[v1alpha1.UpstreamProtocol]messaging.Open
+	// Credentials holds the access tokens and the keyless AWS credentials that the
+	// clients of brokers sign in with. CredentialTLS trusts the servers that they
+	// come from; nil trusts the system roots.
+	Credentials   *upstreamcred.Registry
+	CredentialTLS *tls.Config
+	// NodeID returns node.id, which a broker sees in the name of a client; nil gives
+	// none.
+	NodeID func() string
+	// Log is the process log, which tells of the connections to brokers and of what
+	// they refuse, and has the recovered fault of a hedge whose leg goes on without it;
+	// nil logs nothing.
+	Log *slog.Logger
+	// Grace is how long a retired snapshot may still serve, and so the client of a
+	// broker that it leaves; 0 means 30 s.
+	Grace time.Duration
+}
+
+// Decoder decodes one JSON body for CEL; expr.Compiler implements it. Past limit it
+// fails with expr.ErrTooLarge. It reserves from b what it takes before it takes it, held
+// is what v keeps of that, and an error of b ends the decode as it is. After any other
+// error an expression that reads v fails.
+type Decoder interface {
+	DecodeJSON(data []byte, limit int64, b expr.Budget) (v expr.Value, held int64, err error)
 }
 
 // maxRefreshes bounds the new Endpoint sources a Compile resolves at a
@@ -86,8 +120,8 @@ const maxRefreshes = 8
 // the Node's lifetime: Compile builds a snapshot's Set over them, Activate
 // switches them to it, and Close releases them. Run drives the background
 // work: the active Endpoint sources, the EndpointSlice watches they share,
-// the balancer rebuilds (at most 8 at a time) and the active health
-// checks.
+// the balancer rebuilds (at most 8 at a time), the active health checks and the
+// end of the clients of message brokers.
 type Manager struct {
 	clk  clock.Clock
 	rand rand.Source
@@ -108,6 +142,12 @@ type Manager struct {
 	gate     *balance.BuildGate
 	wake     chan struct{}
 	running  atomic.Bool
+	// hedges counts the hedges that run, each on a goroutine of its own, which its leg
+	// cancels and Run waits for.
+	hedges hedgeCount
+	// faults hears of a panic on a goroutine of the others, such as that of a timer
+	// or of the client of a broker, which Run ends with.
+	faults goroutine.Group
 	// legs pools the legs' working state.
 	legs sync.Pool
 	// outs pools the outgoing request headers (outHeader), each reused
@@ -116,6 +156,16 @@ type Manager struct {
 	// traceProbe holds httptrace's client trace key, so an attempt
 	// context can answer that key itself (attemptRecord.Value).
 	traceProbe context.Context
+	// What the clients of message brokers and their messages take from Options, and
+	// those clients that end.
+	decoder       Decoder
+	brokers       map[v1alpha1.UpstreamProtocol]messaging.Open
+	credentials   *upstreamcred.Registry
+	credentialTLS *tls.Config
+	nodeID        func() string
+	log           *slog.Logger
+	grace         time.Duration
+	ends          ends
 	// compileMu serializes Compile calls, which resolve new sources
 	// without holding mu.
 	compileMu sync.Mutex
@@ -124,7 +174,7 @@ type Manager struct {
 	// it is taken before any runtime's mutex and never held across a DNS
 	// lookup or a Kubernetes API request.
 	mu       sync.Mutex
-	runtimes map[string]*runtime
+	runtimes map[runtimeKey]*runtime
 	// shares holds the gauges of the Upstreams whose runtimes have names of
 	// their own (Config.Runtime), by the Upstream's name.
 	shares map[string]*shared
@@ -147,35 +197,55 @@ func NewManager(o Options) *Manager {
 		bodies:   o.Bodies,
 		gate:     balance.NewBuildGate(balance.MaxConcurrentBuilds),
 		wake:     make(chan struct{}, 1),
-		runtimes: map[string]*runtime{},
+		runtimes: map[runtimeKey]*runtime{},
 		shares:   map[string]*shared{},
+
+		decoder:       o.Decoder,
+		brokers:       o.Brokers,
+		credentials:   o.Credentials,
+		credentialTLS: o.CredentialTLS,
+		nodeID:        o.NodeID,
+		log:           o.Log,
+		grace:         o.Grace,
+		ends:          ends{fewer: make(chan struct{})},
 	}
 	if m.clk == nil {
 		m.clk = clock.Real()
 	}
+	if m.log == nil {
+		m.log = slog.New(slog.DiscardHandler)
+	}
+	if m.grace <= 0 {
+		m.grace = defaultGrace
+	}
 	if m.tracer == nil {
 		m.tracer = nopTracer{}
 	}
+	m.hedges.none.L = &m.hedges.mu
 	m.services = discovery.NewServices(discovery.ServicesOptions{
-		Slices: o.EndpointSlices, Unavailable: o.EndpointSlicesUnavailable, Clock: m.clk, Rand: m.rand,
+		Slices: o.EndpointSlices, Unavailable: o.EndpointSlicesUnavailable, Clock: m.clk, Rand: m.rand, Log: m.log,
 	})
-	m.prober = health.NewProber(health.ProberConfig{Clock: m.clk, Rand: m.rand, Status: m.status})
+	m.prober = health.NewProber(health.ProberConfig{Clock: m.clk, Rand: m.rand, Status: m.status, Log: m.log})
 	m.traceProbe = httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{})
 	return m
 }
 
-// dialFunc returns the dial function of the pools: Options.Dial when set,
-// else the egress guard's dialer. That dialer has no timeout of its own:
-// discovery.Dial bounds the dial of all an Endpoint's addresses by
-// Upstream.spec.connectTimeout on the Manager's clock, and a second bound,
-// on the real clock, would cut a dial while a commanded clock stands still
+// dialFunc returns the dial function of the pools: dialThrough the egress
+// guard of the Node.
+func (m *Manager) dialFunc() discovery.DialFunc { return m.dialThrough(m.guard) }
+
+// dialThrough returns Options.Dial when set, else the dialer of guard. That
+// dialer has no timeout of its own: discovery.Dial bounds the dial of all an
+// Endpoint's addresses by Upstream.spec.connectTimeout on the Manager's
+// clock, and a second bound, on the real clock, would cut a dial while a
+// commanded clock stands still
 // (docs/engineering/03-testing-and-quality-strategy.md "Hermetic rule
 // scope").
-func (m *Manager) dialFunc() discovery.DialFunc {
+func (m *Manager) dialThrough(guard *egress.Guard) discovery.DialFunc {
 	if m.dial != nil {
 		return m.dial
 	}
-	d := m.guard.Dialer(0)
+	d := guard.Dialer(0)
 	d.Timeout = 0
 	return d.DialContext
 }
@@ -198,23 +268,38 @@ func (m *Manager) poke() {
 // Run serves until ctx ends: the active Endpoint source of every runtime
 // (one goroutine each), the EndpointSlice watches (one goroutine for each
 // Service), the balancer rebuilds when due (one goroutine per balancer at
-// most, 8 building at a time per Node) and the Prober. It returns after
-// every goroutine it started has stopped.
+// most, 8 building at a time per Node), the end of each client of a message
+// broker that another one replaced (one goroutine each) and the Prober. It
+// returns after every goroutine it started has stopped.
+//
+// A panic in any of them ends the others, and goes on in Run
+// (docs/architecture/03-data-plane.md "Goroutines"). The requests that are in flight
+// still have their hedges and the clients of their messages, so it waits for neither.
 func (m *Manager) Run(ctx context.Context) error {
 	if !m.running.CompareAndSwap(false, true) {
 		return ErrRunning
 	}
 	defer m.running.Store(false)
-	var wg sync.WaitGroup
-	defer wg.Wait()
+	m.ends.run(true)
+	defer m.sweep() //nolint:contextcheck // what is left closes at once, under a context that has ended.
+	defer m.ends.run(false)
+	var ending goroutine.Group
+	m.serve(ctx, &ending)
+	ending.Wait()
+	// Run started no hedge, but nobody else waits for those that outlast their legs.
+	m.hedges.wait()
+	return nil
+}
+
+// serve is Run but for its end. The clients of brokers close on ending.
+func (m *Manager) serve(ctx context.Context, ending *goroutine.Group) {
+	defer m.endBrokers(ctx, ending)
+	work, wctx := goroutine.NewGroup(ctx)
+	defer work.Stop()
+	work.Go(func() { m.prober.Run(wctx) })
+	work.Go(func() { m.services.Run(wctx) })
+	work.Go(func() { m.faults.Watch(wctx) })
 	runs := map[discovery.Provider]context.CancelFunc{}
-	defer func() {
-		for _, stop := range runs {
-			stop()
-		}
-	}()
-	wg.Go(func() { m.prober.Run(ctx) })
-	wg.Go(func() { m.services.Run(ctx) })
 	var timer clock.Timer
 	defer func() {
 		if timer != nil {
@@ -222,8 +307,9 @@ func (m *Manager) Run(ctx context.Context) error {
 		}
 	}()
 	for {
-		m.syncSources(ctx, &wg, runs)
-		next, ok := m.rebuild(ctx, &wg)
+		m.syncSources(wctx, work, runs)
+		m.endBrokers(ctx, ending)
+		next, ok := m.rebuild(wctx, work)
 		var due <-chan time.Time
 		if ok {
 			if timer == nil {
@@ -235,8 +321,8 @@ func (m *Manager) Run(ctx context.Context) error {
 			due = timer.C()
 		}
 		select {
-		case <-ctx.Done():
-			return nil
+		case <-wctx.Done():
+			return
 		case <-m.wake:
 		case <-due:
 		}
@@ -245,7 +331,7 @@ func (m *Manager) Run(ctx context.Context) error {
 
 // syncSources runs the active source of every runtime whose Endpoints can
 // change and stops the runs of sources no runtime uses any more.
-func (m *Manager) syncSources(ctx context.Context, wg *sync.WaitGroup, runs map[discovery.Provider]context.CancelFunc) {
+func (m *Manager) syncSources(ctx context.Context, work *goroutine.Group, runs map[discovery.Provider]context.CancelFunc) {
 	type want struct {
 		rt  *runtime
 		src discovery.Provider
@@ -269,7 +355,7 @@ func (m *Manager) syncSources(ctx context.Context, wg *sync.WaitGroup, runs map[
 		sctx, stop := context.WithCancel(ctx)
 		runs[w.src] = stop
 		rt, src := w.rt, w.src
-		wg.Go(func() {
+		work.Go(func() {
 			src.Run(sctx, func(ds *discovery.Set) { m.onDiscovery(rt, src, ds) })
 		})
 	}
@@ -288,17 +374,17 @@ func (m *Manager) onDiscovery(rt *runtime, src discovery.Provider, ds *discovery
 	if !rt.onDiscovery(src, ds) {
 		return
 	}
+	defer m.poke()
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	if s := m.active; s != nil {
 		m.applyPlanLocked(s, m.planLocked(s))
 	}
-	m.mu.Unlock()
-	m.poke()
 }
 
 // rebuild starts the due balancer rebuilds and returns when the next one is
 // due.
-func (m *Manager) rebuild(ctx context.Context, wg *sync.WaitGroup) (time.Time, bool) {
+func (m *Manager) rebuild(ctx context.Context, work *goroutine.Group) (time.Time, bool) {
 	var entries []*balancerEntry
 	m.mu.Lock()
 	for _, rt := range m.runtimes {
@@ -324,7 +410,7 @@ func (m *Manager) rebuild(ctx context.Context, wg *sync.WaitGroup) (time.Time, b
 			continue
 		}
 		b.building.Store(true)
-		wg.Go(func() {
+		work.Go(func() {
 			defer m.poke()
 			defer b.building.Store(false)
 			_, _ = b.bal.Rebuild(ctx, m.gate, m.clk.Now())
@@ -350,12 +436,14 @@ type Input struct {
 // with the live snapshots), its TLS entry and pools, a new Endpoint source
 // when the Revision changed it (resolved now and switched in at
 // activation), and its balancer, planned against the Node's balancer
-// budget. A Set that is never activated must still be closed.
+// budget; for a broker Upstream, the client of its broker, which connects from
+// here on. A Set that is never activated must still be closed. The Upstreams
+// whose settings no client takes are each a RefusedError.
 func (m *Manager) Compile(ctx context.Context, in Input) (*Set, error) {
 	sts := make([]settings, len(in.Upstreams))
 	seen := make(map[string]bool, len(in.Upstreams))
 	for i := range in.Upstreams {
-		st, err := parseSettings(&in.Upstreams[i])
+		st, err := m.parse(&in.Upstreams[i])
 		if err != nil {
 			return nil, err
 		}
@@ -367,16 +455,27 @@ func (m *Manager) Compile(ctx context.Context, in Input) (*Set, error) {
 	}
 	m.compileMu.Lock()
 	defer m.compileMu.Unlock()
-	s := &Set{m: m, ups: make(map[string]*Upstream, len(sts)), fwd: newForwarding(in.TrustedProxies)}
-	m.mu.Lock()
-	for i := range sts {
-		if err := m.prepareLocked(s, &sts[i], &in.Upstreams[i], in.Secrets); err != nil {
-			s.releaseLocked()
-			m.mu.Unlock()
-			return nil, err
+	s, built := &Set{m: m, ups: make(map[string]*Upstream, len(sts)), fwd: newForwarding(in.TrustedProxies)}, false
+	defer func() { //nolint:contextcheck // as sweep in Run.
+		if !built {
+			_ = s.Close()
 		}
+	}()
+	if err := m.build(ctx, s, sts, &in); err != nil {
+		return nil, err
 	}
-	m.mu.Unlock()
+	built = true
+	return s, nil
+}
+
+// build fills s with the Upstreams of in, whose settings are sts.
+func (m *Manager) build(ctx context.Context, s *Set, sts []settings, in *Input) error {
+	if err := m.prepare(s, sts, in); err != nil {
+		return err
+	}
+	if err := s.openBrokers(); err != nil {
+		return err
+	}
 	refreshPending(ctx, s)
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -384,37 +483,44 @@ func (m *Manager) Compile(ctx context.Context, in Input) (*Set, error) {
 		if u.fresh {
 			// The first source of a new Upstream serves at once: no snapshot
 			// uses the runtime yet.
-			u.rt.mu.Lock()
-			u.rt.provider, u.pending, u.fresh = u.pending, nil, false
-			u.rt.publishLocked(u.rt.provider.Current())
-			u.rt.mu.Unlock()
+			u.rt.install(u)
 		}
 	}
 	plan := m.planLocked(s)
 	for _, u := range s.sorted() {
+		if u.broker != nil {
+			continue
+		}
 		v, fallback := plan.VirtualNodes(u.rt.name)
-		u.rt.mu.Lock()
-		b, err := u.rt.balancerLocked(u.alg, v, fallback)
-		if err == nil {
-			b.refs++
-			u.bal = b
-		}
-		u.rt.mu.Unlock()
+		b, err := u.rt.balancer(u.alg, v, fallback)
 		if err != nil {
-			s.releaseLocked()
-			return nil, err
+			return err
 		}
+		u.bal = b
 	}
 	s.plan = plan
-	return s, nil
+	return nil
+}
+
+// prepare runs prepareLocked for each Upstream.
+func (m *Manager) prepare(s *Set, sts []settings, in *Input) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range sts {
+		if err := m.prepareLocked(s, &sts[i], &in.Upstreams[i], in.Secrets); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // refreshPending resolves the new sources of s, at most maxRefreshes at a
 // time. It runs without the Manager's lock: an outage of DNS or of the
-// Kubernetes API must not stall rebuilds, replans or Status.
+// Kubernetes API must not stall rebuilds, replans or Status. A panic in one of them
+// goes on here once all of them have ended.
 func refreshPending(ctx context.Context, s *Set) {
-	var wg sync.WaitGroup
-	defer wg.Wait()
+	var refreshes goroutine.Group
+	defer refreshes.Wait()
 	slots := make(chan struct{}, maxRefreshes)
 	for _, u := range s.sorted() {
 		src := u.pending
@@ -422,7 +528,7 @@ func refreshPending(ctx context.Context, s *Set) {
 			continue
 		}
 		slots <- struct{}{}
-		wg.Go(func() {
+		refreshes.Go(func() {
 			defer func() { <-slots }()
 			src.Refresh(ctx)
 		})
@@ -431,13 +537,14 @@ func refreshPending(ctx context.Context, s *Set) {
 
 // prepareLocked compiles one Upstream into s: its runtime reference, TLS
 // entry and, when needed, a new Endpoint source, which Compile resolves
+// next, or for a broker Upstream the link of its client, which Compile opens
 // next. m.mu is held.
 func (m *Manager) prepareLocked(s *Set, st *settings, c *Config, secrets secret.Store) error {
-	rt := m.runtimes[st.runtime]
+	rt := m.runtimes[st.key()]
 	fresh := rt == nil
 	if fresh {
 		rt = newRuntime(m, st)
-		m.runtimes[st.runtime] = rt
+		m.runtimes[st.key()] = rt
 		if st.runtime != st.name {
 			sh := m.shares[st.name]
 			if sh == nil {
@@ -466,7 +573,10 @@ func (m *Manager) prepareLocked(s *Set, st *settings, c *Config, secrets secret.
 		handles:  handles,
 		metrics:  handles,
 		spanName: catalog.UpstreamSpanName(st.name),
+		secured:  st.tls != nil,
+		broker:   st.broker,
 	}
+	u.repeatable = c.Repeatable
 	if rt.shared != nil {
 		u.metrics = partsOf(handles, rt.parts)
 	}
@@ -474,6 +584,12 @@ func (m *Manager) prepareLocked(s *Set, st *settings, c *Config, secrets secret.
 	rt.refs++
 	rt.mu.Unlock()
 	s.ups[st.runtime] = u
+	if st.broker != nil {
+		if err := rt.broker.use(u, st, c, secrets); err != nil {
+			return fmt.Errorf("upstream %q: %w", st.name, err)
+		}
+		return nil
+	}
 
 	var err error
 	if u.tls, err = rt.tlsEntry(st, st.poolKey, secrets); err == nil && st.sockets != nil {
@@ -516,6 +632,7 @@ func (m *Manager) newSource(st *settings, prev *discovery.Set) (discovery.Provid
 		Status:   m.status,
 		Previous: prev,
 		Services: m.services,
+		Log:      m.log,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("upstream %q: %w", st.name, err)
@@ -599,7 +716,7 @@ func (m *Manager) Status() []Status {
 		rts = append(rts, entry{rt: rt, live: rt.live > 0})
 	}
 	m.mu.Unlock()
-	slices.SortFunc(rts, func(a, b entry) int { return cmp.Compare(a.rt.name, b.rt.name) })
+	slices.SortFunc(rts, func(a, b entry) int { return a.rt.key().compare(b.rt.key()) })
 	out := make([]Status, 0, len(rts))
 	for _, e := range rts {
 		st := e.rt.status()

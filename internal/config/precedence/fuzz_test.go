@@ -55,8 +55,8 @@ func fuzzTypes() []v1alpha1.PolicyType {
 // genBundle builds a random Bundle of Gateway, Route and Upstream
 // attachments of registry types, with slots, overridable: false,
 // failureMode open, missing Policies and Plugins, Route Upstreams and
-// composition steps in any order, and what the protocol rules read
-// (genProtocols).
+// composition steps in any order, what the protocol rules read
+// (genProtocols), and which Routes take messages (genMessages).
 func genBundle(data []byte) *hub.Bundle {
 	g := &gen{data: data}
 	b := newBuilder()
@@ -149,7 +149,61 @@ func genBundle(data []byte) *hub.Bundle {
 		}
 	}
 	genProtocols(g, b, gw, us, routes, upstreams)
+	genMessages(g, b, gw, routes)
 	return b.bundle()
+}
+
+// genMessages draws, after everything else again, up to four Policies of the
+// types that no message of an event source can have, each added to one list; up to
+// three listeners, each an http one or one of devices, which sign in by a Policy
+// that some list names, or by none; and on each Route whether it takes
+// messages: those of event sources, of some of the listeners or of all of them.
+func genMessages(g *gen, b *builder, gw *v1alpha1.Gateway, routes []*v1alpha1.Route) {
+	lists := []*[]v1alpha1.PolicyRef{&gw.Spec.Policies}
+	for _, rt := range routes {
+		lists = append(lists, &rt.Spec.Policies)
+	}
+	types := []v1alpha1.PolicyType{
+		v1alpha1.PolicyTypeAuthJWT, v1alpha1.PolicyTypeQuota, v1alpha1.PolicyTypeAuthzIP, v1alpha1.PolicyTypeAuthzGeoIP, v1alpha1.PolicyTypeCORS,
+	}
+	for i := range g.next(5) {
+		name := fmt.Sprintf("m%d", i)
+		var mods []func(*v1alpha1.PolicySpec)
+		if g.next(3) == 1 {
+			mods = append(mods, locked)
+		}
+		b.policy(name, types[g.next(len(types))], nil, mods...)
+		l := lists[g.next(len(lists))]
+		*l = append(*l, v1alpha1.PolicyRef{Name: name})
+	}
+	attached := []string{""}
+	for _, l := range lists {
+		for _, ref := range *l {
+			attached = append(attached, ref.Name)
+		}
+	}
+	for i := range g.next(4) {
+		name := fmt.Sprintf("l%d", i)
+		if g.next(4) == 1 {
+			gw.Spec.Listeners = append(gw.Spec.Listeners, v1alpha1.Listener{Name: name, Protocol: v1alpha1.ListenerProtocolHTTP})
+			continue
+		}
+		devices(gw, name, attached[g.next(len(attached))])
+	}
+	for _, rt := range routes {
+		switch g.next(4) {
+		case 1:
+			messages(rt, "orders")
+		case 2:
+			messages(rt)
+			for range 1 + g.next(3) {
+				rt.Spec.Listeners = append(rt.Spec.Listeners, fmt.Sprintf("l%d", g.next(4)))
+			}
+		case 3:
+			messages(rt)
+		default:
+		}
+	}
 }
 
 // genProtocols draws what the protocol rules read, after everything else,
@@ -157,8 +211,9 @@ func genBundle(data []byte) *hub.Bundle {
 // Policies of the types these rules single out, each added to one list; the
 // protocol of each Upstream of us and the descriptors of a grpc one; on
 // each Route match.grpc, a supergraph over any of upstreams, and mode:
-// aggregate of its composition; and whether the clients of each websocket
-// Upstream share connections.
+// aggregate of its composition; whether the clients of each websocket
+// Upstream share connections; and, for each Upstream without a protocol,
+// whether it is one of a message broker.
 func genProtocols(g *gen, b *builder, gw *v1alpha1.Gateway, us []*v1alpha1.Upstream, routes []*v1alpha1.Route, upstreams []string) {
 	lists := []*[]v1alpha1.PolicyRef{&gw.Spec.Policies}
 	for _, rt := range routes {
@@ -223,6 +278,11 @@ func genProtocols(g *gen, b *builder, gw *v1alpha1.Gateway, us []*v1alpha1.Upstr
 	for _, u := range us {
 		if u.Spec.Protocol == v1alpha1.UpstreamProtocolWebSocket && g.flip() {
 			sharing(u)
+		}
+	}
+	for _, u := range us {
+		if u.Spec.Protocol == "" {
+			u.Spec.Protocol = append([]v1alpha1.UpstreamProtocol{"", ""}, brokerProtocols()...)[g.next(5)]
 		}
 	}
 }
@@ -306,17 +366,24 @@ func checkInvariants(t *testing.T, b *hub.Bundle, chains map[string]*hub.Chain, 
 			}
 		}
 		// overridable: false is never replaced nor excluded; replaced
-		// before excluded before not served.
+		// before excluded before not served before signed in, where only the
+		// last can be the Route's own.
 		for i, r := range c.Removed {
-			if p, ok := b.Policy(r.Policy); !ok || (r.Reason != hub.NotServed && p.Spec.Overridable != nil && !*p.Spec.Overridable) {
+			keeps := r.Reason == hub.Replaced || r.Reason == hub.Excluded
+			if p, ok := b.Policy(r.Policy); !ok || (keeps && p.Spec.Overridable != nil && !*p.Spec.Overridable) {
 				t.Errorf("%s: removed %s, which is not overridable", name, r.Policy)
 			}
-			if i > 0 && c.Removed[i-1].Reason > r.Reason {
+			if i > 0 && (c.Removed[i-1].Reason > r.Reason || c.Removed[i-1].Own) {
 				t.Errorf("%s: Removed out of order: %+v", name, c.Removed)
 			}
-			if (r.Reason == hub.Replaced) != (r.By != "") || (r.Reason == hub.NotServed) != (r.Protocol != "") {
+			if (r.Reason == hub.Replaced) != (r.By != "") || (r.Reason == hub.NotServed) != (r.Protocol != "") || r.Own && r.Reason != hub.SignedIn {
 				t.Errorf("%s: removal %+v", name, r)
 			}
+		}
+		// Nobody gets the answer to a message.
+		res, _ := b.Get(hub.ID{Kind: v1alpha1.KindRoute, Name: name})
+		if rt, _ := hub.Object[v1alpha1.Route](res); rt.Spec.Match.Topic != "" && len(c.Client[phase.OnResponse])+len(c.Client[phase.OnChunk]) > 0 {
+			t.Errorf("%s takes messages and runs %d Policies in onResponse, %d in onChunk", name, len(c.Client[phase.OnResponse]), len(c.Client[phase.OnChunk]))
 		}
 		rows := mustNew(t, nil, Options{}).Rows(c, b)
 		want := len(c.Removed)
@@ -379,8 +446,9 @@ func checkPhases(t *testing.T, route, leg string, phases *[phase.Count][]hub.Ent
 // never replaced nor excluded (RZ-CFG-019 instead), a Gateway Policy of a
 // type that reads one protocol only where the Route serves it, order by
 // class, scope and position, response Phases reversed, onLog in request
-// order, legs in leg order, a result independent of the worker count and of
-// yields, a capped run keeping the first findings in order, and the same
+// order, legs in leg order, no response Phase and no Policy by which a device
+// signs in on a Route that takes messages, a result independent of the worker
+// count and of yields, a capped run keeping the first findings in order, and the same
 // laws with every slot made long and full of control characters, with
 // bounded messages and one table line per row (checkLongSlots). Every law
 // is checked for completeness as well as soundness against the reference
@@ -440,11 +508,12 @@ func longSlotOf(s string) string { return s + "\n\t\x1b[2J" + strings.Repeat("y"
 
 // relabel returns a copy of b whose Policies have the slot longSlotOf
 // theirs (registry defaults included: genBundle's Policies are
-// materialized).
+// materialized), but for the slot auth, which the rule on the Policies of a
+// message names.
 func relabel(b *hub.Bundle) *hub.Bundle {
 	var rs []*hub.Resource
 	for _, r := range b.Resources() {
-		if p, ok := object[v1alpha1.Policy](r); ok {
+		if p, ok := object[v1alpha1.Policy](r); ok && p.Spec.Slot != authSlot {
 			cp, cr := *p, *r
 			cp.Spec.Slot = longSlotOf(p.Spec.Slot)
 			cr.Object = &cp
@@ -547,6 +616,24 @@ func fuzzSeeds(tb testing.TB) [][]byte {
 		// A transform.request that reads no body on a Route whose requests
 		// are sessions, which is no finding.
 		"67b39092699249c559370de580ab8b48ade7c82b1a964926833410512ab1ca343b1be4a4b501babf5e6fc3b5bb4a843e74951c25c684c57b5ca03db48e0dd2c2eb21d1e2665ab77c748994aefee6aa0b9161ce51353a",
+		// A Gateway Policy that reads the response body whole on a Route that
+		// publishes to a message broker.
+		"a154df314b4860468f7d26aa018cd26123912c48d0d20dcdf05343b6babdd6c84b9f682c33bf62227801a9cb5fba9d53c45b4b77264ccd3ec970c302a4dfcbcbc1136ea263ec6bef51bb125068ea456ebb66264bbc2984632bd668d6aa9f370fa39906c63e8ff8ae0b0663cc00291712a2d2732a88cb586c822053c8fa12",
+		// A Route for the messages of an event source with a Policy that needs
+		// the address of a client, one for those of devices that attaches the
+		// Policy by which they sign in, and a gRPC stream that the Policy of an
+		// Upstream cannot run.
+		"834f164c47f6c9ffdbe0d3de3850c5340252407ccf4268455ea487357e310907203d3ace2dc98c90f4d479175a94e8b57224ce1bf7b72d1ae05dd6c2e63a6317c762a226defaa85b98f9366309a76a3cb1a04f29e9d8cb332ac5d48d0d0fd34bb8e0093ce422df981e307bcbe7353e00ca09544127348cccbadbe41d6e8bc27f6ff77af9148f134c6584cbf29280ec524e34e45699e49fba55d22489",
+		// Routes for the messages of devices without the Gateway's Policy that
+		// has signed them in, which no Route can exclude, one with a second
+		// sign-in, and one with a Policy that a listener names and that signs
+		// nobody in.
+		"67d4fa9ff1904743b31b42b62f6c5227571d9e8eb962b9b37e97efa0fc7b4f07c09772d3571313ab610ade7fa9a12caac520f4be65e0702e28545c193e131daabb0e0bee7e1d8f5da20d254fee77cced098b6ddaf2fcc5b94dda3813bd9ff6d61e2cab7738d9462aa758d3eb8339477bb3b721eb42c2b0414c53d6aee6",
+		// The longest message about a sign-in, of a Policy whose own slot is long.
+		hex.EncodeToString([]byte("000000000000000000000000000\"000020000200000000Z00000000000020000210100200A00000101017001002020000000000000")),
+		// A Route Policy that no gRPC stream can run, and descriptors that
+		// prove the methods of another Route unary.
+		"201190a0c743fc7f1bfa06e77393bef9ef6d0e8e3c2c79229194e58fdb7045d7a262fb77c7416cd00de557eb2c4b9d55e7ecd424c70dfdcc29e8c633eb0b1d671a2493f3ce96181d6d78f80b504fb19e56367a60864eb33b5d361f77c6866f97ebf7d01eabd78711d078d11f3145587fed56b84c8ae3f962ad",
 	} {
 		seed, err := hex.DecodeString(h)
 		if err != nil {
@@ -570,6 +657,13 @@ func lawsOf(t *testing.T, b *hub.Bundle, chains map[string]*hub.Chain, ds diag.L
 		}
 		if d.Code == CodeProtocol && strings.Contains(d.Message, "needs onChunk") {
 			got["064: messages on a shared connection"] = true
+		}
+		if d.Code == CodeProtocol && d.Resource.Kind == string(v1alpha1.KindUpstream) {
+			for law, part := range map[string]string{"064: a signature for HTTP at a broker": "signs HTTP requests", "064: a body at a broker": "onUpstreamResponseBody, which no message"} {
+				if strings.Contains(d.Message, part) {
+					got[law] = true
+				}
+			}
 		}
 		// RZ-CFG-018 on an Upstream that a Route reaches, for a Policy
 		// that would run there: the leg must still hold one per slot.
@@ -633,11 +727,15 @@ func lawsOf(t *testing.T, b *hub.Bundle, chains map[string]*hub.Chain, ds diag.L
 		res, _ := b.Get(hub.ID{Kind: v1alpha1.KindRoute, Name: name})
 		rt, _ := hub.Object[v1alpha1.Route](res)
 		for _, r := range c.Removed {
-			got[map[hub.RemovalReason]string{
-				hub.Replaced: "removed: replaced", hub.Excluded: "removed: excluded", hub.NotServed: "removed: not served",
-			}[r.Reason]] = true
+			law := map[hub.RemovalReason]string{
+				hub.Replaced: "removed: replaced", hub.Excluded: "removed: excluded", hub.NotServed: "removed: not served", hub.SignedIn: "removed: signed in",
+			}[r.Reason]
+			if r.Own {
+				law += " by a Policy of the Route"
+			}
+			got[law] = true
 			if p, ok := b.Policy(r.Policy); ok && p.Spec.Overridable != nil && !*p.Spec.Overridable {
-				got["removed: not served though locked"] = true
+				got[law+" though locked"] = true
 			}
 		}
 		for law := range protocolLaws(b, rt, c, ds) {
@@ -704,6 +802,22 @@ func lawsOf(t *testing.T, b *hub.Bundle, chains map[string]*hub.Chain, ds diag.L
 	return got
 }
 
+// messageReasons names, by what the message of its finding says, each reason why
+// a Route that takes messages cannot run a Policy.
+func messageReasons() map[string]string {
+	return map[string]string{ //nolint:gosec // G101: parts of messages, no credentials.
+		"answers MCP clients":               "064: an MCP server for messages",
+		"answers browsers":                  "064: cors for messages",
+		"cache, and nobody":                 "064: a cache for messages",
+		"needs the credential of a client":  "064: a credential for the messages of an event source",
+		"has signed in by Policy":           "064: a second sign-in of a device",
+		"all listeners of the Route name":   "064: a sign-in that not every listener has",
+		"needs the Consumer":                "064: a Consumer for the messages of an event source",
+		"needs the address":                 "064: an address for the messages of an event source",
+		"runs for responses alone, and nob": "064: responses alone for messages",
+	}
+}
+
 // protocolLaws names the protocol rules that the Route rt of chain c
 // exercises: why each of its findings is one, the shapes that must stay
 // silent, and a Gateway Policy that joins for the protocol it reads.
@@ -712,9 +826,18 @@ func protocolLaws(b *hub.Bundle, rt *v1alpha1.Route, c *hub.Chain, ds diag.List)
 	reg := registry.New()
 	protocols, all := modelServes(b, rt)
 	session, grpc := modelStream(b, rt)
-	kind := "session"
-	if grpc {
+	messages, consumes, _ := modelMessages(b, rt)
+	kind := "message to a broker"
+	switch {
+	case consumes:
+		kind = "message of an event source"
+	case messages:
+		kind = "message of a device"
+	case session:
+		kind = "session"
+	case grpc:
 		kind = "gRPC stream"
+	default:
 	}
 	for _, d := range ds {
 		if d.Code != CodeProtocol || d.Resource.Kind != string(v1alpha1.KindRoute) || d.Resource.Name != c.Route || d.Path[1].Name == fieldUpstreams {
@@ -726,10 +849,28 @@ func protocolLaws(b *hub.Bundle, rt *v1alpha1.Route, c *hub.Chain, ds diag.List)
 			continue
 		}
 		got["064: "+kind+" at "+d.Path[1].Name] = true
+		for part, law := range messageReasons() {
+			if messages && strings.Contains(d.Message, part) {
+				got[law] = true
+			}
+		}
+	}
+	for p := range phase.Count {
+		if messages && slices.ContainsFunc(c.Client[p], func(e hub.Entry) bool { return e.Phases&responsePhases() != 0 }) {
+			got["chain: a Policy for messages without its response Phases"] = true
+		}
+		if messages && !consumes && b.Gateway() != nil && slices.ContainsFunc(c.Client[p], func(e hub.Entry) bool {
+			en, _ := reg.Lookup(e.Type)
+			return en.Slot != authSlot && slices.ContainsFunc(b.Gateway().Spec.Listeners, func(l v1alpha1.Listener) bool {
+				return l.MQTT != nil && l.MQTT.Authentication == e.Policy && (len(rt.Spec.Listeners) == 0 || slices.Contains(rt.Spec.Listeners, l.Name))
+			})
+		}) {
+			got["chain: a Policy that a listener names and that signs nobody in"] = true
+		}
 	}
 	for _, u := range rt.Spec.Upstreams {
 		up, ok := modelUpstream(b, u.Name)
-		if !ok || rt.Spec.Match.GRPC == nil || session || up.Spec.GRPC == nil || up.Spec.GRPC.Descriptors == nil {
+		if !ok || rt.Spec.Match.GRPC == nil || messages || session || up.Spec.GRPC == nil || up.Spec.GRPC.Descriptors == nil {
 			continue
 		}
 		got["gRPC: descriptors "+cmp.Or(up.Spec.GRPC.Descriptors.File, "not at hand")] = true
@@ -740,6 +881,9 @@ func protocolLaws(b *hub.Bundle, rt *v1alpha1.Route, c *hub.Chain, ds diag.List)
 		}) {
 			got["chain: a transform on the upgrade of a session"] = true
 		}
+	}
+	if modelPublishes(b, rt) && !messages && !session && !grpc && len(c.Client[phase.OnRequestBody]) > 0 {
+		got["chain: a request body on the way to a broker"] = true
 	}
 	for p := range phase.Count {
 		for _, e := range c.Client[p] {
@@ -823,8 +967,8 @@ func orderLaw(kind string, p phase.Phase) string {
 
 // TestFuzzSeedsCoverLaws checks that the seed corpus alone, which every go
 // test run checks, exercises every finding at every scope it applies to,
-// each reason of a protocol finding and the shapes that must raise none,
-// every removal reason, every leg order input, both sharing outcomes of a
+// each reason of a protocol finding and the shapes that must raise none, those of
+// messages included, every removal reason, every leg order input, both sharing outcomes of a
 // removal-only client Phase, and the order rule of every
 // Phase on each leg kind it runs on (two or more entries in it: the
 // client Phases onRequestHeaders, onRequestBody, onRoute, onResponse,
@@ -876,7 +1020,14 @@ func TestFuzzSeedsCoverLaws(t *testing.T) {
 		"chain: Gateway Policy joins for its protocol", "chain: Route Policy beside a missing Upstream",
 		"leg: subgraph", "064: messages on a shared connection", "leg: messages on a WebSocket connection of one client",
 		"chain: a transform on the upgrade of a session",
+		"064: message to a broker at policies", "064: message to a broker at excludePolicies", "064: a signature for HTTP at a broker",
+		"064: a body at a broker", "chain: a request body on the way to a broker",
+		"064: message of a device at policies", "064: message of a device at excludePolicies",
+		"064: message of an event source at policies", "064: message of an event source at excludePolicies",
+		"removed: signed in", "removed: signed in though locked", "removed: signed in by a Policy of the Route",
+		"chain: a Policy for messages without its response Phases", "chain: a Policy that a listener names and that signs nobody in",
 	}
+	laws = slices.AppendSeq(laws, maps.Values(messageReasons()))
 	for p := range phase.Count {
 		if p.ClientLeg() {
 			laws = append(laws, orderLaw("client", p))
@@ -885,8 +1036,8 @@ func TestFuzzSeedsCoverLaws(t *testing.T) {
 			laws = append(laws, orderLaw("leg", p))
 		}
 	}
-	if len(laws) != 61 {
-		t.Errorf("%d laws, want 61 (22 findings and inputs, 2 sharing, 3 related locations, 4 repeated names, 20 of protocols, 6 client and 4 leg order laws)", len(laws))
+	if len(laws) != 84 {
+		t.Errorf("%d laws, want 84 (22 findings and inputs, 2 sharing, 3 related locations, 4 repeated names, 25 of protocols, 18 of messages, 6 client and 4 leg order laws)", len(laws))
 	}
 	for _, law := range laws {
 		if !covered[law] {

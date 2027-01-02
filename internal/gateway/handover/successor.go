@@ -16,6 +16,8 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
@@ -66,6 +68,11 @@ type SuccessorConfig struct {
 	// derives per-Node ceilings from it; it is not called for an accepted
 	// without one. nil ignores it, as in file mode.
 	NodeCount func(NodeCount)
+	// ControlAbsence receives the absence of the first address of Ruralz
+	// Control that the holder's accepted carries, before the process takes
+	// the lock and dials; it is not called for an accepted without one. nil
+	// ignores it, as in file mode.
+	ControlAbsence func(ControlAbsence)
 	// Clock times the gate and the retries; nil means clock.Real().
 	Clock clock.Clock
 	// Logger receives the handover's records; nil discards them.
@@ -92,7 +99,9 @@ type Successor struct {
 	abandon   sync.Once
 	usageWarn sync.Once
 
-	wg sync.WaitGroup
+	// running is the follower.
+	running goroutine.Group
+
 	mu sync.Mutex
 	// cancel ends the follower; nil without one.
 	cancel context.CancelFunc
@@ -208,7 +217,7 @@ func (s *Successor) Close() error {
 		s.cancel()
 	}
 	s.mu.Unlock()
-	s.wg.Wait()
+	s.running.Wait()
 	return nil
 }
 
@@ -317,7 +326,8 @@ func (s *Successor) gate(ctx context.Context, p *peer, deadline time.Time) (Outc
 			case TypeAccepted:
 				timer.Stop() // the gate bounds the wait for accepted only
 				watchdog, err := m.watchdog()
-				if err != nil {
+				absence, aerr := m.absence()
+				if err = errors.Join(err, aerr); err != nil {
 					p.close()
 					return OutcomeRefused, true, s.giveUp(ctx, err)
 				}
@@ -326,6 +336,9 @@ func (s *Successor) gate(ctx context.Context, p *peer, deadline time.Time) (Outc
 				s.mu.Unlock()
 				if m.NodeCount != nil && s.cfg.NodeCount != nil {
 					s.cfg.NodeCount(*m.NodeCount)
+				}
+				if absence != nil && s.cfg.ControlAbsence != nil {
+					s.cfg.ControlAbsence(*absence)
 				}
 				out, err := s.accepted(ctx, p, m.Usage, deadline)
 				return out, true, err
@@ -629,9 +642,11 @@ func (s *Successor) follow(ctx context.Context, p *peer) {
 		return
 	}
 	s.cancel = cancel
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	s.running.Go(func() {
+		// A panic ends the connection, as the end of the holder does.
+		defer goroutine.Catch(func(f goroutine.Fault) {
+			s.log.ErrorContext(ctx, "handover connection panicked, ceilings restored", faultlog.Attrs(f)...)
+		})
 		defer cancel()
 		defer s.ceil.restore()
 		defer p.close()
@@ -649,7 +664,7 @@ func (s *Successor) follow(ctx context.Context, p *peer) {
 				return
 			}
 		}
-	}()
+	})
 }
 
 // apply lowers the ceilings by u, logging once a memory limit of the cgroup
@@ -692,21 +707,6 @@ func (s *Successor) draining() bool {
 
 // bounded returns a context that ends with parent, when the Drain
 // starts, or at deadline on the Successor's clock; stop releases it.
-func (s *Successor) bounded(parent context.Context, deadline time.Time) (context.Context, func()) {
-	ctx, cancel := context.WithCancel(parent)
-	t := s.clk.AfterFuncAt(deadline, cancel)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		select {
-		case <-s.cfg.Drain.Started():
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-	return ctx, func() {
-		t.Stop()
-		cancel()
-		<-done
-	}
+func (s *Successor) bounded(parent context.Context, deadline time.Time) (_ context.Context, stop func()) {
+	return bounded(parent, s.clk, deadline, s.cfg.Drain.Started)
 }

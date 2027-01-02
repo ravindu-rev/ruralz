@@ -183,8 +183,8 @@ func analyze(t target, pkgs []goPackage, read dirReader) (analysis, error) {
 				m.ReplacePath, m.ReplaceVersion = mod.Replace.Path, mod.Replace.Version
 			}
 			modules[mod.Path] = m
-			if t.binary == "ruralzd" && denied(mod.Path, raftModules()) {
-				add(mod.Path, "ruralzd never links Raft (P2, ADR-0006)")
+			if t.binary == "ruralzd" && denied(mod.Path, controlStoreModules()) {
+				add(mod.Path, "ruralzd never links Raft or pgx, which are the Control Store's (P2, ADR-0006)")
 			}
 			if t.binary == "ruralz" && denied(mod.Path, jwxModules()) {
 				add(mod.Path, "ruralz never links jwx: the offline Policy checks it links import no module the CLI does not link (Dependency graph)")
@@ -193,7 +193,7 @@ func analyze(t target, pkgs []goPackage, read dirReader) (analysis, error) {
 				add(mod.Path, "ruralz never links the AWS SDK: the offline Policy checks it links import no module the CLI does not link (Dependency graph)")
 			}
 			if t.binary == chartHelper && denied(mod.Path, chartHelperModules()) {
-				add(mod.Path, "the Helm chart's helper links no Raft, jwx or AWS SDK: it opens no Control Store and runs neither a Filter nor a signer (Dependency graph)")
+				add(mod.Path, "the Helm chart's helper links no Raft, pgx, jwx or AWS SDK: it opens no Control Store and runs neither a Filter nor a signer (Dependency graph)")
 			}
 			if t.binary != "ruralzd" && denied(mod.Path, gatewayOnlyModules()) {
 				add(mod.Path, "only ruralzd links the MaxMind DB reader: the authz.geoip Filter runs on Nodes alone, and its offline check imports no reader (Library catalog)")
@@ -524,6 +524,9 @@ type options struct {
 	// gomod, when set, is the directory of a Go PDK's module; the run gates
 	// that PDK instead of the Go binaries.
 	gomod string
+	// nuget, when set, is the package directory of a NuGet PDK; the run gates
+	// what a Plugin built with that PDK links instead of the Go binaries.
+	nuget string
 	// pnpm, when set, names the `pnpm licenses list --prod --json` output
 	// of Ruralz Console, "-" for standard input; the run gates its
 	// packages too, and ruralz-control, which embeds the Console, lists
@@ -538,7 +541,7 @@ type options struct {
 }
 
 // goGatesLine is the line a run prints when every Go gate passes.
-const goGatesLine = "depgate: G2, G3, the Raft, jwx, AWS SDK and MaxMind DB reader denylists, advisory floors and test support denial pass"
+const goGatesLine = "depgate: G2, G3, the Raft, pgx, jwx, AWS SDK and MaxMind DB reader denylists, advisory floors and test support denial pass"
 
 // run applies the gates and, when asked and no gate failed, writes the
 // notices. It returns the findings, or the lines a passing run prints.
@@ -548,6 +551,9 @@ func run(ctx context.Context, o options) (findings, summary []string, err error)
 	}
 	if o.gomod != "" {
 		return runGoModule(ctx, o)
+	}
+	if o.nuget != "" {
+		return runNuGet(o)
 	}
 	if o.list == nil {
 		o.list = goList

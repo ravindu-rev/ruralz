@@ -111,19 +111,19 @@ func (s *Server) Define(manager string, how How, definitions ...string) error {
 }
 
 // InVersions returns a definition, as JSON, as the ruralz-crds.yaml of a release
-// that serves these versions has it: each with the schema of the definition's
-// first one, and the first of them stored. One that the definition calls
+// that serves these versions and stores the objects in one of them has it: each
+// with the schema of the definition's first one. One that the definition calls
 // deprecated is so beside another one, and never alone. Only a definition of
 // one version says how its objects convert, which is not at all.
-func InVersions(definition string, versions ...string) (string, error) {
+func InVersions(definition, stored string, versions ...string) (string, error) {
 	o, err := decode([]byte(definition))
 	if err != nil {
 		return "", fmt.Errorf("kubeapi: %w", err)
 	}
 	spec := field(o, "spec")
 	served, _ := spec["versions"].([]any)
-	if len(served) == 0 || len(versions) == 0 {
-		return "", fmt.Errorf("kubeapi: the definition has %d versions, and is to have %d", len(served), len(versions))
+	if len(served) == 0 || !slices.Contains(versions, stored) {
+		return "", fmt.Errorf("kubeapi: the definition has %d versions, and is to have %v with objects in %s", len(served), versions, stored)
 	}
 	first, _ := served[0].(map[string]any)
 	had := map[any]map[string]any{}
@@ -132,12 +132,12 @@ func InVersions(definition string, versions ...string) (string, error) {
 		had[v["name"]] = v
 	}
 	var list []any
-	for i, name := range versions {
+	for _, name := range versions {
 		v := copied(first)
 		if v == nil {
 			v = map[string]any{}
 		}
-		v["name"], v["served"], v["storage"] = name, true, i == 0
+		v["name"], v["served"], v["storage"] = name, true, name == stored
 		for _, key := range []string{"deprecated", "deprecationWarning"} {
 			delete(v, key)
 			if said, ok := had[name][key]; ok && len(versions) > 1 {
@@ -304,8 +304,8 @@ func (s *Server) keepDefinition(manager string, how How, name string, old, next 
 }
 
 // redefined has the server serve what the definitions say. As on an API
-// server, a change of a definition ends the watches of its objects. The
-// caller holds mu.
+// server, a change of a definition ends the watches of its objects, and those
+// after it start from a list that was made since. The caller holds mu.
 func (s *Server) redefined(name string) {
 	kinds := maps.Clone(s.static)
 	for _, o := range s.objects[Definitions] {
@@ -326,6 +326,8 @@ func (s *Server) redefined(name string) {
 	}
 	s.kinds = kinds
 	s.epochs[name]++
+	s.began[name] = s.version
+	maps.DeleteFunc(s.cached, func(key string, _ bool) bool { return strings.HasPrefix(key, name+"/") })
 	s.change()
 }
 

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
@@ -19,11 +20,13 @@ import (
 
 // binding is one plugin Policy's view of the host, which every call of the
 // Policy's Filter carries: what it may do, where its state lives and the
-// budgets it shares across requests. It is immutable but for its
-// synchronized limiters and event names.
+// budgets it shares across requests. It is immutable but for what is
+// synchronized: its limiters, its event names and serves.
 type binding struct {
 	// policy is the Policy's metadata.name, plugin its Plugin's.
 	policy, plugin string
+	// rootID is the root ID of a filter of the proxy-wasm ABI, "" without one.
+	rootID string
 	// class is the Policy's Filter class: consumer_info needs a class after
 	// auth in onRequestHeaders.
 	class phase.Class
@@ -48,6 +51,12 @@ type binding struct {
 	logger *slog.Logger
 	// tel are the Policy's Plugin metrics.
 	tel policyMetrics
+	// build numbers the Builds of the Engine in their order, and use is what the
+	// Policy has of its pool.
+	build int64
+	use   *poolUse
+	// serves is set once a request came to this filter of the proxy-wasm ABI.
+	serves *atomic.Bool
 }
 
 // stateBinding is where a Policy's guest state lives: the rzplg: keys of

@@ -4,6 +4,8 @@
 package mockai
 
 import (
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/ai"
@@ -40,6 +42,48 @@ func converseUsage(u ai.Usage) object {
 	}
 }
 
+// readGuardrail reads the guardrail that the body of a call names, whose members take the
+// values of
+// https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_GuardrailConfiguration.html
+// and, in a stream, of
+// https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_GuardrailStreamConfiguration.html
+func (q *request) readGuardrail(doc map[string]any) *refusal {
+	config, ok := doc["guardrailConfig"].(map[string]any)
+	if !ok && doc["guardrailConfig"] != nil {
+		return refuse(Invalid, "guardrailConfig: an object is required")
+	}
+	identifier, version := guardrailNames()
+	takes := map[string]func(string) bool{
+		"guardrailIdentifier": identifier, "guardrailVersion": version, "trace": oneOf("enabled", "disabled", "enabled_full"),
+	}
+	if q.stream {
+		takes["streamProcessingMode"] = oneOf("sync", "async")
+	}
+	said := map[string]string{}
+	for _, name := range slices.Sorted(maps.Keys(takes)) {
+		if config[name] == nil {
+			continue
+		}
+		v, ok := config[name].(string)
+		if !ok || !takes[name](v) {
+			return refuse(Invalid, "guardrailConfig.%s: the member does not take %v", name, config[name])
+		}
+		said[name] = v
+	}
+	return q.guard(said["guardrailIdentifier"], said["guardrailVersion"], strings.HasPrefix(said["trace"], "enabled"))
+}
+
+// converseTrace is the trace of the guardrail that the call names, for one that asks for it
+// (https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_GuardrailTraceAssessment.html).
+// It repeats what the model wrote.
+func (e *encoder) converseTrace() member {
+	return member{"trace", where(e.q.traced, object{{"guardrail", object{
+		{"modelOutput", []string{strings.Join(e.a.Text, "")}},
+		{"inputAssessment", object{{e.q.guardrail, assessment()}}},
+		{"outputAssessments", object{{e.q.guardrail, []object{assessment()}}}},
+	}}})}
+}
+
 // converseStream encodes an AWS event stream.
 func (e *encoder) converseStream() {
 	frame := func(kind string, o object) []byte { return eventOf(kind, e.json(o)) }
@@ -52,7 +96,7 @@ func (e *encoder) converseStream() {
 			for _, t := range e.a.Thinking {
 				e.piece(change(object{{"reasoningContent", object{{"text", t}}}}))
 			}
-			e.content(change(object{{"reasoningContent", object{{"signature", signature}}}}))
+			e.content(change(object{{"reasoningContent", object{{"signature", e.signature()}}}}))
 		case "tool_use":
 			// Only a tool use announces its block.
 			e.opening(frame("contentBlockStart", object{index, {"start", object{
@@ -71,7 +115,7 @@ func (e *encoder) converseStream() {
 	e.ending(frame("messageStop", object{{"stopReason", e.can.reason(e.a)}}), false)
 	if e.reported() {
 		e.ending(frame("metadata", object{
-			{"usage", converseUsage(e.use)}, {"metrics", object{{"latencyMs", latencyMs}}},
+			{"usage", converseUsage(e.use)}, {"metrics", object{{"latencyMs", latencyMs}}}, e.converseTrace(),
 		}), true)
 	}
 }
@@ -83,7 +127,7 @@ func (e *encoder) converseDocument() object {
 		switch b.kind {
 		case "thinking":
 			content = append(content, object{{"reasoningContent", object{{"reasoningText", object{
-				{"text", strings.Join(e.a.Thinking, "")}, {"signature", signature},
+				{"text", strings.Join(e.a.Thinking, "")}, {"signature", e.signature()},
 			}}}}})
 		case "tool_use":
 			input, err := arguments(b.call.Arguments)
@@ -102,5 +146,6 @@ func (e *encoder) converseDocument() object {
 		{"stopReason", e.can.reason(e.a)},
 		{"usage", where(e.reported(), converseUsage(e.use))},
 		{"metrics", object{{"latencyMs", latencyMs}}},
+		e.converseTrace(),
 	}
 }

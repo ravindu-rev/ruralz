@@ -465,7 +465,8 @@ func TestSubgraphFails(t *testing.T) {
 		// attempts are those of the leg.
 		attempts int
 	}{
-		{"a connection that is reset", always(reply{err: errors.New("reset")}), "", "book RZ-UP-004 " + silent, "RZ-UP-004", 1},
+		{"a connection that is reset", always(reply{err: errors.New("reset")}), "  retries:\n    attempts: 0\n", "book RZ-UP-004 " + silent, "RZ-UP-004", 1},
+		{"a connection that is reset after a retry", always(reply{err: errors.New("reset")}), "", "book RZ-UP-007 " + silent, "RZ-UP-007", 2},
 		{"no connection", always(reply{err: &net.OpError{Op: "dial", Err: errors.New("refused")}}), "  retries:\n    attempts: 0\n", "book RZ-UP-001 " + silent, "refused", 1},
 		{"no connection after a retry", always(reply{err: &net.OpError{Op: "dial", Err: errors.New("refused")}}), "", "book RZ-UP-007 " + silent, "refused", 2},
 		{
@@ -478,7 +479,7 @@ func TestSubgraphFails(t *testing.T) {
 			}, "  timeout: 2s\n", "book RZ-UP-003 " + silent, "RZ-UP-003", 1,
 		},
 		{"a Policy of the Upstream that cannot decide", always(reply{}), attached("region"), "book RZ-RT-011 " + silent, "RZ-RT-011", 0},
-		{"a status without a result", always(typed(503, "text/plain", "busy")), "", "book RZ-UP-011 " + status, "the status 503", 1},
+		{"a status without a result", always(typed(503, "text/plain", "busy")), "", "book RZ-UP-011 " + status, "the status 503", 2},
 		{"a redirect", always(reply{status: 302, header: http.Header{"Location": {"/other"}}}), "", "book RZ-UP-011 " + status, "the status 302", 1},
 		{"nothing", always(reply{status: 204}), "", "book RZ-RT-015 " + noResult, "no GraphQL result", 1},
 		{"a page", always(typed(200, "text/html", "<p>down</p>")), "", "book RZ-RT-015 " + noResult, "no GraphQL result", 1},
@@ -808,40 +809,60 @@ func TestSubgraphBreaker(t *testing.T) {
 	l.wantIdle()
 }
 
-// TestSubgraphRetries covers what a request to a subgraph is retried for: it is a POST
-// whatever the client sent, so by default only where no subgraph received it, and with a
-// retryOn of the Upstream what that says. Every attempt sends the same request.
+// TestSubgraphRetries covers what a request to a subgraph is sent again for, the same
+// request each time (docs/architecture/09-traffic-management-and-resilience.md "Retries").
+// It is a POST whatever the client sent, so what it runs decides: by default one that only
+// reads is repeated after a 503, for the result of a mutation too, and one that runs a field
+// of a mutation only where no subgraph received it. The retryOn of an Upstream decides alone.
 func TestSubgraphRetries(t *testing.T) {
 	busy, unreached := reply{status: http.StatusServiceUnavailable}, reply{err: &net.OpError{Op: "dial", Err: errors.New("refused")}}
+	const query, mutation = `{book(isbn:"1"){rating}}`, `mutation{lend(isbn:"2",to:"p1"){id borrower{name}}}`
+	const byPost, byGet = "  retries:\n    retryOn: 'request.method == \"POST\" && response.status == 503'\n", "  retries:\n    retryOn: 'request.method == \"GET\"'\n"
+	const failed = " RZ-UP-011 a subgraph answered with an error"
 	for _, tt := range []struct {
-		name, upstream string
-		first          reply
-		attempts       int
-		errors         []string
+		name, document string
+		// fails is the subgraph that answers with first at first, and upstream has the
+		// lines of its Upstream.
+		fails, upstream string
+		first           reply
+		attempts        int
+		errors          []string
 	}{
-		{"no connection", "", unreached, 2, nil},
-		{"a 503 to a query", "", busy, 1, []string{"book RZ-UP-011 a subgraph answered with an error"}},
-		{"a 503 that the Upstream retries on", "  retries:\n    retryOn: 'request.method == \"POST\" && response.status == 503'\n", busy, 2, nil},
+		{"a query without a connection", query, mockgraph.Loans, "", unreached, 2, nil},
+		{"a query with a 503", query, mockgraph.Loans, "", busy, 2, nil},
+		{"a query with a 503 where the Upstream repeats a GET alone", query, mockgraph.Loans, byGet, busy, 1, []string{"book" + failed}},
+		{"a mutation without a connection", mutation, mockgraph.Loans, "", unreached, 2, nil},
+		{"a mutation with a 503", mutation, mockgraph.Loans, "", busy, 1, []string{"lend" + failed}},
+		{"a mutation with a 503 where the Upstream repeats a POST", mutation, mockgraph.Loans, byPost, busy, 2, nil},
+		{"the result of a mutation with a 503", mutation, mockgraph.People, "", busy, 2, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			l := newLibrary(t, nil)
-			l.serve(bundle{supergraph: version2, upstreams: map[string]string{mockgraph.Loans: tt.upstream}})
+			l.serve(bundle{supergraph: version2, upstreams: map[string]string{tt.fails: tt.upstream}})
 			attempts := 0
-			l.instead[mockgraph.Loans] = func(s sent) reply {
+			l.instead[tt.fails] = func(s sent) reply {
 				if attempts++; attempts == 1 {
 					return tt.first
 				}
 				return l.answer(s)
 			}
-			wantResult(t, l.get("/library?query="+url.QueryEscape(`{book(isbn:"1"){rating}}`)), tt.errors...)
-			got := l.ups.take()
-			if len(got) != 1+tt.attempts || l.last().Attempts != tt.attempts {
-				t.Fatalf("sent %d requests, and the access record has %d attempts, want one to books and %d to loans", len(got), l.last().Attempts, tt.attempts)
+			if tt.document == query {
+				wantResult(t, l.get("/library?query="+url.QueryEscape(query)), tt.errors...)
+			} else {
+				wantResult(t, l.ask("/library", operation(mutation, "")), tt.errors...)
 			}
-			for _, s := range got[1:] {
-				if s.method != http.MethodPost || s.body != got[1].body {
-					t.Errorf("an attempt sent %s %s, want the POST of %s", s.method, s.body, got[1].body)
+			all := l.ups.take()
+			got := slices.DeleteFunc(slices.Clone(all), func(s sent) bool { return s.subgraph() != tt.fails })
+			if len(got) != tt.attempts {
+				t.Fatalf("%s got %d requests, want %d", tt.fails, len(got), tt.attempts)
+			}
+			for _, s := range got {
+				if s.method != http.MethodPost || s.body != got[0].body {
+					t.Errorf("an attempt sent %s %s, want the POST of %s", s.method, s.body, got[0].body)
 				}
+			}
+			if all[len(all)-1].subgraph() == tt.fails && l.last().Attempts != tt.attempts {
+				t.Errorf("the access record has %d attempts, want %d", l.last().Attempts, tt.attempts)
 			}
 			l.wantIdle()
 		})

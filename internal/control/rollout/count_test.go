@@ -194,6 +194,25 @@ func TestCountOutlivesReplicas(t *testing.T) {
 	}
 }
 
+// TestCountOfADisturbedCluster keeps the count of a Cluster whose regional relay
+// was lost, and of no other.
+func TestCountOfADisturbedCluster(t *testing.T) {
+	for cluster, want := range map[string]uint32{"eu": 100, "us": 40} {
+		t.Run(cluster, func(t *testing.T) {
+			w := countedWorld(t, 100)
+			w.pass(ReconnectGrace)
+			w.live.disturbCluster(cluster, w.now())
+			for _, n := range w.of("eu")[:60] {
+				n.drop(time.Time{})
+			}
+			w.pass(time.Minute)
+			if n := w.counted(); n != want {
+				t.Errorf("the count is %d, want %d", n, want)
+			}
+		})
+	}
+}
+
 // TestCountAfterARestore withholds the count from the restore hold on,
 // until the Nodes that connect to the restored deployment qualified.
 func TestCountAfterARestore(t *testing.T) {

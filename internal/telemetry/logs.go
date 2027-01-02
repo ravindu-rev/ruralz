@@ -18,6 +18,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/accesslog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/logsink"
@@ -96,6 +97,8 @@ type queuedLog struct {
 	lazy   bool
 	stream stream
 	size   int64
+	// lost is set once the record counts as an export_error drop.
+	lost bool
 }
 
 // logProcessor is the Ruralz sdklog.Processor and the OTLP log queue:
@@ -104,7 +107,8 @@ type queuedLog struct {
 // queue_full count when the queue is out of records or bytes. One worker
 // exports batches of up to logBatch records, or every logInterval on the
 // runtime's clock, encoding queued access records first, and counts a
-// failed batch as export_error drops of each record's stream.
+// failed batch as export_error drops of each record's stream; a panic of the
+// export fails the batch.
 type logProcessor struct {
 	exp    sdklog.Exporter
 	clk    clock.Clock
@@ -137,8 +141,9 @@ type logProcessor struct {
 var _ sdklog.Processor = (*logProcessor)(nil)
 
 // newLogProcessor starts the worker of a processor exporting through exp;
-// the exporter bounds and retries each export itself.
-func newLogProcessor(exp sdklog.Exporter, clk clock.Clock, drops *logDrops, report func(error)) *logProcessor {
+// the exporter bounds and retries each export itself. fault hears of a panic
+// that ends the worker.
+func newLogProcessor(exp sdklog.Exporter, clk clock.Clock, drops *logDrops, report func(error), fault func(goroutine.Fault)) *logProcessor {
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &logProcessor{
 		exp: exp, clk: clk, drops: drops, report: report,
@@ -147,7 +152,7 @@ func newLogProcessor(exp sdklog.Exporter, clk clock.Clock, drops *logDrops, repo
 		ctx: ctx, cancel: cancel,
 		timer: clk.NewTimer(logInterval),
 	}
-	go p.run()
+	goroutine.Go(p.run, fault)
 	return p
 }
 
@@ -204,6 +209,13 @@ func (p *logProcessor) enqueue(q queuedLog) {
 	}
 }
 
+// lose counts q, whose export failed, as an export_error drop.
+func (p *logProcessor) lose(q *queuedLog) {
+	p.drops.exportError[q.stream].Add(1)
+	q.releaseAccess()
+	q.lost = true
+}
+
 // releaseAccess releases the access record a lazy item holds.
 func (q *queuedLog) releaseAccess() {
 	if q.lazy {
@@ -253,33 +265,45 @@ func (p *logProcessor) export(ctx context.Context, fullOnly bool) {
 		}
 		lg := p.logger
 		p.mu.Unlock()
-		recs := make([]sdklog.Record, 0, n)
-		streams := make([]stream, 0, n)
-		for i := range batch {
-			q := &batch[i]
-			if q.lazy {
-				rec, ok := p.encodeAccess(lg, q.access) //nolint:contextcheck // the encoding context carries the access record's own span context, never the export's.
-				q.releaseAccess()
-				if !ok {
-					p.drops.exportError[streamAccess].Add(1)
-					continue
-				}
-				q.rec = rec
-			}
-			recs = append(recs, q.rec)
-			streams = append(streams, q.stream)
-		}
-		if len(recs) == 0 {
-			continue
-		}
-		err := p.exp.Export(ctx, recs)
+		sent := 0
+		err := goroutine.Try(func() (err error) {
+			sent, err = p.send(ctx, lg, batch)
+			return err
+		})
 		if err != nil {
-			for _, s := range streams {
-				p.drops.exportError[s].Add(1)
+			for i := range batch {
+				if q := &batch[i]; !q.lost {
+					p.lose(q)
+				}
 			}
 		}
-		p.report(err)
+		if sent > 0 || err != nil {
+			p.report(err)
+		}
 	}
+}
+
+// send encodes the access records of batch and exports it. It returns how many
+// records the export carried: one that cannot be encoded is lost at once.
+func (p *logProcessor) send(ctx context.Context, lg otellog.Logger, batch []queuedLog) (int, error) {
+	recs := make([]sdklog.Record, 0, len(batch))
+	for i := range batch {
+		q := &batch[i]
+		if q.lazy {
+			rec, ok := p.encodeAccess(lg, q.access) //nolint:contextcheck // the encoding context carries the access record's own span context, never the export's.
+			if !ok {
+				p.lose(q)
+				continue
+			}
+			q.releaseAccess()
+			q.rec = rec
+		}
+		recs = append(recs, q.rec)
+	}
+	if len(recs) == 0 {
+		return 0, nil
+	}
+	return len(recs), p.exp.Export(ctx, recs)
 }
 
 // encodeAccess encodes one access record as an SDK record: the line's
@@ -445,10 +469,12 @@ var _ logsink.Bridge = (*processBridge)(nil)
 
 // Export hands the record to otelslog with its span context; the
 // processor queues it without blocking. A record otelslog refuses counts
-// as an export_error loss of the OTLP sink.
+// as an export_error loss of the OTLP sink. So does one with an error
+// whose text panics, which ends nothing of the work that logs it
+// (docs/architecture/03-data-plane.md "Faults").
 func (b *processBridge) Export(e *logsink.Exported) {
 	ctx := withMeta(e.TraceID, e.SpanID, false, logMeta{stream: streamProcess})
-	if err := b.h.Handle(ctx, e.Record); err != nil {
+	if err := goroutine.Try(func() error { return b.h.Handle(ctx, e.Record) }); err != nil {
 		b.drops.exportError[streamProcess].Add(1)
 	}
 }

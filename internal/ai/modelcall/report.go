@@ -23,8 +23,9 @@ type Report interface {
 	// is cooling or whose breaker is open.
 	Skipped(call *Call, c *Candidate, err error)
 	// Unfit takes a candidate that call passes over because its dialect cannot express
-	// the request, for which err is a dialect.Refusal. It hears of each once, as its
-	// turn comes, and so of none whose turn never does.
+	// the request, the API of that does not go with its model or its provider does not run
+	// the guardrail that the client names, for which err is a dialect.Refusal. It hears of
+	// each once, as its turn comes, and so of none whose turn never does.
 	Unfit(call *Call, c *Candidate, err error)
 	// Failed takes each attempt that has ended with a Failure, retries of one
 	// candidate included. Its Settlement is SettlementFailed for one that never
@@ -45,11 +46,10 @@ type Report interface {
 func (c *Call) Routed(eligible int, r Report) { c.eligible, c.report = eligible, r }
 
 // Unfit takes an error of dialect.Request.Call for the candidate that Next has
-// returned. It reports whether the dialect of the candidate cannot express the
-// request, for which err is a dialect.Refusal: nothing goes to that candidate then,
-// so no attempt begins, the Report hears of it, and the Forwarder asks Next for
-// another one, whose dialect may. Any other error is about no candidate, and ends the
-// call.
+// returned. It reports whether that candidate cannot take the request, with its dialect or
+// its model, for which err is a dialect.Refusal: nothing goes to it then, so no attempt
+// begins, the Report hears of it, and the Forwarder asks Next for another one, which may.
+// Any other error is about no candidate, and ends the call.
 func (c *Call) Unfit(to *Candidate, err error) bool {
 	var refusal *dialect.Refusal
 	if !errors.As(err, &refusal) {

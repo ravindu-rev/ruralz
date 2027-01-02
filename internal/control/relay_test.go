@@ -39,7 +39,7 @@ func (g *gateway) pull(n *node, ref string, key *signing.PublicKey) (string, err
 	}
 	transport := g.client(n).Transport()
 	defer transport.CloseIdleConnections()
-	repo, err := signing.NewRepository(signing.Reference{Registry: n.r.lns[1].Addr().String(), Repository: name}, signing.RegistryOptions{Transport: transport})
+	repo, err := signing.NewRepository(signing.Reference{Registry: n.r.lns[PortStream].Addr().String(), Repository: name}, signing.RegistryOptions{Transport: transport})
 	if err != nil {
 		g.t.Fatal(err)
 	}
@@ -160,5 +160,24 @@ func TestPluginPullRelay(t *testing.T) {
 	}
 	if got, err := g.pull(n, geo, key); !errors.Is(err, signing.ErrDenied) {
 		t.Errorf("a revoked Node: %q, %v, want ErrDenied", got, err)
+	}
+}
+
+// TestNodeAsksWhetherAReplicaServes: an enrolled Node learns from a replica on
+// 8091 whether that would keep a Control Stream of it, which one that stops
+// would not.
+func TestNodeAsksWhetherAReplicaServes(t *testing.T) {
+	h := newHarness(t)
+	n := h.firstServe("")
+	b := h.bootstrap(t, n)
+	n.defineShop(t)
+	n.openEpoch(t)
+	g := h.enrolled(t, n, b.c.mint(bearer(b.adminToken)))
+	if err := g.client(n).Serves(t.Context()); err != nil {
+		t.Errorf("a replica that serves answers %v", err)
+	}
+	n.r.drainServices()
+	if err := g.client(n).Serves(t.Context()); err == nil || !strings.Contains(err.Error(), "503") {
+		t.Errorf("a replica that stops answers %v, want 503", err)
 	}
 }

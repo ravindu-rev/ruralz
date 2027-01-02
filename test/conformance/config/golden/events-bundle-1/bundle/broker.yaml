@@ -1,0 +1,25 @@
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata:
+  name: order-events
+spec:
+  protocol: kafka
+  endpoints:                            # bootstrap addresses
+    - address: "kafka-0.shop.svc:9093"
+    - address: "kafka-1.shop.svc:9093"
+  tls:
+    caCertificate: {secretRef: {provider: file, name: /etc/ruralz/kafka/ca.crt}}
+  messaging:
+    topic: shop.order-events
+    key: string(request.body.orderId)   # the events of one order stay in their order
+    headers:
+      content-type: '"application/json"'
+      partner: consumer.name            # by its key, not by what it says
+    messageId: '"idempotency-key" in request.headers ? consumer.name + ":" + request.headers["idempotency-key"] : ""'
+    credentials:
+      basic:
+        username: ruralz
+        password: {secretRef: {provider: env, name: RURALZ_SECRET_KAFKA_PASSWORD}}
+        mechanism: scram-sha-512
+  retries: {attempts: 2, perTryTimeout: 1s}
+  timeout: 2s

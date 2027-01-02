@@ -44,6 +44,7 @@ A Node persists only its enrollment identity, Last-Known-Good, disposable caches
 | AI candidate latency averages, cooldowns, breakers | Per `AIModel` candidate | Live traffic, 5% exploration (hypothesis) | About one failed attempt per cooldown per Node (hypothesis) |
 | Endpoint sets, health, ejections, breakers, retry budgets, connection pools | Per Upstream; `circuitBreaker.maxConnections` | Discovery, traffic, checks, new dials | A black-holed Endpoint is re-ejected in about `healthCheck.stallTimeout`; dial within `connectTimeout`, TLS within `tls.handshakeTimeout`; 1 s, 1 s and 2 s by default (target) |
 | Plugin instance pools, compiled code | Gateway `limits.maxPluginMemoryBytes`; code 512 MiB, [in memory only](05-wasm-plugin-system.md#default-limits) (target) | OCI artifact by digest | Recompiling costs only warm-up |
+| Shared data of proxy-wasm filters | 10,000 keys and 4 MiB for each Plugin and artifact digest (target) | Nothing | It is what a filter keeps for itself on one Node, which starts empty ([Instances and requests](05-wasm-plugin-system.md#instances-and-requests)) |
 | JWKS keys, upstream OAuth2 tokens | Per issuer or Policy | `jwksUrl`, `tokenUrl` | A Node that cannot refetch fails closed alone (P9) |
 | Response Cache hot-entry layer, miss coalescing, revalidation queue and partition holds, `Vary`-name LRU | 64 MiB; 4,096 keys, 256 entries, 4,096 held partitions, 65,536 URIs (target) | State Store; relearned on misses | Extra origin fetches and misses only; a lost hold costs one more lease call |
 | Quota denial cache | 65,536 entries, CLOCK eviction, 60 s each (target) | Next Quota script | An evicted or lost denial costs one more script, which re-reads the counter |
@@ -80,6 +81,7 @@ Nodes sit behind an L4 load balancer, DNS or anycast, which keeps TLS, ALPN and 
 | UDP 8443 for `http3: true` needs a UDP balancer that keeps sending the packets of one client address and port to one Node | The Node that holds a QUIC connection alone knows it. QUIC connections are lost on upgrade (OQ-system-overview-18), and one whose client moves to another address is lost unless the balancer sends it to the same Node |
 | No stickiness | Any Node serves any request |
 | Balancer idle timeout above the Node's 120 s (target) | The Node closes idle connections first |
+| For an `mqtt` or `mqtts` listener, Planned (M4: Event ingress), a balancer idle timeout above its `mqtt.maxKeepAlive`, 30 minutes by default, or a `maxKeepAlive` below that timeout | A device sends nothing for as long as its keep alive, and one that the balancer forgot learns of it only with its next packet |
 
 Long-lived multiplexed connections pin load to their accepting Node; a maximum connection age is OQ-scalability-and-distributed-state-6.
 
@@ -145,7 +147,7 @@ Scale-in is a Drain: `/readyz` fails, GOAWAY goes out and WebSockets close with 
 
 ### Scaling Ruralz Control and the State Store
 
-Ruralz Control scales by replicas of about 5,000 [Control Streams](04-control-plane-and-gitops.md#heartbeat-and-backpressure) each, up to 10,000 Nodes (target); deployments SHOULD run at least ceil(N / 5,000) + 1 replicas across zones (hypothesis), so losing one never exceeds stream capacity, with three or five voters.
+Ruralz Control scales by replicas of about 5,000 [Control Streams](04-control-plane-and-gitops.md#heartbeat-and-backpressure) each, up to 10,000 Nodes (target); deployments SHOULD run at least ceil(N / 5,000) + 1 replicas across zones (hypothesis), so losing one never exceeds stream capacity, with three or five voters. A [regional relay](04-control-plane-and-gitops.md#the-regional-relay), Planned (M4: Multi-region), takes the streams of its Region off the replicas, about as many as a replica holds (hypothesis), and votes for nothing.
 
 The State Store scales by shards. Hash tags keep a partition in one slot, so consumptive calls with equal tags share one script (pack 8.7); a [hot key](#distributed-rate-limits) cannot be split.
 
@@ -159,13 +161,13 @@ A Cluster SHOULD run at least three Nodes in at least two zones (target), sized 
 
 During a Ruralz Control outage or quorum loss ([Control plane and GitOps](04-control-plane-and-gitops.md#behavior-during-a-ruralz-control-outage)), running Nodes keep their active Revision and stay ready (reason `detached`); restarted Nodes wait up to 5 s for the Control Stream (target), then boot Last-Known-Good; Rollouts and Enrollment are held; the published Node count freezes.
 
-A Ruralz Control restart, failover or lost replica must not collapse the count: after a reconnect storm every stream is under 10 minutes old (target), and a near-zero count sends derived ceilings to the full limit, multiplying hot-key GCRA calls. Only qualified Nodes, keyed by `node.id` in committed state, missing three heartbeats (target) may lower it, and only once the replica holding their aggregates has been up and fresh for a 5-minute reconnect grace (target), the time every Node takes to reconnect after all replicas restart (target); a replica loss or leader failover restarts the grace.
+A Ruralz Control restart, failover or lost replica must not collapse the count: after a reconnect storm every stream is under 10 minutes old (target), and a near-zero count sends derived ceilings to the full limit, multiplying hot-key GCRA calls. Only qualified Nodes, keyed by `node.id` in committed state, missing three heartbeats (target) may lower it, and only once the replica holding their aggregates has been up and fresh for a 5-minute reconnect grace (target), the time every Node takes to reconnect after all replicas restart (target); a replica loss or leader failover restarts the grace, and the loss of a regional relay, Planned (M4: Multi-region), restarts it for the Clusters of that relay.
 
 A Cluster without a published count, as at first and after a restore or a rebuild, gets one once the reconnect grace passed and 90% of its connected, ready Nodes that ACKed a Revision qualified (target). Until then the count is withheld, and Nodes keep the last one they know. A qualification outlives streams, replicas and leaders, but none recorded before a restore counts after it. A published count rises at most once per minute, by 10% compounded from where the rise began (target); a new leader starts the rise over from the committed count. A count never drops to zero, which a Node would take for its Cluster's size: it is withheld instead.
 
 New Nodes without Last-Known-Good stay not ready until they enroll (pack 8.11), so autoscaling adds nothing during a long outage; Clusters SHOULD keep 30% headroom above peak (target) (OQ-scalability-and-distributed-state-7).
 
-The Control Store is embedded `hashicorp/raft` with `raft-boltdb/v2` on bbolt ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)), with three voters, or five to survive two failures (target), as etcd advises ([source](https://etcd.io/docs/v3.6/faq/)). With default timeouts of 1000 ms ([source](https://raw.githubusercontent.com/hashicorp/raft/main/config.go)), leader failover takes about 1 to 2 s plus election round trips (hypothesis).
+The Control Store is embedded `hashicorp/raft` with `raft-boltdb/v2` on bbolt ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)), with three voters, or five to survive two failures (target), as etcd advises ([source](https://etcd.io/docs/v3.6/faq/)). With default timeouts of 1000 ms ([source](https://raw.githubusercontent.com/hashicorp/raft/main/config.go)), leader failover takes about 1 to 2 s plus election round trips (hypothesis). With the `postgres` driver, Planned (M4: Multi-region), a replica leads by a lease in the database, and another one takes over 8 to 10 s after the leader was lost (target) ([Leadership on PostgreSQL](04-control-plane-and-gitops.md#leadership-on-postgresql)).
 
 *Figure 2: one Ruralz Control replica's Raft and fencing states.*
 
@@ -225,8 +227,8 @@ A failover loses the newest TATs and reservations to replication lag, and the Ce
 | Semantic Cache (`ai.semantic-cache`), `rz:sc:` | `stateStore.cache` when set, else the State Store; dedicated connections (pack 7); [layout](#semantic-cache-layout) | Eventual; the nearest neighbor within one partition, by an approximate search on Vector Sets and an exact one on valkey-search and the `memory` driver | Embedding plus similarity threshold ([AI/LLM gateway](06-ai-llm-gateway.md#semantic-cache)) | `open` (default): bypass; no vector commands: `RZ-STS-005` under `closed` |
 | Plugin state, `rzplg:<Environment name>:` | State Store via Host Functions | Atomic per key; Plugin-defined | One blocking call per Plugin Policy; one `onLog` write | The Plugin Policy's `failureMode` |
 | Published Node count | Control Store, via `HeartbeatReply` | Lagging: 10-minute qualification, rises at most 10% per minute (target); never lowered by Ruralz Control restarts, failovers or lost streams, nor within a 5-minute reconnect grace (target) | Qualified Nodes, keyed by `node.id` | Frozen during a Ruralz Control outage; persisted by each Node and used flagged stale after its restart (pack 8.11) |
-| Assignments, Rollout plans, promoted digests | Control Store (Raft) | Linearizable writes; followers fenced by `storeEpoch` and sequences | Raft log ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)) | Quorum loss stops writes; Nodes keep serving |
-| Revision content, audit segments | Control Store content store | Digest-addressed; on a quorum first | Content addressing | Fetched from a peer; mismatch is `RZ-CFG-027` |
+| Assignments, Rollout plans, promoted digests | Control Store | Linearizable writes; followers fenced by `storeEpoch` and sequences | The log of the Control Store ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)) | The loss of the quorum, or of the database, stops writes; Nodes keep serving |
+| Revision content, audit segments | Control Store content store | Digest-addressed; on a quorum, or in the database, first | Content addressing | Fetched from a peer, or from the database; mismatch is `RZ-CFG-027` |
 | Last-Known-Good | Node disk | Per Node; promoted at the promoted digest | Level-triggered promotion (pack 8.2) | Missing in Control mode: not ready |
 
 ### Distributed rate limits
@@ -440,7 +442,7 @@ Pack 8.6 assigns `STS` here: a State Store call failed or timed out under `failu
 
 Bounds hold per Cell. N_serving counts serving Nodes, N_published is the published count, N_frozen one frozen by a Ruralz Control outage, N_countless the Control-mode Nodes without a count, "ceiling" one `limits[]` entry's per-Node ceiling and `requests` its Cell-wide limit per `window`.
 
-**Global quota accuracy bound (target).** For a `quota` Policy (`unit: requests`) in one Cell, with a healthy State Store, no failover and no pending layout switch, admission is at most `limit` units per window or calendar month, 0% over-admission (target), as each request's `config.cost` units are reserved atomically. The failover and layout-switch rows below add to it. Quotas in tokens or currency and budgets on other keys (`ai.token-budget`) follow the Token Budget rows; across R Cells the total is at most R × these (target). Dropped refunds only under-admit, raising `RuralzStateWritesDropped` ([Observability](10-observability.md)).
+**Global quota accuracy bound (target).** For a `quota` Policy (`unit: requests`) in one Cell, with a healthy State Store, no failover and no pending layout switch, admission is at most `limit` units per window or calendar month, 0% over-admission (target), as each request's `config.cost` units are reserved atomically. The failover and layout-switch rows below add to it. Quotas in tokens or currency and budgets on other keys (`ai.token-budget`) follow the Token Budget rows; across R Cells the total is at most R × these, or the sum of the [shares](#regional-versus-global-quotas) of a divided Quota (target). Dropped refunds only under-admit, raising `RuralzStateWritesDropped` ([Observability](10-observability.md)).
 
 | Mechanism | Condition | Bound |
 |---|---|---|
@@ -459,6 +461,7 @@ Bounds hold per Cell. N_serving counts serving Nodes, N_published is the publish
 | Rate Limit | Node restart | At most one extra ceiling per key per restarted Node (target) |
 | Quota | State Store failing, `open` | Unmetered; such Routes SHOULD also carry a `ratelimit` |
 | Quota | Dropped refunds | Over-charge by the drops only (target) |
+| Quota | `limit` changed by a Revision within a window | The larger of both limits: what was counted stays counted (target) |
 | Quota, Token Budget | Cell evacuation or active-standby failover | One extra `limit` per receiving Cell per open window, up to 720 h (target) |
 | Token Budget | Healthy, `closed` | Overshoot at most the sum of input-estimate errors across concurrent requests, plus (attempts − 1) × R per concurrent request, plus hidden reasoning above C on `gemini`, plus what a Semantic Cache hit under `chargeHits: true` costs above R; SM-10, owned by [AI/LLM gateway](06-ai-llm-gateway.md#settlement) (hypothesis) |
 | Token Budget | Dropped settlement, crash, or a lost reply whose release overtook the reservation | Over-charge of R minus usage each (target) |
@@ -471,21 +474,21 @@ Scripts read server `TIME`, so Node clock skew up to half a window does not matt
 
 ## Multi-region
 
-Multi-region is Planned (M4); single-Region Cells work without it. Pack 8.13 fixes the rules: no request crosses a Region to reach a State Store, and each Region's Nodes resolve their own `stateStore.url` through `secretRef`, so Regions share one Revision.
+Multi-region is Planned (M4: Multi-region); single-Region Cells work without it. Pack 8.13 fixes the rules: no request crosses a Region to reach a State Store, and each Region's Nodes resolve their own `stateStore.url` through `secretRef`, so Regions share one Revision.
 
 ### Topologies
 
 | Topology | Layout | State behavior |
 |---|---|---|
 | Single Region | One or more Cells and the voters | Exact per-Cell limits |
-| Active-active | One Cell per Region, one Environment, geo steering | R × each limit |
+| Active-active | One Cell per Region, one Environment, or one per Region for [divided Quotas](#regional-versus-global-quotas), geo steering | R × each limit, or the sum of the shares |
 | Active-standby | A warm Cell in a second Region after DNS failover | Counters start empty: one extra limit per open window (target) |
-| Region-pinned tenants | Consumers steered to a home Region by hostname | Exact per tenant |
+| Region-pinned tenants | Consumers steered to a home Region by hostname, [which alone serves them](#regional-versus-global-quotas) | Exact per tenant |
 | File-mode Regions | Each Region pulls one signed Revision from an OCI mirror | As active-active |
 
 **Home Region loss.** Voters share the home Region (pack 8.13), so losing it stops Enrollment and Rollouts everywhere (`RZ-CP-004`). Survivors serve their active Revisions but new Nodes stay not ready, so each active-active Region SHOULD be pre-provisioned for R / (R − 1) times its peak share (target): 100% of global peak each with two Regions. Nodes that may be rescheduled MUST keep `${RURALZ_DATA_DIR}` on persistent storage, since an `emptyDir` pod loses its identity and Last-Known-Good (OQ-scalability-and-distributed-state-7).
 
-Divided shares stay as rendered, so moved Consumers get only the surviving share until Ruralz Control returns. Recovery runs `ruralz control restore` from a `ruralz control backup` in a surviving Region, which opens a new `storeEpoch` and may make Nodes re-enroll ([backup and restore](04-control-plane-and-gitops.md#backup-restore-and-postgres)); runbooks: [High availability and disaster recovery](../operations/04-high-availability-and-disaster-recovery.md).
+Divided shares stay as rendered, so moved Consumers get only the surviving share, and Region-pinned tenants of the lost Region are refused, until Ruralz Control returns and rolls out another Revision. Recovery runs `ruralz control restore` from a `ruralz control backup` in a surviving Region, which opens a new `storeEpoch` and may make Nodes re-enroll ([backup and restore](04-control-plane-and-gitops.md#backup-restore-and-postgres)); runbooks: [High availability and disaster recovery](../operations/04-high-availability-and-disaster-recovery.md).
 
 *Figure 4: multi-region topology; no State Store edge crosses a Region.*
 
@@ -503,7 +506,7 @@ flowchart TB
         upa["Upstreams and AIProviders in eu"]
     end
     subgraph rb["Region us-east-1"]
-        rly["Regional Ruralz Control relay, Planned (M4)"]
+        rly["Regional Ruralz Control relay, Planned (M4: Multi-region)"]
         subgraph cb["Cell: Cluster prod-us-east"]
             lb["L4 load balancer"]
             nb["Nodes"]
@@ -522,24 +525,90 @@ flowchart TB
     nb --> upb
     na -.->|"Control Stream 8091"| ctl
     nb -.->|"Control Stream 8091 to the relay"| rly
-    nb -.->|"direct Control Stream before the relay"| ctl
+    nb -.->|"direct Control Stream before the relay, or while it is lost"| ctl
     rly -.->|"relay feed and content fetch on 8092"| ctl
 ```
 
 ### Regional versus global quotas
 
-A shared Revision gives every Region the same `limit`, enforced alone: each Region counts only its own traffic, with no global counter.
+A Quota is exact inside one Cell and knows nothing of another one: Regions share no counter. What a Consumer may spend across all Regions therefore follows from the `limit` that each Region has for it, and three patterns set those:
 
 | Pattern | How | Accuracy | Status |
 |---|---|---|---|
-| Regional (default) | Nothing to configure | At most R × `limit` globally (target) | Planned (M4) |
-| Divided | One Environment per Region renders the Consumer quota `limit` from `${VAR}` | At most the sum of shares (target); shares never borrow | Planned (M4) |
-| Home Region | Region-pinned tenants | Exact in the home Cell (target) | Planned (M4) |
+| Regional (default) | Nothing to configure: a shared Revision gives every Region the same `limit` | At most `limit` per Region, so R × `limit` globally (target) | Planned (M4: Multi-region) |
+| Divided | One Environment per Region renders the Consumer quota `limit` from `${VAR}` | At most its share per Region, so the sum of the shares globally (target); shares never borrow | Planned (M4: Multi-region) |
+| Home Region | Region-pinned tenants, which only the home Region serves | At most `limit`, exact in the home Cell, and nothing in any other (target) | Planned (M4: Multi-region) |
 | Leased global budget | A home Region leases allowances to others | Bounded by lease size and refresh | OQ-scalability-and-distributed-state-5 |
 
-Enforcement is per Cell.
+Enforcement is per Cell, so R counts Cells: a Region with two of them counts twice. Each quota of a Consumer has a pattern of its own: its requests may be divided while its tokens stay Regional.
 
-A divided Quota: the Bundle's `consumers/partner-acme.yaml`, plus its enforcing Policy:
+What decides between the three:
+
+| Aspect | Regional | Divided | Home Region |
+|---|---|---|---|
+| Choose it when | Every Region may admit a full `limit`, as when it protects what stands behind that Region | The global allowance has to hold, and the clients spread over the Regions as the shares do | The global allowance has to hold and one Region may need all of it, and every client of the tenant can go there |
+| One Region has used up its part | It denies until the window ends; the others still admit theirs | The same: what another share has left stays there | It denies until the window ends, and no other Region admits anything |
+| A Region is lost | Nobody gets its `limit`: each survivor admits its own, whoever comes | Nobody gets its share: each survivor admits its own, also to the Consumers that move there | Its tenants are refused until a new Revision gives them another home, where their counter starts at zero |
+| What to configure | Nothing | An Environment per Region, and a variable for each divided quota | An Environment with an overlay of its own per Region, or an `authz.cel` rule that reads `region` |
+
+**One window in two Regions.** A [window](09-traffic-management-and-resilience.md#quotas) has the same UTC start everywhere, and the clock of its own State Store tells a Region when it is in the next one. Around the end of a window, two clocks that differ leave one Region in the new window and the other still in the old one, each at most its own `limit` in either. A request just before the end of a window and one just after it count in two windows, so a Consumer may spend all of one and then all of the next, in several Regions as in one.
+
+**A share that changes.** The key of a counter names the Consumer quota, its window and the value of `config.key`, the Consumer by default, but never the `limit`. So a Revision that changes a share within a window keeps what was counted: a raised share admits the difference, and one lowered below the count admits nothing until the window ends. While the Rollout runs, the Nodes on either Revision charge that one counter, so the Cell admits at most the larger share. A quota with another `window` or another name is another counter, which starts at zero.
+
+Regions promote separately, so a commit that lowers one share and raises another changes the two in no order. To move a part of a share, an operator therefore lowers the one first and raises the other once that Rollout is complete. The allowance then holds from the next window on; in the open one it can be passed by what the lowered Region had admitted beyond its new share. That also holds for a survivor's share raised after a Region was lost.
+
+**A lost State Store.** A Region whose State Store is away applies the Policy's `failureMode` and tells no other Region: `open` admits [unmetered](#consistency-and-accuracy-bounds), `closed` denies. Once the State Store is back with its data, the Region goes on where it stopped, without what passed unmetered. One that lost its data starts the open window again, one extra `limit` or share (target).
+
+**A tenant in the wrong Region.** DNS brings a tenant to its home Region, and only the configuration keeps its Quota there. A mistake in DNS, or a client that holds on to an old address, takes the tenant to another Region by its own hostname; under a shared Revision it finds its Route and its Consumer there, and may spend another `limit`. For the Quota to stay exact, no other Region may serve the tenant. Where all Regions run one Revision, an `authz.cel` rule that compares `region`, the Region of the Node, with that of the tenant refuses it in every other one (403 `RZ-AUTH-010`) before a Quota counts the request ([A tenant of one Region](08-security-and-identity.md#a-tenant-of-one-region)). Otherwise a tenant MUST be in the Revision of its home Region alone: every Region has an Environment with an overlay of its own, and the Consumer of the tenant and the Route for its hostname are in the overlay of its home Region. The other Regions then have no Route for the hostname (404 `RZ-RT-001`) and no Consumer for the key on any other Route (401 `RZ-AUTH-002`), and count nothing.
+
+An Environment selects one overlay, so what the Regions share stays in the base. `overlays/prod-eu/tenant-globex.yaml`, for an Environment `prod-eu` that sets `overlay: prod-eu`, pins a tenant to that Region:
+
+```yaml
+apiVersion: ruralz/v1beta1
+kind: Consumer
+metadata:
+  name: tenant-globex
+spec:
+  tier: gold
+  credentials:
+    apiKeys:
+      - name: primary
+        hash: "sha256:01b633a74f696ddf7e5ff1012bf2563121be70252e41990d91f27a66a34c7b57"
+  quotas:
+    - name: daily-requests
+      unit: requests
+      limit: 1000000                    # the whole allowance
+      window: 24h
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata:
+  name: tenant-globex
+spec:
+  match:
+    hosts: ["globex.shop.example"]      # resolves to eu-west-1 alone
+    path: {prefix: /}
+  policies:
+    - name: apikey-partner
+    - name: quota-partner-daily
+  upstreams:
+    - name: orders
+```
+
+To move a tenant, an operator takes it out of one overlay and, once that Rollout is complete, adds it to the other one. Its counter there starts at zero: one extra `limit` for the open window (target).
+
+### Divided Quota example Bundle
+
+`examples/multi-region/divided-quota-bundle/` gives a partner 1,000,000 requests a day, divided between two Regions:
+
+- **The shares.** `daily-requests` has its `limit` from a variable, 600,000 in the Environment `prod-eu` and 400,000 in `prod-us`. The variable has no default, so an Environment that does not set it fails (RZ-CFG-010) before a Region gets a share that nobody gave it.
+- **One counter in each Region.** Both Routes of the partner carry `quota-partner-daily`, so an order and a chat completion count against the same share.
+- **Tokens stay Regional.** `daily-tokens` is the same in both Environments, so each Region allows all of it.
+- **One overlay.** Both Environments select `overlays/prod/`, so that the Regions differ in nothing but the share.
+
+It serves as it is once the hash of the partner's key and the network of the load balancer are the operator's. The Nodes of each Region have the URL of their own State Store in `RURALZ_STATE_STORE_URL` and the key of the AI provider in `RURALZ_SECRET_ANTHROPIC_KEY`. With Kubernetes objects, where a `limit` holds [no `${VAR}`](02-configuration-model.md#kubernetes-mapping), each Environment has a namespace of its own instead, whose Consumer holds its share as a number.
+
+`consumers/partner-acme.yaml` and `policies/quota-partner-daily.yaml`, the Consumer with its two quotas and the Policy that enforces the divided one:
 
 ```yaml
 apiVersion: ruralz/v1beta1
@@ -558,7 +627,7 @@ spec:
       - issuer: https://login.acme.example
         subject: acme-integration
   quotas:
-    - name: daily-tokens                     # unchanged: token-budget-partner names it
+    - name: daily-tokens                     # the same in both Environments: token-budget-partner names it
       unit: tokens
       limit: 2000000
       window: 24h
@@ -577,7 +646,7 @@ spec:
     consumerQuota: daily-requests            # the Consumer quota with unit requests
 ```
 
-`control/environments.yaml` and `control/clusters.yaml`, outside the Bundle, are applied to Ruralz Control:
+`control/environments.yaml` and `control/clusters.yaml`, beside the Bundle in `examples/multi-region/`, are applied to Ruralz Control:
 
 ```yaml
 apiVersion: ruralz/v1beta1
@@ -601,13 +670,230 @@ spec:
 apiVersion: ruralz/v1beta1
 kind: Cluster
 metadata:
+  name: prod-eu-west
+spec:
+  environment: prod-eu
+  region: eu-west-1
+---
+apiVersion: ruralz/v1beta1
+kind: Cluster
+metadata:
   name: prod-us-east
 spec:
   environment: prod-us
   region: us-east-1
 ```
 
-Each Environment renders its own Revision, so Regions promote separately.
+`routes/partner.yaml`:
+
+```yaml
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata:
+  name: partner-orders
+spec:
+  match:
+    hosts: ["api.shop.example"]
+    path: {template: "/partner/v1/orders/{orderId}"}
+    methods: [GET]
+  policies:
+    - name: apikey-partner
+    - name: quota-partner-daily         # charges the share of the Region that serves the request
+  upstreams:
+    - name: orders
+  timeout: 5s
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata:
+  name: support-chat
+spec:
+  match:
+    hosts: ["api.shop.example"]
+    path: {exact: /v1/chat/completions}
+    methods: [POST]
+  policies:
+    - name: apikey-partner
+    - name: quota-partner-daily         # one counter for both Routes
+    - name: token-budget-partner
+  upstreams:
+    - name: llm
+  timeout: 120s                         # long-running streamed completions
+```
+
+`policies/partner.yaml`:
+
+```yaml
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata: {name: apikey-partner}
+spec:
+  type: auth.api-key
+  config: {header: x-api-key}           # names the Consumer
+---
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata: {name: token-budget-partner}
+spec:
+  type: ai.token-budget
+  failureMode: closed
+  stateStoreTimeout: 30ms
+  config:
+    consumerQuota: daily-tokens         # the Consumer quota with unit tokens
+```
+
+`ruralz.yaml`:
+
+```yaml
+apiVersion: ruralz/v1beta1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http                    # the load balancer in front of the Nodes ends TLS
+      port: 8080
+  trustedProxies: ["10.0.0.0/8"]        # its network
+  admin:
+    port: 9901
+  stateStore:
+    driver: redis
+    # Runtime value: the Nodes of each Region read the URL of their own State Store.
+    url: {secretRef: {provider: env, name: RURALZ_STATE_STORE_URL}}
+    timeout: 50ms
+```
+
+`upstreams/services.yaml` and `ai/models.yaml`:
+
+```yaml
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata:
+  name: orders
+spec:
+  protocol: http
+  endpoints:                            # a name that each Region resolves to its own service
+    - address: "orders.shop.svc:8080"
+  retries: {attempts: 2, perTryTimeout: 1s}
+  circuitBreaker: {consecutiveFailures: 5, openDuration: 30s}
+  timeout: 3s
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata:
+  name: llm
+spec:
+  protocol: ai
+  ai:
+    surface: openai                     # OpenAI-compatible facade
+    models:
+      - name: support-chat              # the AIModel clients may request
+---
+apiVersion: ruralz/v1beta1
+kind: AIModel
+metadata:
+  name: support-chat
+spec:
+  strategy: fallback
+  candidates:
+    - name: primary
+      provider: anthropic-prod
+      model: claude-sonnet-4-5
+  limits: {maxInputTokens: 32000, maxOutputTokens: 2048}
+---
+apiVersion: ruralz/v1beta1
+kind: AIProvider
+metadata:
+  name: anthropic-prod
+spec:
+  dialect: anthropic
+  credentials:
+    apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_ANTHROPIC_KEY}}
+```
+
+`overlays/prod/scale.yaml`, which both Environments select:
+
+```yaml
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata:
+  name: orders
+spec:
+  retries:
+    attempts: 3                         # scalar replaced; the other retry field kept
+  circuitBreaker:
+    consecutiveFailures: 10
+```
+
+Each Environment renders its own Revision, so Regions promote separately. Run from `examples/`, `ruralz bundle diff` shows that the two differ in the share alone:
+
+```bash
+ruralz bundle diff ./multi-region/divided-quota-bundle ./multi-region/divided-quota-bundle \
+  --environments ./multi-region/control/environments.yaml --from-env prod-eu --to-env prod-us
+```
+
+```text
+ruralz bundle diff: rev-1e01bacbcef7 -> rev-cc4627b0d92e (environment: prod-eu -> prod-us)
+
+~ Consumer/partner-acme                         consumers/partner-acme.yaml  [traffic]
+    ~ spec.quotas[name=daily-requests].limit: 600000 -> 400000
+
+1 resource changed: 0 added, 0 removed, 1 modified; 0 Route chains changed; impact: traffic
+```
+
+`examples/tests/divided-quota-eu.yaml`, the cases of `prod-eu` for `ruralz test run` ([Test case format](../reference/01-cli-and-api-surface.md#test-case-format)):
+
+```yaml
+format: ruralz.test.v1
+name: divided-quota-eu
+cases:
+  - name: refuses a partner without a key
+    request:
+      method: GET
+      path: /partner/v1/orders/4711
+      headers: {host: api.shop.example}
+    expect:
+      status: 401
+      json: {code: RZ-AUTH-001}
+  - name: counts an order against the share of prod-eu
+    request:
+      method: GET
+      path: /partner/v1/orders/4711
+      headers:
+        host: api.shop.example
+        x-api-key: {file: ./partner-acme.key}   # read at run time, never inlined
+    expect:
+      status: 200
+      headers: {ratelimit-policy: '"quota-partner-daily";q=600000;w=86400'}
+```
+
+`examples/tests/divided-quota-us.yaml`, that of `prod-us`:
+
+```yaml
+format: ruralz.test.v1
+name: divided-quota-us
+cases:
+  - name: counts an order against the share of prod-us
+    request:
+      method: GET
+      path: /partner/v1/orders/4711
+      headers:
+        host: api.shop.example
+        x-api-key: {file: ./partner-acme.key}
+    expect:
+      status: 200
+      headers: {ratelimit-policy: '"quota-partner-daily";q=400000;w=86400'}
+```
+
+The last case of each sends an order on, so it needs the service at `orders.shop.svc:8080`. The cases run from `examples/` with the key of the AI provider in the environment and the key of the partner, whose hash the Bundle holds, in `tests/partner-acme.key`, which Git ignores:
+
+```bash
+ruralz test run --bundle ./multi-region/divided-quota-bundle --memory-state-store \
+  --environments ./multi-region/control/environments.yaml --env prod-eu ./tests/divided-quota-eu.yaml
+ruralz test run --bundle ./multi-region/divided-quota-bundle --memory-state-store \
+  --environments ./multi-region/control/environments.yaml --env prod-us ./tests/divided-quota-us.yaml
+```
 
 ### Geo and data-residency routing
 
@@ -621,7 +907,7 @@ Geo DNS, anycast or clients choose the Region, a router AWS advises keeping simp
 
 ### Cross-region configuration sync
 
-One Revision per Environment reaches every Region over the Control Stream ([ADR-0007](../adr/0007-control-stream-protocol.md)). Remote Nodes dial the home Region until a read-only regional relay, Planned (M4), serves them ([relay feed](04-control-plane-and-gitops.md#relay-feed), OQ-system-overview-16; its 8092 feed awaits OQ-control-plane-and-gitops-15). Nodes verify signatures end to end, so a relay cannot forge configuration.
+One Revision per Environment reaches every Region over the Control Stream ([ADR-0007](../adr/0007-control-stream-protocol.md)). Remote Nodes dial the home Region, or a read-only [regional relay](04-control-plane-and-gitops.md#the-regional-relay) in their own, Planned (M4: Multi-region). One [feed](04-control-plane-and-gitops.md#relay-feed) then crosses between the Regions, and each Revision once, whatever the number of Nodes behind the relay. Nodes whose relays are all lost dial the home Region when that is their [second address](04-control-plane-and-gitops.md#a-second-address). Nodes verify signatures end to end, so a relay cannot forge configuration.
 
 Clusters of one Environment promote one at a time, so a bad Revision passing one Region's canary meets the next.
 
@@ -635,6 +921,7 @@ Clusters of one Environment promote one at a time, so a bad Revision passing one
 | State Store round trip across Regions | Not allowed (pack 8.13) |
 | Raft round trip between voters | About 100 ms or less (hypothesis) |
 | Control Stream across Regions | Rollouts only, no request-path budget |
+| Round trip between a regional relay and the home Region, Planned (M4: Multi-region) | 500 ms or less with Raft, 5 s or less with the `postgres` driver, half of what a replica takes to count as [stale](04-control-plane-and-gitops.md#the-age-of-a-relays-state) (target) |
 
 ## Cells and blast radius
 
@@ -659,8 +946,8 @@ AWS advises capped cell sizes with a known maximum throughput ([source](https://
 | One Node or zone | Its in-flight requests and connections; a zonal primary until failover |
 | State Store slow, down or full | One Cell: Rate Limits open, Quotas unmetered, caches bypassed, `closed` Token Budgets reject |
 | Hot key | One shard: every Node's breaker for it opens and co-tenant keys apply `failureMode` |
-| Ruralz Control down or quorum lost | Management of every Cell it serves; no request errors; fail-open accuracy degrades by N_serving / N_frozen |
-| Region lost | Its Cells; survivors count alone, up to R × each limit |
+| Ruralz Control down, its quorum lost or the database of its Control Store away | Management of every Cell it serves; no request errors; fail-open accuracy degrades by N_serving / N_frozen |
+| Region lost | Its Cells; survivors count alone, up to R × each limit, or their own shares of a divided Quota |
 | Home Region lost | Its Cells and Ruralz Control everywhere: survivors keep only pre-provisioned capacity and Divided shares ([Home Region loss](#topologies)) |
 | Bad Revision | The canary Nodes of one Cluster |
 

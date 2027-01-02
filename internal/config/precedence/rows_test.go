@@ -15,7 +15,9 @@ import (
 
 // TestRowsReasons covers every reason template and the row order: Phases
 // in order, client leg before the legs, removed rows last, replaced before
-// excluded before not served, whatever Chain.Removed's order. The ", not overridable"
+// excluded before not served before signed in, whatever Chain.Removed's order.
+// A removed row is from the Gateway, but for the one the Route attaches itself
+// and by which its devices have signed in. The ", not overridable"
 // suffix belongs to the two Gateway templates only: a Route entry in its
 // own slot, in another slot or replacing a Gateway Policy, and an Upstream
 // entry, each with overridable: false (valid input), print without it.
@@ -46,12 +48,16 @@ func TestRowsReasons(t *testing.T) {
 	leg.Phases[phase.OnUpstreamRequest] = []hub.Entry{e("u2", phase.ScopeUpstream, "u2", true, ""), e("u-locked", phase.ScopeUpstream, "u-locked", false, "")}
 	c.Legs = []hub.Leg{leg}
 	c.Removed = []hub.Removed{
+		{Policy: "token", Slot: "auth", Reason: hub.SignedIn},
+		{Policy: "token", Slot: "auth", Reason: hub.SignedIn, Own: true},
 		{Policy: "gql", Slot: "graphql", Protocol: v1alpha1.UpstreamProtocolGraphQL, Reason: hub.NotServed},
 		{Policy: "ex", Slot: "ex", Reason: hub.Excluded},
 		{Policy: "old-cors", Slot: "cors", By: "r-repl", Reason: hub.Replaced},
 		{Policy: "odd-removal", Slot: "x", Reason: 0},
 	}
+	before := slices.Clone(c.Removed)
 	b := newBuilder()
+	b.policy("token", v1alpha1.PolicyTypeAuthJWT, nil)
 	b.policy("gql", v1alpha1.PolicyTypeValidationGraphQL, nil)
 	b.policy("old-cors", v1alpha1.PolicyTypeCORS, nil)
 	unmaterialized := b.policy("ex", v1alpha1.PolicyTypeAuthJWT, nil)
@@ -84,13 +90,15 @@ func TestRowsReasons(t *testing.T) {
 		{"none", "none", "old-cors", "Gateway", "replaced in slot cors by r-repl"},
 		{"none", "none", "ex", "Gateway", "excluded by Route"},
 		{"none", "none", "gql", "Gateway", "reads graphql requests, which Route does not serve"},
+		{"none", "none", "token", "Gateway", "signs in the devices of Route when they connect"},
+		{"none", "none", "token", "Route", "signs in the devices of Route when they connect"},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("rows:\n got %q\nwant %q", got, want)
 	}
 
 	rows := r.Rows(c, b.bundle())
-	removed := rows[len(rows)-4:]
+	removed := rows[len(rows)-6:]
 	if r := removed[1]; r.Type != "cors" || r.FilterClass != "cors" || r.Slot != "cors" {
 		t.Errorf("materialized removed row = %+v", r)
 	}
@@ -103,15 +111,13 @@ func TestRowsReasons(t *testing.T) {
 	if r := removed[3]; r.Type != "validation.graphql" || r.FilterClass != "validation" || r.Slot != "graphql" {
 		t.Errorf("removed row of a Policy that never joined = %+v", r)
 	}
+	if r := removed[5]; r.Type != "auth.jwt" || r.FilterClass != "auth" || r.Slot != "auth" {
+		t.Errorf("removed row of the Policy by which devices sign in = %+v", r)
+	}
 	if r := r.Rows(c, nil)[len(rows)-1]; r.Type != "" || r.FilterClass != "" {
 		t.Errorf("removed row without a Bundle = %+v", r)
 	}
-	if !slices.Equal(c.Removed, []hub.Removed{
-		{Policy: "gql", Slot: "graphql", Protocol: v1alpha1.UpstreamProtocolGraphQL, Reason: hub.NotServed},
-		{Policy: "ex", Slot: "ex", Reason: hub.Excluded},
-		{Policy: "old-cors", Slot: "cors", By: "r-repl", Reason: hub.Replaced},
-		{Policy: "odd-removal", Slot: "x", Reason: 0},
-	}) {
+	if !slices.Equal(c.Removed, before) {
 		t.Error("Rows reordered the chain's Removed")
 	}
 	if r := rows[0]; r.Type != "headers" || r.FilterClass != "transform" || r.Slot != "g-own" {

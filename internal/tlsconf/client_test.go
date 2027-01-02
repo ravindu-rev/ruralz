@@ -370,6 +370,72 @@ func TestUpstreamClientPairNewerSiblingValue(t *testing.T) {
 	}
 }
 
+// TestUpstreamOnRotate: an owner whose connections last is told of every rotation
+// after which a new connection would trust or present something else, and of no
+// other one, and two configurations with the same certificates have the same
+// fingerprint.
+func TestUpstreamOnRotate(t *testing.T) {
+	f := newUpstreamFixture(t)
+	up, err := Upstream(f.spec(), f.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	twin, err := Upstream(f.spec(), f.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer twin.Close()
+	if up.Fingerprint() != twin.Fingerprint() {
+		t.Fatal("two configurations with the same certificates differ")
+	}
+	plain, err := Upstream(ClientSpec{CACertificate: refp("up-ca")}, f.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plain.Close()
+	if up.Fingerprint() == plain.Fingerprint() {
+		t.Fatal("a client certificate changes nothing")
+	}
+
+	told := 0
+	up.OnRotate(func() { told = 100 })
+	up.OnRotate(func() {
+		told++
+		// Nothing of the configuration is locked.
+		_ = up.Fingerprint()
+	})
+	last := up.Fingerprint()
+	step := func(name string, calls int, rotate func()) {
+		t.Helper()
+		before := told
+		rotate()
+		now := up.Fingerprint()
+		if told-before != calls || (now != last) != (calls > 0) {
+			t.Fatalf("%s: told %d times, want %d; changed %t", name, told-before, calls, now != last)
+		}
+		last = now
+	}
+	client := func(cn string) leaf {
+		return f.clientCA.issue(t, leafOpts{cn: cn, eku: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
+	}
+	bundle := newCA(t, "replacement").pem
+	step("a CA bundle", 1, func() { f.store.rotate(ref("up-ca"), bundle) })
+	step("a CA bundle that does not parse", 0, func() { f.store.rotate(ref("up-ca"), []byte("garbage")) })
+	step("the same CA bundle again", 0, func() { f.store.rotate(ref("up-ca"), bundle) })
+	v2 := client("node-v2")
+	step("a pair in one poll", 1, func() {
+		f.store.rotateTogether(update{ref("client.crt"), v2.certPEM}, update{ref("client.key"), v2.keyPEM})
+	})
+	v3 := client("node-v3")
+	step("a certificate without its key", 0, func() { f.store.rotate(ref("client.crt"), v3.certPEM) })
+	step("its key in the next poll", 1, func() { f.store.rotate(ref("client.key"), v3.keyPEM) })
+	if up.Fingerprint() != twin.Fingerprint() {
+		t.Fatal("two configurations that followed the same rotations differ")
+	}
+	up.Close()
+	step("after Close", 0, func() { f.store.rotate(ref("up-ca"), f.serverCA.pem) })
+}
+
 func TestUpstreamErrors(t *testing.T) {
 	f := newUpstreamFixture(t)
 	f.store.put(ref("garbage"), []byte("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"))

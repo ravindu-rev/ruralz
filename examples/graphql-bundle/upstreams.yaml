@@ -7,8 +7,6 @@ spec:
   endpoints:
     - address: "products.shop.svc:4001"
   timeout: 2s
-  retries:                              # the graph has no mutation, so every request may be sent again
-    retryOn: 'error != null ? error.kind in ["connect", "reset"] : response.status == 503'
 ---
 apiVersion: ruralz/v1beta1
 kind: Upstream
@@ -19,5 +17,3 @@ spec:
   endpoints:
     - address: "reviews.shop.svc:4002"
   timeout: 1s                           # a product without its reviews is worth more than a late one
-  retries:
-    retryOn: 'error != null ? error.kind in ["connect", "reset"] : response.status == 503'

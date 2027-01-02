@@ -29,7 +29,9 @@ var _ StatusSource = (*upstream.Manager)(nil)
 // holds (upstream.Status.Live), in name order, so none before the first
 // activation (docs/architecture/03-data-plane.md "Admin endpoints"). Times
 // are RFC 3339 UTC, or nil (null) when unset; a refresh error is its text,
-// nil without one; lists are empty, never nil.
+// nil without one; lists are empty, never nil. An Upstream of a message
+// broker has the addresses of its configuration, a static source, and its
+// connection, if anything publishes to it, in the place of Endpoints.
 func Debug(st []upstream.Status) adminapi.Upstreams {
 	out := adminapi.Upstreams{Upstreams: make([]adminapi.UpstreamInfo, 0, len(st))}
 	for i := range st {
@@ -66,6 +68,17 @@ func upstreamInfo(s *upstream.Status) adminapi.UpstreamInfo {
 		Panic:       s.Panic,
 		Balancers:   make([]adminapi.BalancerInfo, 0, len(s.Balancers)),
 		Endpoints:   make([]adminapi.EndpointInfo, 0, len(s.Endpoints)),
+	}
+	if b := s.Broker; b != nil {
+		u.Source.Type = adminapi.SourceStatic
+		if !b.NoClient {
+			u.Broker = &adminapi.BrokerInfo{
+				Connected:   b.Connected,
+				ErrorKind:   text(b.Kind),
+				Reason:      text(b.Reason),
+				Unconfirmed: b.Unconfirmed,
+			}
+		}
 	}
 	for _, b := range s.Balancers {
 		u.Balancers = append(u.Balancers, adminapi.BalancerInfo{
@@ -124,7 +137,14 @@ func errText(err error) *string {
 	if err == nil {
 		return nil
 	}
-	s := err.Error()
+	return text(err.Error())
+}
+
+// text returns s; nil when it is empty.
+func text(s string) *string {
+	if s == "" {
+		return nil
+	}
 	return &s
 }
 

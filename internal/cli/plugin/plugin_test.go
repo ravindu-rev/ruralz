@@ -18,12 +18,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/plugin/csharp"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	ht "github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest"
@@ -117,9 +119,10 @@ func project(phases, caps string) string {
 
 // TestInit writes each language's scaffold, whose plugin.yaml loads and
 // whose PDK pin is this CLI's: go.mod and the checksums of go.sum for Go,
-// which build without go mod tidy, and an exact requirement for Rust and
+// which build without go mod tidy, an exact requirement for Rust and
 // TypeScript, which no newer package satisfies, with the releases of esbuild
-// and TypeScript that the PDK is tested with.
+// and TypeScript that the PDK is tested with, and for C# the digest of its
+// package in the lock file and the .NET SDK that the PDK is built with.
 func TestInit(t *testing.T) {
 	const module = "github.com/ravindu-rev/ruralz/sdk/go "
 	for _, tc := range []struct {
@@ -135,10 +138,18 @@ func TestInit(t *testing.T) {
     "esbuild": "` + esbuildVersion + `",
     "typescript": "` + typescriptVersion + `"
   }`},
+		{language: "csharp", pin: "geo-block.csproj", pinned: `<PackageReference Include="Ruralz.Pdk" Version="` + csharp.Version + `" />`},
+		{language: "csharp", pin: "packages.lock.json", pinned: `"Ruralz.Pdk": {
+        "type": "Direct",
+        "requested": "[` + csharp.Version + `, )",
+        "resolved": "` + csharp.Version + `",
+        "contentHash": "` + csharp.ContentHash + `",`},
+		{language: "csharp", pin: "global.json", pinned: `"version": "` + csharp.SDKVersion + `",
+    "rollForward": "disable"`},
 	} {
 		t.Run(tc.language+" "+tc.pin, func(t *testing.T) {
 			t.Chdir(t.TempDir())
-			r := execute(t, serving(3), nil, "plugin", "init", "geo-block", "--language", tc.language)
+			r := execute(t, serving(4), nil, "plugin", "init", "geo-block", "--language", tc.language)
 			if r.code != command.ExitOK {
 				t.Fatalf("init = %d, stderr %q", r.code, r.stderr)
 			}
@@ -152,11 +163,11 @@ func TestInit(t *testing.T) {
 				t.Errorf("%s = %q, %v; want it to hold %q", tc.pin, pin, err, tc.pinned)
 			}
 			var errb bytes.Buffer
-			p, err := serving(3).loadProject(t.Context(), command.NewIO(&bytes.Buffer{}, &errb, nil, fixedNow, "linux"), "geo-block")
+			p, err := serving(4).loadProject(t.Context(), command.NewIO(&bytes.Buffer{}, &errb, nil, fixedNow, "linux"), "geo-block")
 			if err != nil || p.Name != "geo-block" || p.Language != tc.language {
 				t.Fatalf("the scaffold's project = %+v, %v; stderr %q", p, err, errb.String())
 			}
-			if r := execute(t, serving(3), nil, "plugin", "init", "geo-block", "--language", tc.language); r.code != command.ExitNoResult || !strings.Contains(r.stderr, "not empty") {
+			if r := execute(t, serving(4), nil, "plugin", "init", "geo-block", "--language", tc.language); r.code != command.ExitNoResult || !strings.Contains(r.stderr, "not empty") {
 				t.Errorf("init into a written directory = %d %q, want 2", r.code, r.stderr)
 			}
 		})
@@ -179,7 +190,7 @@ func TestInitRefuses(t *testing.T) {
 		{name: "an unknown language", o: serving(2), args: []string{"geo", "--language", "java"}, want: "--language must be rust or go\n"},
 		{name: "an unknown language, M3 served", o: serving(3), args: []string{"geo", "--language", "java"}, want: "--language must be rust, go or typescript\n"},
 		{name: "typescript", o: serving(2), args: []string{"geo", "--language", "typescript"}, want: "--language typescript is Planned (M3) and not in this build\n"},
-		{name: "csharp", o: serving(3), args: []string{"geo", "--language", "csharp"}, want: "--language csharp is Planned (M4) and not in this build\n"},
+		{name: "csharp", o: serving(3), args: []string{"geo", "--language", "csharp"}, want: "--language csharp is Planned (M4: Traffic and Plugins) and not in this build\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := execute(t, tc.o, nil, append([]string{"plugin", "init"}, tc.args...)...)
@@ -193,15 +204,151 @@ func TestInitRefuses(t *testing.T) {
 		o     Options
 		usage string
 	}{
-		{"the help of M2", serving(2), "The PDK language: rust or go (typescript Planned (M3), csharp Planned (M4))\n"},
-		{"the help of M3", serving(3), "The PDK language: rust, go or typescript (csharp Planned (M4))\n"},
-		{"the help of M4", serving(4), "The PDK language: rust, go, typescript or csharp\n"},
+		{"the help of M2", serving(2), "The PDK language: rust or go (typescript Planned (M3), csharp Planned (M4: Traffic and Plugins))\n"},
+		{"the help of M3", serving(3), "The PDK language: rust, go or typescript (csharp Planned (M4: Traffic and Plugins))\n"},
+		{"the help of M4", serving(4), "The PDK language: rust, go, typescript or csharp (csharp is experimental)\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if r := execute(t, tc.o, nil, "plugin", "init", "--help"); r.code != command.ExitOK || !strings.Contains(r.stdout, tc.usage) {
 				t.Errorf("init --help = %d\n%s\nwant it to hold %q", r.code, r.stdout, tc.usage)
 			}
 		})
+	}
+}
+
+// TestInitFolderThatCannotBeListed: whether a directory is empty is unknown
+// when nobody may list it, so init refuses it and its files stay as they are.
+func TestInitFolderThatCannotBeListed(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("a mode keeps only a unix user other than root from listing a directory")
+	}
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("geo-block", 0o750); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join("geo-block", ProjectFile)
+	if err := os.WriteFile(file, []byte("kept"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod("geo-block", 0o300); err != nil { //nolint:gosec // G302: the directory can be entered and not listed.
+		t.Fatal(err)
+	}
+	r := execute(t, serving(4), nil, "plugin", "init", "geo-block", "--language", "go")
+	if r.code != command.ExitNoResult || !strings.Contains(r.stderr, "ruralz plugin init: open geo-block: permission denied\n") {
+		t.Errorf("init = %d %q, want 2 naming the directory", r.code, r.stderr)
+	}
+	if b, err := os.ReadFile(file); err != nil || string(b) != "kept" { //nolint:gosec // G304: the test wrote it.
+		t.Errorf("%s = %q, %v; want it kept", file, b, err)
+	}
+	if err := os.Chmod("geo-block", 0o700); err != nil { //nolint:gosec // G302: the test's folder is removed after it.
+		t.Fatal(err)
+	}
+}
+
+// TestBuildHelp: the help of build names the tool of each language that the
+// build of the CLI serves, and no other.
+func TestBuildHelp(t *testing.T) {
+	for release := 2; release <= 4; release++ {
+		r := execute(t, serving(release), nil, "plugin", "build", "--help")
+		for word, since := range map[string]int{"tinygo": 2, "cargo": 2, "node": 3, "dotnet": 4, "experimental": 4} {
+			if got, want := strings.Contains(r.stdout, word), release >= since; got != want {
+				t.Errorf("build --help of M%d has the word %s: %t, want %t\n%s", release, word, got, want, r.stdout)
+			}
+		}
+	}
+}
+
+// TestCSharpIsExperimental: init and build, and test and push with it, say on
+// the standard error that the C# PDK is experimental and where it builds, and no
+// other language has such a line.
+func TestCSharpIsExperimental(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("PATH", t.TempDir())
+	const notice = "ruralz plugin: the C# PDK is experimental: its compiler, NativeAOT-LLVM, is an experiment of Microsoft that may change or end, and runs on Windows x64 and on Linux x64 and arm64\n"
+	for _, language := range []string{LanguageGo, LanguageRust, LanguageTypeScript, LanguageCSharp} {
+		for _, args := range [][]string{{"init", language, "--language", language}, {"build", language}, {"test", language}} {
+			r := execute(t, serving(4), nil, append([]string{"plugin"}, args...)...)
+			if got := strings.Count(r.stderr, notice); got != map[bool]int{true: 1}[language == LanguageCSharp] || strings.Contains(r.stdout, "experimental") {
+				t.Errorf("%q says so %d times: %q", args, got, r.stderr)
+			}
+		}
+	}
+}
+
+// TestCSharpBuildsOnNoMac: on macOS a build of a C# Plugin says that the
+// compiler does not run there, whatever the machine has installed.
+func TestCSharpBuildsOnNoMac(t *testing.T) {
+	dir := writeProject(t, strings.Replace(project("[onRequestHeaders]", "[]"), "language: rust", "language: csharp", 1), nil)
+	var out, errb bytes.Buffer
+	code := command.Execute(t.Context(), command.NewIO(&out, &errb, nil, fixedNow, "darwin"), "ruralz", Specs(serving(4)), []string{"plugin", "build", dir})
+	if want := "a C# Plugin does not build on macOS: its compiler, NativeAOT-LLVM, runs on Windows x64 and on Linux x64 and arm64"; code != command.ExitNoResult || !strings.Contains(errb.String(), want) {
+		t.Errorf("build = %d %q, want 2 and %q", code, errb.String(), want)
+	}
+}
+
+// TestCSharpScaffoldPins holds the compiler that a C# scaffold locks to the one
+// that the PDK depends on, and the scaffold's package sources to the lock file:
+// the feed that has the compiler serves its packages and no other.
+func TestCSharpScaffoldPins(t *testing.T) {
+	nuspec, err := os.ReadFile(filepath.Join("..", "..", "..", "sdk", "dotnet", "Ruralz.Pdk.nuspec"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	if r := execute(t, serving(4), nil, "plugin", "init", "x", "--language", "csharp"); r.code != command.ExitOK {
+		t.Fatalf("init = %d %q", r.code, r.stderr)
+	}
+	depends := map[string]string{}
+	for _, m := range regexp.MustCompile(`<dependency id="([^"]+)" version="([^"]+)"`).FindAllStringSubmatch(string(nuspec), -1) {
+		depends[m[1]] = m[2]
+	}
+	data, err := os.ReadFile(filepath.Join("x", "packages.lock.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lock struct {
+		Dependencies map[string]map[string]struct {
+			Resolved, ContentHash string
+			Dependencies          map[string]string
+		}
+	}
+	if err := json.Unmarshal(data, &lock); err != nil {
+		t.Fatal(err)
+	}
+	if got := lock.Dependencies["net10.0"]["Ruralz.Pdk"].Dependencies; len(depends) == 0 || !maps.Equal(got, depends) {
+		t.Errorf("the lock file has the PDK depend on %v, its package on %v", got, depends)
+	}
+	var compiler []string
+	for framework, packages := range lock.Dependencies {
+		for id, p := range packages {
+			if p.Resolved == "" || len(p.ContentHash) != base64.StdEncoding.EncodedLen(64) {
+				t.Errorf("%s of %s is at %q with the digest %q", id, framework, p.Resolved, p.ContentHash)
+			}
+			if !strings.HasSuffix(id, ".ILCompiler.LLVM") {
+				continue
+			}
+			compiler = append(compiler, id)
+			if want, ok := depends[id]; ok && want != "["+p.Resolved+"]" || p.Resolved != lock.Dependencies["net10.0"]["Microsoft.DotNet.ILCompiler.LLVM"].Resolved {
+				t.Errorf("the lock file has %s at %s, the PDK needs %s", id, p.Resolved, want)
+			}
+		}
+	}
+	config, err := os.ReadFile(filepath.Join("x", "nuget.config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, mapping, ok := strings.Cut(string(config), `<packageSource key="dotnet-experimental">`)
+	mapping, _, closed := strings.Cut(mapping, "</packageSource>")
+	if !ok || !closed {
+		t.Fatalf("nuget.config maps no package to the experimental feed:\n%s", config)
+	}
+	var served []string
+	for _, m := range regexp.MustCompile(`<package pattern="([^"]+)" />`).FindAllStringSubmatch(mapping, -1) {
+		served = append(served, m[1])
+	}
+	slices.Sort(compiler)
+	if compiler = slices.Compact(compiler); !slices.Equal(served, compiler) {
+		t.Errorf("the experimental feed serves %q, the lock file takes %q of the compiler", served, compiler)
 	}
 }
 
@@ -257,6 +404,20 @@ func TestTypeScriptPDKIsPrivateUntilItIsServed(t *testing.T) {
 	}
 	if ok, _ := (Options{Serves: milestone.Released().Serves}).serves(LanguageTypeScript); ok == pkg.Private {
 		t.Errorf("a release serves TypeScript: %t; sdk/typescript/package.json is private: %t", ok, pkg.Private)
+	}
+}
+
+// TestCSharpPDKIsPrivateUntilItIsServed holds the NuGet package to the
+// language in the same way: IsPackable is false exactly while a release does not
+// serve C#.
+func TestCSharpPDKIsPrivateUntilItIsServed(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "sdk", "dotnet", "Directory.Build.props"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	private := strings.Contains(string(data), "<IsPackable>false</IsPackable>")
+	if ok, _ := (Options{Serves: milestone.Released().Serves}).serves(LanguageCSharp); ok == private {
+		t.Errorf("a release serves C#: %t; sdk/dotnet/Directory.Build.props keeps its package private: %t", ok, private)
 	}
 }
 
@@ -316,10 +477,10 @@ func TestProjectProblems(t *testing.T) {
 		body, want string
 	}{
 		{name: "an unknown field", body: project("[onRequestHeaders]", "[]") + "image: x\n", want: `7:1: unknown field "image"`},
-		{name: "another abi", body: strings.Replace(project("[onRequestHeaders]", "[]"), "ruralz.plugin.v1", "proxy-wasm", 1), want: "abi must be ruralz.plugin.v1"},
+		{name: "another abi", body: strings.Replace(project("[onRequestHeaders]", "[]"), "ruralz.plugin.v1", "proxy-wasm", 1), want: "4:6: abi proxy-wasm is Planned (M4: Traffic and Plugins)"},
 		{name: "an unknown Phase", body: project("[onEverything]", "[]"), want: `"onEverything" is no Phase`},
 		{name: "a Capability listed twice", body: project("[onRequestHeaders]", "[log.write, log.write]"), want: "Capability log.write is listed twice"},
-		{name: "a language of a later release", body: strings.Replace(project("[onRequestHeaders]", "[]"), "language: rust", "language: csharp", 1), want: "3:11: language csharp is Planned (M4)"},
+		{name: "a language of a later release", body: strings.Replace(project("[onRequestHeaders]", "[]"), "language: rust", "language: csharp", 1), want: "3:11: language csharp is Planned (M4: Traffic and Plugins)"},
 		{name: "an unknown language", body: strings.Replace(project("[onRequestHeaders]", "[]"), "language: rust", "language: java", 1), want: "3:11: language must be rust, go or typescript\n"},
 		{name: "an unknown language, M2 served", release: 2, body: strings.Replace(project("[onRequestHeaders]", "[]"), "language: rust", "language: java", 1), want: "3:11: language must be rust or go\n"},
 		{name: "a misplaced marker", body: project("[onRequestHeaders]", "[]") + "configSchema:\n  allOf:\n    - x-ruralz-secret: true\n", want: "configSchema:"},
@@ -389,6 +550,7 @@ func TestBuild(t *testing.T) {
 		LanguageGo:         "tinygo is not on PATH: a Go Plugin builds with TinyGo",
 		LanguageRust:       "cargo is not on PATH: a Rust Plugin builds with cargo",
 		LanguageTypeScript: "node is not on PATH: a TypeScript Plugin builds with Node.js",
+		LanguageCSharp:     "dotnet is not on PATH: a C# Plugin builds with the .NET SDK " + csharp.SDKVersion,
 	} {
 		t.Run("a missing "+language+" toolchain", func(t *testing.T) {
 			t.Setenv("PATH", t.TempDir())
@@ -397,7 +559,7 @@ func TestBuild(t *testing.T) {
 				if verb == "test" {
 					writeCases(t, dir, map[string]string{"x.yaml": "format: ruralz.plugintest.v1\nname: x\ncases:\n  - name: y\n    phases: [onRequestHeaders]\n    expect: {result: continue}\n"})
 				}
-				if r := execute(t, serving(3), nil, "plugin", verb, dir); r.code != command.ExitNoResult || !strings.Contains(r.stderr, want) {
+				if r := execute(t, serving(4), nil, "plugin", verb, dir); r.code != command.ExitNoResult || !strings.Contains(r.stderr, want) {
 					t.Errorf("%s = %d %q, want 2 naming %q", verb, r.code, r.stderr, want)
 				}
 			}
@@ -568,7 +730,8 @@ cases:
 }
 
 // TestPDKVersionOfProjects reads the PDK version of a Go project's go.mod,
-// a Rust project's Cargo.lock and a TypeScript project's packages.
+// a Rust project's Cargo.lock, a TypeScript project's packages and a C#
+// project's packages.lock.json.
 func TestPDKVersionOfProjects(t *testing.T) {
 	for _, tc := range []struct {
 		name, language, file, body, want string
@@ -577,6 +740,7 @@ func TestPDKVersionOfProjects(t *testing.T) {
 		{name: "a require block", language: LanguageGo, file: "go.mod", body: "module x\n\nrequire (\n\texample.com/a v0.1.0\n\tgithub.com/ravindu-rev/ruralz/sdk/go v1.0.0\n)\n", want: "v1.0.0"},
 		{name: "Cargo.lock", language: LanguageRust, file: "Cargo.lock", body: "version = 4\n\n[[package]]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"ruralz-pdk\"\nversion = \"1.0.0\"\n", want: "1.0.0"},
 		{name: "node_modules", language: LanguageTypeScript, file: "node_modules/@ruralz/pdk/package.json", body: `{"name": "@ruralz/pdk", "version": "1.4.0"}`, want: "1.4.0"},
+		{name: "packages.lock.json", language: LanguageCSharp, file: "packages.lock.json", body: `{"dependencies": {"net10.0": {"Ruralz.Pdk": {"resolved": "0.2.0"}}}}`, want: "0.2.0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()

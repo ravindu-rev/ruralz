@@ -200,14 +200,16 @@ func (c *chatChunk) calls(w *writer, v jsonval.Pos) {
 }
 
 // typed adds the event name whose data say their type too, and then what fill
-// writes.
+// writes. Each event of InvokeModel says what a guardrail did, if there was one.
 func (r *replay) typed(name string, fill func(w *writer)) {
 	r.event(name, func(w *writer) {
 		w.field("type").string(name)
 		if r.f.API == APIResponses {
 			w.field("sequence_number").int(r.events)
 		}
-		fill(w)
+		if fill(w); r.f.API == APIInvoke {
+			r.chosen(w, 0, guardrailAction)
+		}
 	})
 }
 
@@ -443,6 +445,8 @@ func (r *replay) messages() {
 						r.members(w, v, "output_tokens output_tokens_details server_tool_use iterations")
 						w.field("output_tokens").int(0)
 					})
+				case r.f.API == APIInvoke && r.named(k, guardrailMembers):
+					// The events have them beside the message.
 				case !x.Is(k, "context_management"):
 					r.member(w, k, v)
 				}
@@ -456,7 +460,11 @@ func (r *replay) messages() {
 		w.field("delta").object(func() { r.chosen(w, 0, late) })
 		r.chosen(w, 0, beside)
 	})
-	r.typed("message_stop", nothing)
+	r.typed("message_stop", func(w *writer) {
+		if r.f.API == APIInvoke {
+			r.chosen(w, 0, guardrailTrace)
+		}
+	})
 }
 
 // messagesBlock adds the events of the block at b, the one with the number i. Text,

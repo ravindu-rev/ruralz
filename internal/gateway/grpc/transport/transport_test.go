@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockgrpc"
 )
 
@@ -65,6 +66,11 @@ func newRig(t *testing.T, addr string, change func(*Options)) *rig {
 		})
 	})
 	return r
+}
+
+// wrap returns the conn of a connection whose goroutines do not panic.
+func wrap(t *testing.T, c net.Conn) *conn {
+	return newConn(c, func() {}, func() {}, func(f goroutine.Fault) { t.Error(f) })
 }
 
 // opening returns the connections being opened, for a caller with the mutex.

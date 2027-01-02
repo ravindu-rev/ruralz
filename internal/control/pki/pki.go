@@ -8,10 +8,13 @@
 // generates, valid CALifetime, or loads from process configuration's ca
 // settings. Each CA's key is sealed under the key-encryption key and its
 // certificate kept in the Control Store, committed with its audit entry in
-// one entry. The leader issues every replica's 8092 peer certificate,
-// naming urn:ruralz:replica:<server ID> and its advertised host, and its
+// one entry. The leader issues every replica's 8092 peer certificate, for a
+// Control Store that the replicas keep over Raft, naming
+// urn:ruralz:replica:<server ID> and its advertised host, and its
 // 8091, 8090 and 8093 server certificates, each valid LeafLifetime, for a key
-// that never leaves the replica; and every Node's client certificate,
+// that never leaves the replica; a regional relay's peer certificate, naming
+// urn:ruralz:relay:<server ID> alone, and its 8091 server certificate, which
+// also names its Clusters; and every Node's client certificate,
 // naming urn:ruralz:node:<Cluster>:<node.id>, valid NodeLifetime, for a key
 // that never leaves the Node.
 package pki
@@ -41,6 +44,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/nodecert"
+	"github.com/ravindu-rev/ruralz/internal/relaycert"
 )
 
 // The CA kinds.
@@ -345,7 +349,36 @@ func (a *Authority) IssuePeer(csrDER []byte, serverID, advertise string) ([]byte
 	if err != nil {
 		return nil, fmt.Errorf("pki: %w", err)
 	}
-	return a.issue(KindPeer, csrDER, []string{host}, []*url.URL{PeerURI(serverID)}, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth})
+	return a.issue(KindPeer, csrDER, host, []string{host}, []*url.URL{PeerURI(serverID)}, x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth)
+}
+
+// IssueRelay issues a regional relay's 8092 peer certificate for its CSR: client
+// authentication alone and the relay's URI, its only name, since a relay dials
+// and nobody dials it.
+func (a *Authority) IssueRelay(csrDER []byte, serverID string) ([]byte, error) {
+	uri, err := controlstore.PeerURI(controlstore.RoleRelay, controlstore.ServerID(serverID))
+	if err != nil {
+		return nil, fmt.Errorf("pki: %w", err)
+	}
+	return a.issue(KindPeer, csrDER, serverID, nil, []*url.URL{uri}, x509.ExtKeyUsageClientAuth)
+}
+
+// IssueRelayServer issues a regional relay's 8091 server certificate for its
+// CSR, naming host, the relay and the Clusters that it serves.
+func (a *Authority) IssueRelayServer(csrDER []byte, serverID, host string, clusters []string) ([]byte, error) {
+	ca, err := a.CA(KindServer)
+	if err != nil {
+		return nil, err
+	}
+	// A URN has no domain, so a CA that is bound to some certifies none
+	// (RFC 5280, section 4.2.1.10).
+	if len(ca.PermittedURIDomains)+len(ca.ExcludedURIDomains) > 0 {
+		return nil, errors.New("pki: the server CA is bound to the URIs of some domains, so it certifies no relay")
+	}
+	if err := CheckHost(host); err != nil {
+		return nil, fmt.Errorf("pki: %w", err)
+	}
+	return a.issue(KindServer, csrDER, host, []string{host}, relaycert.Relay{ServerID: serverID, Clusters: clusters}.URIs(), x509.ExtKeyUsageServerAuth)
 }
 
 // IssueServer issues a replica's 8091, 8090 or 8093 server certificate for
@@ -367,7 +400,7 @@ func (a *Authority) IssueServer(csrDER []byte, host string, others ...string) ([
 			return nil, fmt.Errorf("pki: %w", err)
 		}
 	}
-	return a.issue(KindServer, csrDER, hosts, nil, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
+	return a.issue(KindServer, csrDER, host, hosts, nil, x509.ExtKeyUsageServerAuth)
 }
 
 // Permits reports whether ca may certify the DNS name host. A CA that process
@@ -404,14 +437,14 @@ func (a *Authority) IssueNode(csrDER []byte, id nodecert.Identity) (*x509.Certif
 	return x509.ParseCertificate(der)
 }
 
-// issue signs a replica's leaf with the kind's CA for a CSR, naming hosts, the
-// first one as its subject too, and uris, valid LeafLifetime.
-func (a *Authority) issue(kind string, csrDER []byte, hosts []string, uris []*url.URL, eku []x509.ExtKeyUsage) ([]byte, error) {
+// issue signs the leaf of a replica or a relay with the kind's CA for a CSR,
+// naming hosts and uris, valid LeafLifetime.
+func (a *Authority) issue(kind string, csrDER []byte, subject string, hosts []string, uris []*url.URL, usages ...x509.ExtKeyUsage) ([]byte, error) {
 	now := a.clk.Now().UTC()
 	tmpl := &x509.Certificate{
-		Subject:   pkix.Name{CommonName: hosts[0]},
+		Subject:   pkix.Name{CommonName: subject},
 		NotBefore: now.Add(-backdate), NotAfter: now.Add(LeafLifetime),
-		ExtKeyUsage: eku, URIs: uris,
+		ExtKeyUsage: usages, URIs: uris,
 	}
 	for _, host := range hosts {
 		if ip := net.ParseIP(host); ip != nil {

@@ -6,6 +6,7 @@ package guardrail
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -354,10 +355,50 @@ func (s surface) request(body string) modelcalltest.Request {
 	return modelcalltest.Request{Dialect: s.dialect, Path: s.path, Body: body}
 }
 
+// chunked reports InvokeModel, whose stream has each event of Messages in a chunk, in
+// base64.
+func (s surface) chunked() bool { return strings.HasSuffix(s.path, "/invoke") }
+
+// versioned returns a body of Messages as one of InvokeModel, which has the version in the
+// place of the model.
+func versioned(body string) string {
+	return strings.Replace(body, `"model":"chat"`, `"anthropic_version":"bedrock-2023-05-31"`, 1)
+}
+
+// opened returns the bytes of a stream in which a text can be looked for: the events of
+// InvokeModel out of their chunks, each on a line, and the bytes themselves of every other
+// API.
+func (s surface) opened(t testing.TB, body string) string {
+	t.Helper()
+	if !s.chunked() {
+		return body
+	}
+	var b strings.Builder
+	f := dialect.NewFramer(dialect.FramingEvents, 1<<24)
+	for frame, err := range f.Feed([]byte(body)) {
+		if err != nil {
+			t.Fatalf("split %q: %v", body, err)
+		}
+		m, err := eventstream.Parse(frame)
+		if err != nil {
+			t.Fatalf("parse %q: %v", frame, err)
+		}
+		var chunk struct{ Bytes []byte }
+		if err := json.Unmarshal(m.Payload, &chunk); err != nil {
+			t.Fatalf("the payload %q: %v", m.Payload, err)
+		}
+		b.Write(append(chunk.Bytes, '\n'))
+	}
+	return b.String()
+}
+
 // streaming returns a request of the surface for a stream.
 func (s surface) streaming() modelcalltest.Request {
 	r := modelcalltest.Request{Dialect: s.dialect, Path: s.path, Stream: true}
 	switch {
+	case s.chunked():
+		r.Path += "-with-response-stream"
+		r.Body = versioned(`{"model":"chat","max_tokens":5,"messages":[{"role":"user","content":"hello"}]}`)
 	case s.dialect == v1alpha1.AIDialectGemini:
 		r.Body = `{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`
 	case s.dialect == v1alpha1.AIDialectBedrock:
@@ -388,6 +429,9 @@ func (s surface) frame(t testing.TB, payloads []string) string {
 			b.WriteString(map[bool]string{true: "[", false: ",\n"}[i == 0] + p)
 		default:
 			name, payload, _ := strings.Cut(p, " ")
+			if s.chunked() {
+				name, payload = "chunk", `{"bytes":"`+base64.StdEncoding.EncodeToString([]byte(p))+`","p":"abc"}`
+			}
 			m := eventstream.Message{Payload: []byte(payload)}
 			for _, h := range [][2]string{{eventstream.HeaderEventType, name}, {eventstream.HeaderContentType, "application/json"}, {eventstream.HeaderMessageType, "event"}} {
 				h, err := eventstream.AppendHeader(m.HeaderBlock, h[0], h[1])
@@ -549,6 +593,14 @@ func messagesStream(text, args []string) []string {
 	return append(out, `{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":9}}`, `{"type":"message_stop"}`)
 }
 
+// invoked returns Messages as Bedrock has it in InvokeModel: with the same events, each in
+// a chunk of an AWS event stream.
+func invoked(s surface) surface {
+	s.name, s.dialect, s.path, s.media = "InvokeModel", v1alpha1.AIDialectBedrock, "/model/chat/invoke", events
+	s.ask = versioned(s.ask)
+	return s
+}
+
 // converseStream is the stream of Converse.
 func converseStream(text, args []string) []string {
 	out := []string{`messageStart {"role":"assistant"}`}
@@ -658,7 +710,7 @@ func surfaces() []surface {
 	const chatAnswer = `{"id":"c1","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"@",` +
 		`"tool_calls":[{"id":"t1","type":"function","function":{"name":"f","arguments":"{\"q\":\"@\"}"}}]},"finish_reason":"tool_calls"}],` +
 		`"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}`
-	return []surface{
+	out := []surface{
 		{name: "the façade", ask: chat, fields: chatFields, answer: chatAnswer, media: sse, stream: chatStream, calls: true},
 		{
 			name: "Chat Completions", dialect: v1alpha1.AIDialectOpenAI,
@@ -760,4 +812,8 @@ func surfaces() []surface {
 			media: lines, stream: ollamaStream,
 		},
 	}
+	named := func(name string) surface {
+		return out[slices.IndexFunc(out, func(s surface) bool { return s.name == name })]
+	}
+	return append(out, responsesAPI(named("Responses")), invoked(named("Messages")))
 }

@@ -45,7 +45,7 @@ func (r *run) hook(ctx context.Context) {
 func (r *run) Request(ctx context.Context, a upstream.CallAttempt) *http.Request {
 	r.span, r.attempt, r.answer, r.response, r.failure, r.broken = a.Span, nil, nil, nil, nil, false
 	allowed := r.to.Provider.Spec.AllowedBetas
-	h := dialect.ProviderHeader(r.msg.header, allowed)
+	h := r.request.ProviderHeader(r.msg.header, allowed)
 	r.shown = h.Clone()
 	q := &http.Request{
 		Method: r.msg.method, URL: &url.URL{Scheme: r.target.Base.Scheme, Host: r.target.Base.Host, RawQuery: r.msg.query},
@@ -69,6 +69,9 @@ func (r *run) Send(ctx context.Context, q *http.Request) (*http.Request, error) 
 	}
 	h := r.made.Header.Clone()
 	carry(h, r.shown, q.Header)
+	for _, name := range r.made.InBody {
+		delete(h, name)
+	}
 	// A transport would ask for a coding, and name itself, where the fields are
 	// missing.
 	h["Accept-Encoding"] = []string{"identity"}

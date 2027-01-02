@@ -1,0 +1,1 @@
+ruralz.yaml:20:5 error RZ-CFG-005 Upstream/events spec.messaging: Route "orders" publishes to this Upstream, which says no topic for its messages (set messaging.topic or messaging.topicExpression) (published to in ruralz.yaml:31:7)

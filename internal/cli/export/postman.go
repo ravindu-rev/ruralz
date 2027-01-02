@@ -193,15 +193,20 @@ func postmanRequest(op Operation) itemRequest {
 }
 
 // baseURL returns <protocol>://localhost:<port> of the Gateway's first
-// listener by name, or "" without one.
+// http or https listener by name, or "" without one. A listener for devices
+// takes no request.
 func baseURL(v *hub.Validated) string {
 	if v == nil || v.Bundle == nil {
 		return ""
 	}
 	g := v.Bundle.Gateway()
-	if g == nil || len(g.Spec.Listeners) == 0 {
+	if g == nil {
 		return ""
 	}
-	l := slices.MinFunc(g.Spec.Listeners, func(a, b v1alpha1.Listener) int { return cmp.Compare(a.Name, b.Name) })
+	on := slices.DeleteFunc(slices.Clone(g.Spec.Listeners), func(l v1alpha1.Listener) bool { return hub.TakesDevices(l.Protocol) })
+	if len(on) == 0 {
+		return ""
+	}
+	l := slices.MinFunc(on, func(a, b v1alpha1.Listener) int { return cmp.Compare(a.Name, b.Name) })
 	return string(l.Protocol) + "://localhost:" + strconv.Itoa(int(l.Port))
 }

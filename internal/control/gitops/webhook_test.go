@@ -22,6 +22,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/control/config"
+	"github.com/ravindu-rev/ruralz/internal/netaddr"
 )
 
 // secretFile writes a webhook secret.
@@ -162,15 +163,44 @@ func TestWebhookFetches(t *testing.T) {
 	}
 }
 
+// TestWebhookLimitsPerSource: the limit of an address counts all addresses of
+// one /64 of IPv6 as one, an IPv4 address and its IPv6 notation too, and each
+// link-local address by itself.
+func TestWebhookLimitsPerSource(t *testing.T) {
+	for _, tt := range []struct {
+		name, a, b string
+		one        bool
+	}{
+		{"two addresses of one /64", "[2001:db8:1:2::1]:50001", "[2001:db8:1:2:a:b:c:d]:50002", true},
+		{"two /64s", "[2001:db8:1:2::1]:50001", "[2001:db8:1:3::1]:50001", false},
+		{"an IPv4 address in both notations", "192.0.2.7:50001", "[::ffff:192.0.2.7]:50002", true},
+		{"two hosts of one link", "[fe80::1%eth0]:50001", "[fe80::2%eth0]:50001", false},
+	} {
+		c := &Controller{hooks: newHookLimit(clocktest.New(time.Unix(0, 0)))}
+		limited := func(address string) bool {
+			// No request is signed, so the limit alone tells them apart.
+			return strings.Contains(c.Webhook(t.Context(), http.Header{}, http.NoBody, address).Error(), "too many webhook requests")
+		}
+		for range hookBurst {
+			if limited(tt.a) {
+				t.Fatalf("%s: the first address is refused within its burst", tt.name)
+			}
+		}
+		if got := limited(tt.b); got != tt.one {
+			t.Errorf("%s: the second address is over the limit after the burst of the first: %v", tt.name, got)
+		}
+	}
+}
+
 // TestWebhookLimits refuses an address that sends too much, and everyone
 // once all addresses do, and lets each back in as time passes.
 func TestWebhookLimits(t *testing.T) {
 	clk := clocktest.New(time.Unix(0, 0))
 	l := newHookLimit(clk)
-	admitted := func(address string, n int) int {
+	admitted := func(from netaddr.Source, n int) int {
 		out := 0
 		for range n {
-			if l.admit(address) {
+			if l.admit(from) {
 				out++
 			}
 		}
@@ -189,7 +219,7 @@ func TestWebhookLimits(t *testing.T) {
 	clk.Advance(time.Hour)
 	total := 0
 	for i := range 2 * hookBurst * hookAll {
-		total += admitted(fmt.Sprint(i), 1)
+		total += admitted(netaddr.Source(fmt.Sprint(i)), 1)
 	}
 	if total != hookBurst*hookAll {
 		t.Errorf("all addresses sent %d at once, want %d", total, hookBurst*hookAll)
@@ -200,7 +230,7 @@ func TestWebhookLimits(t *testing.T) {
 	for i := range 20 {
 		clk.Advance(time.Minute)
 		for j := range hookBurst * hookAll {
-			l.admit(fmt.Sprint(i, "-", j))
+			l.admit(netaddr.Source(fmt.Sprint(i, "-", j)))
 		}
 	}
 	if n := len(l.from); n > 3*hookBurst*hookAll {

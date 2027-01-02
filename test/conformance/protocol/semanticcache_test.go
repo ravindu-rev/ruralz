@@ -42,8 +42,8 @@ type replayedAPI struct {
 	media, end string
 }
 
-// replayedAPIs returns the façade in front of another dialect, every native API, and the
-// two framings of a stream that Gemini has.
+// replayedAPIs returns both APIs of the façade in front of another dialect, every native API,
+// and the two framings of a stream that Gemini has.
 func replayedAPIs() []replayedAPI {
 	const (
 		native   = v1alpha1.AISurfaceNative
@@ -52,20 +52,32 @@ func replayedAPIs() []replayedAPI {
 		messages = `"stream":STREAM,"messages":[{"role":"user","content":TEXT}]}`
 		contents = `{"contents":[{"role":"user","parts":[{"text":TEXT}]}]}`
 		blocks   = `{"messages":[{"role":"user","content":[{"text":TEXT}]}]}`
+		invoking = `{"anthropic_version":"bedrock-2023-05-31","max_tokens":50,"messages":[{"role":"user","content":TEXT}]}`
 		done     = "data: [DONE]"
 		finished = `"finishReason"`
 	)
 	return []replayedAPI{
 		{"facade", v1alpha1.AISurfaceOpenAI, v1alpha1.AIDialectAnthropic, chat, chat, `{"model":"facade",` + messages, sse, done},
+		{"facade-responses", v1alpha1.AISurfaceOpenAI, v1alpha1.AIDialectAnthropic, "/v1/responses", "/v1/responses", `{"model":"facade-responses","stream":STREAM,"input":TEXT}`, sse, "response.completed"},
 		{"chat", native, v1alpha1.AIDialectOpenAI, chat, chat, `{"model":"chat",` + messages, sse, done},
 		{"responses", native, v1alpha1.AIDialectOpenAI, "/v1/responses", "/v1/responses", `{"model":"responses","stream":STREAM,"input":TEXT}`, sse, "response.completed"},
 		{"messages", native, v1alpha1.AIDialectAnthropic, "/v1/messages", "/v1/messages", `{"model":"messages","max_tokens":50,` + messages, sse, "message_stop"},
 		{"gemini", native, v1alpha1.AIDialectGemini, "/v1beta/models/gemini:generateContent", "/v1beta/models/gemini:streamGenerateContent?alt=sse", contents, sse, finished},
 		{"gemini-array", native, v1alpha1.AIDialectGemini, "/v1beta/models/gemini-array:generateContent", "/v1beta/models/gemini-array:streamGenerateContent", contents, "application/json", finished},
-		{"converse", native, v1alpha1.AIDialectBedrock, "/model/converse/converse", "/model/converse/converse-stream", blocks, "application/vnd.amazon.eventstream", "messageStop"},
+		{"converse", native, v1alpha1.AIDialectBedrock, "/model/converse/converse", "/model/converse/converse-stream", blocks, "application/vnd.amazon.eventstream", `"stopReason"`},
+		{"invoke", native, v1alpha1.AIDialectBedrock, "/model/invoke/invoke", "/model/invoke/invoke-with-response-stream", invoking, "application/vnd.amazon.eventstream", "message_stop"},
 		{"mistral", native, v1alpha1.AIDialectMistral, chat, chat, `{"model":"mistral",` + messages, sse, done},
 		{"ollama", native, v1alpha1.AIDialectOllama, "/api/chat", "/api/chat", `{"model":"ollama",` + messages, "application/x-ndjson", `"done":true`},
 	}
+}
+
+// model returns what the provider calls the AIModel of a. InvokeModel takes the models of
+// Anthropic alone.
+func (a replayedAPI) model() string {
+	if a.dialect == v1alpha1.AIDialectBedrock {
+		return "anthropic.claude-" + a.name
+	}
+	return a.name + "-model"
 }
 
 // replayNode is a Node with a Route for each replayedAPI that answers from the Semantic
@@ -165,7 +177,7 @@ func startReplay(t *testing.T, driver v1alpha1.StateStoreDriver) *replayNode {
 		doc("AIModel", a.name, `
   strategy: fallback
   candidates:
-    - {name: only, provider: `+string(a.dialect)+`, model: `+a.name+`-model}
+    - {name: only, provider: `+string(a.dialect)+`, model: `+a.model()+`}
   limits: {maxOutputTokens: 100}
   cache:
     semantic: {similarityThreshold: 0.95, ttl: 1h}`)
@@ -197,7 +209,7 @@ func startReplay(t *testing.T, driver v1alpha1.StateStoreDriver) *replayNode {
 // says has the provider behind a answer with text from now on.
 func (n *replayNode) says(t testing.TB, a replayedAPI, text string) {
 	t.Helper()
-	if err := n.writers[a.dialect].SetModel(a.name+"-model", mockai.Answer{Text: []string{text}}); err != nil {
+	if err := n.writers[a.dialect].SetModel(a.model(), mockai.Answer{Text: []string{text}}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -285,13 +297,16 @@ func (a replayedAPI) wantReplay(t testing.TB, p proto, r *response, stream bool,
 		what, media, end = "a stream", a.media, a.end
 	}
 	what += " over " + p.String()
+	text := string(readable(t, r.Body))
 	switch {
 	case r.Status != http.StatusOK || r.Broken != nil || r.WasReset:
 		t.Fatalf("%s: %v, want a whole answer", what, r)
 	case r.Header.Get("Content-Type") != media, r.Header.Get("Content-Length") != strconv.Itoa(len(r.Body)):
 		t.Errorf("%s: the header fields are %v, want the media type %s and the length %d", what, r.Header, media, len(r.Body))
-	case !strings.Contains(string(r.Body), word) || !strings.Contains(string(r.Body), end):
-		t.Errorf("%s: the client gets %q, want %q and, at the end, %q", what, r.Body, word, end)
+	case !strings.Contains(text, word) || !strings.Contains(text, end):
+		t.Errorf("%s: the client gets %q, want %q and, at the end, %q", what, text, word, end)
+	case stream && a.name == "invoke" && r.Header.Get("X-Amzn-Bedrock-Content-Type") != "application/json":
+		t.Errorf("%s: the header fields are %v, want the type of the events as the provider has it", what, r.Header)
 	case media == "application/json" && !json.Valid(r.Body):
 		t.Errorf("%s: the client gets %q, want JSON", what, r.Body)
 	}

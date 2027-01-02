@@ -5,12 +5,12 @@ package stream
 
 import (
 	"math"
-	"net"
 	"sync"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
+	"github.com/ravindu-rev/ruralz/internal/netaddr"
 )
 
 // Enroll limits per source address and Cluster (targets), so the Nodes of
@@ -43,11 +43,17 @@ type bucket struct {
 	at     time.Time
 }
 
+// refill adds what a bucket gained since it was last looked at, at rate per
+// second up to burst.
+func (b *bucket) refill(now time.Time, rate, burst float64) {
+	b.tokens = min(burst, b.tokens+rate*max(0, now.Sub(b.at).Seconds()))
+	b.at = now
+}
+
 // take takes a token of a bucket refilled at rate per second up to burst,
 // or returns how long the next one takes.
 func (b *bucket) take(now time.Time, rate, burst float64) (time.Duration, bool) {
-	b.tokens = min(burst, b.tokens+rate*max(0, now.Sub(b.at).Seconds()))
-	b.at = now
+	b.refill(now, rate, burst)
 	if b.tokens >= 1 {
 		b.tokens--
 		return 0, true
@@ -55,21 +61,19 @@ func (b *bucket) take(now time.Time, rate, burst float64) (time.Duration, bool) 
 	return time.Duration(math.Ceil((1 - b.tokens) / rate * float64(time.Second))), false
 }
 
-// sourceKey names whom an Enroll limit counts: the source address without
-// its port, and the Cluster the token names. A Cluster this deployment does
-// not define is no Cluster, so made-up names share one key per address.
+// sourceKey names whom an Enroll limit counts: the source address, an IPv6
+// address by its /64, and the Cluster the token names. A Cluster this
+// deployment does not define is no Cluster, so made-up names share one key per
+// source.
 type sourceKey struct {
-	host, cluster string
+	from    netaddr.Source
+	cluster string
 }
 
 // keyOf returns the key of a connection's remote address and a defined
 // Cluster.
 func keyOf(source, cluster string) sourceKey {
-	host, _, err := net.SplitHostPort(source)
-	if err != nil {
-		host = source
-	}
-	return sourceKey{host: host, cluster: cluster}
+	return sourceKey{from: netaddr.SourceOf(source), cluster: cluster}
 }
 
 // enrollLimits is the rate limit and the lockout of Enroll.
@@ -180,6 +184,14 @@ type openLimits struct {
 
 func newOpenLimits(clk clock.Clock) *openLimits {
 	return &openLimits{clk: clk, b: bucket{tokens: openBurst, at: clk.Now()}}
+}
+
+// open reports whether a new stream would be admitted now. It admits none.
+func (l *openLimits) open() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.b.refill(l.clk.Now(), openRate, openBurst)
+	return l.b.tokens >= 1
 }
 
 // take admits a new stream, or returns the retry_after of the Reconnect

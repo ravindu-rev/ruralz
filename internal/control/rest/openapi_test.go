@@ -35,8 +35,8 @@ func document(t *testing.T) map[string]any {
 }
 
 // TestOpenAPIMatchesTheRoutes holds the hand-authored document to the
-// operation registry: every route, method, operation ID, role, scope and
-// step-up flag, and nothing more.
+// operation registry: every route, method, operation ID, role, scope,
+// step-up flag and request body, and nothing more.
 func TestOpenAPIMatchesTheRoutes(t *testing.T) {
 	doc := document(t)
 	if doc["openapi"] != "3.1.0" {
@@ -67,6 +67,9 @@ func TestOpenAPIMatchesTheRoutes(t *testing.T) {
 			}
 			if stepUp, _ := op["x-ruralz-step-up"].(bool); stepUp != want.StepUp {
 				t.Errorf("%s step-up is %v in the registry, %v in the document", name, want.StepUp, stepUp)
+			}
+			if _, body := op["requestBody"]; body != (want.MaxBody != 0) {
+				t.Errorf("%s reads at most %d bytes of a body in the registry, and has one in the document: %v", name, want.MaxBody, body)
 			}
 		}
 	}

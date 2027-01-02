@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -234,8 +235,9 @@ func TestInternalRequest(t *testing.T) {
 			if got != want {
 				t.Errorf("the Route got %+v, want %+v", got, want)
 			}
-			if w := (filter.Received{Authority: toolHost + ":8443", RawQuery: "x=1&x=2", ContentLength: 7, Internal: true}); rcv != w {
-				t.Errorf("Received = %+v, want %+v, on the port of the client's request", rcv, w)
+			by := map[int]string{1: "HTTP/1.1", 2: "HTTP/2"}[version]
+			if w := (filter.Received{Authority: toolHost + ":8443", RawQuery: "x=1&x=2", ContentLength: 7, Version: by, Internal: true}); !reflect.DeepEqual(rcv, w) {
+				t.Errorf("Received = %+v, want %+v, on the port of the client's request and by its version", rcv, w)
 			}
 			if all := []string{"onRequestHeaders", "onRequestBody", "onRoute", "onResponse", "onLog"}; !slices.Equal(phases, all) {
 				t.Errorf("Phases of the Route's chain = %v, want %v", phases, all)

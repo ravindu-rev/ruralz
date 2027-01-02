@@ -498,7 +498,7 @@ func TestHeldReset(t *testing.T) {
 			in, want := slices.Concat(tt.in...), slices.Concat(tt.want...)
 			for size := 1; size <= len(in); size++ {
 				s := new(socket)
-				c := newConn(s, func() {}, func() {})
+				c := wrap(t, s)
 				if _, err := c.Write([]byte(preface)); err != nil {
 					t.Fatal(err)
 				}
@@ -547,7 +547,7 @@ func TestHeldReset(t *testing.T) {
 // grpc-go, such as the reset of a call before the one that has its place.
 func TestResetGoesFirst(t *testing.T) {
 	s := new(socket)
-	c := newConn(s, func() {}, func() {})
+	c := wrap(t, s)
 	if _, err := c.Write([]byte(preface)); err != nil {
 		t.Fatal(err)
 	}
@@ -569,7 +569,7 @@ func TestResetGoesFirst(t *testing.T) {
 // a lot where the messages are not that long.
 func TestGoodbyeWindow(t *testing.T) {
 	for _, limit := range []int64{0, maxMessage, 1 << 30, math.MaxInt32 - streamWindow, math.MaxInt32, math.MaxInt64} {
-		c := &call{Context: t.Context(), m: &member{c: newConn(new(socket), func() {}, func() {})}, clk: clocktest.New(time.Unix(0, 0)), spec: &Call{}, number: 1}
+		c := &call{Context: t.Context(), m: &member{c: wrap(t, new(socket))}, clk: clocktest.New(time.Unix(0, 0)), spec: &Call{}, number: 1}
 		c.in.limit = limit
 		wide := int64(c.part(func() {}).wide)
 		if opened := streamWindow + prefix + min(limit, math.MaxInt32); wide > 0 && opened+wide > math.MaxInt32 {
@@ -584,7 +584,7 @@ func TestGoodbyeWindow(t *testing.T) {
 // TestNoGoodbyeWithoutAConnection: nobody has a goodbye on a connection that is lost, and
 // one that it had is over with it.
 func TestNoGoodbyeWithoutAConnection(t *testing.T) {
-	c := newConn(new(lostSocket), func() {}, func() {})
+	c := wrap(t, new(lostSocket))
 	clk := clocktest.New(time.Unix(0, 0))
 	bye := c.part(1, 1, clk, func() {})
 	if _, err := c.Read(make([]byte, 1)); err == nil {

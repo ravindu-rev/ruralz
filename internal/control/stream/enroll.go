@@ -230,7 +230,7 @@ type enrollAnswer struct {
 	Cluster     string   `json:"cluster,omitempty"`
 	Environment string   `json:"environment,omitempty"`
 	Chain       [][]byte `json:"chain,omitempty"`
-	// Index is the Raft index the enrollment committed at.
+	// Index is the log index the enrollment committed at.
 	Index uint64 `json:"index,omitempty"`
 }
 
@@ -246,7 +246,9 @@ func (s *Service) Enroll(ctx context.Context, source string, req *controlv1.Enro
 	}
 	forward, key, err := s.claim(ctx, source, req)
 	if err != nil {
-		s.local.refuse()
+		if c, _ := codeOf(err); c != controlstream.CodeNoLeader {
+			s.local.refuse()
+		}
 		return nil, err
 	}
 	select {
@@ -303,16 +305,22 @@ func (s *Service) claim(ctx context.Context, source string, req *controlv1.Enrol
 		out.Token = &tokenClaim{ID: tok.ID, Cluster: tok.Cluster, Hash: tokenHash(text)}
 		cluster = tok.Cluster
 	}
-	if cluster != "" && !s.defines(cluster) {
+	named := cluster
+	covered, defined := s.knows(cluster)
+	if !defined {
 		cluster = ""
 	}
 	key := keyOf(source, cluster)
 	if after, ok := s.sources.take(key); !ok {
-		return enrollRequest{}, key, shedError(after, "too many Enroll requests from %s; retry in %s", key.host, after.Round(time.Second))
+		return enrollRequest{}, key, shedError(after, "too many Enroll requests from %s; retry in %s", key.from, after.Round(time.Second))
 	}
 	if !account && out.Token == nil {
 		s.sources.fail(key)
 		return enrollRequest{}, key, errcode.Errorf(controlstream.CodeToken, tokenRefused)
+	}
+	if named != "" && !covered {
+		// The token may be good: the Node keeps it for another address.
+		return enrollRequest{}, key, errUnserved(named)
 	}
 	if _, err := ulid.Parse(req.GetNodeId()); err != nil {
 		return enrollRequest{}, key, errcode.Errorf(controlstream.CodeToken, "the node.id %q is not a ULID", clean(req.GetNodeId(), 64))
@@ -322,18 +330,23 @@ func (s *Service) claim(ctx context.Context, source string, req *controlv1.Enrol
 	}
 	if account {
 		var err error
-		if out.Account, err = s.account(ctx, key, text); err != nil {
+		if out.Account, err = s.account(ctx, key, source, text); err != nil {
 			return enrollRequest{}, key, err
 		}
 	}
 	return out, key, nil
 }
 
-// defines reports whether the deployment defines a Cluster.
-func (s *Service) defines(cluster string) bool {
-	ok := false
-	_ = s.o.Store.View(func(v controlstore.View) { _, ok = v.Record(fleet.BucketClusters, cluster) })
-	return ok
+// knows reports whether this replica's state says what there is of a Cluster, as
+// that of a regional relay does of its own Clusters alone, and whether it defines
+// it. Where the state does not read, the leader finds out.
+func (s *Service) knows(cluster string) (covered, defined bool) {
+	covered = true
+	_ = s.o.Store.View(func(v controlstore.View) {
+		covered = v.Covers(cluster)
+		_, defined = v.Record(fleet.BucketClusters, cluster)
+	})
+	return covered, defined
 }
 
 // await waits until this replica applied index, up to catchUp: a replica
@@ -373,8 +386,11 @@ type admitted struct {
 	consume func(certificate []byte) ([]controlstore.Op, error)
 	// again is the certificate a repeated request is given once more.
 	again *x509.Certificate
-	// enrolled is the Node, last modified at index, whose repeated request
-	// is issued another certificate; nil for a Node that is not enrolled.
+	// kept says that the Node's record keeps the certificate for that.
+	kept bool
+	// enrolled is the Node, last modified at index, whose repeated request is
+	// issued another certificate, as its record does not hold the first one; nil
+	// for any other.
 	enrolled *fleet.Node
 	index    uint64
 }
@@ -431,49 +447,57 @@ func admitToken(v controlstore.View, c tokenClaim, nodeID string, key *ecdsa.Pub
 	return out, nil
 }
 
-// enroll answers a replica's Enroll request on the leader: it verifies the
-// token, issues the Node's certificate, and commits the token's use, the
-// Node's record and the audit entry in one entry.
-func (t *term) enroll(ctx context.Context, _ controlstore.PeerIdentity, payload json.RawMessage) (any, error) {
+// enroll answers an Enroll request on the leader, which a replica or a regional
+// relay passed on: it verifies the token, issues the Node's certificate, and commits
+// the token's use, the Node's record and the audit entry in one entry.
+func (t *term) enroll(ctx context.Context, from controlstore.PeerIdentity, payload json.RawMessage) (any, error) {
 	var req enrollRequest
 	if err := json.Unmarshal(payload, &req); err != nil {
 		return nil, fmt.Errorf("stream: an Enroll request: %w", err)
+	}
+	if relayed(from) {
+		if err := req.fromRelay(); err != nil {
+			t.s.met.enrolled(resultRejected, 1)
+			t.dropRefused(from, catalog.FeedDropEnroll, err)
+			return refusalOf(err), nil
+		}
 	}
 	pub, err := nodecert.CheckRequest(req.CSR)
 	if err != nil {
 		return nil, err
 	}
 	cluster := req.cluster()
-	if !t.s.defines(cluster) {
+	if _, defined := t.s.knows(cluster); !defined {
 		cluster = ""
 	}
-	key := keyOf(req.Source, cluster)
-	if d := t.sources.locked(key); d > 0 {
+	key, limits := keyOf(req.Source, cluster), t.limits(from)
+	if d := limits.locked(key); d > 0 {
 		t.s.met.enrolled(resultRejected, 1)
-		return refusalOf(shedError(d, "Enroll is locked for %s for %s after %d rejected tokens", key.host, d.Round(time.Second), lockFailures)), nil
+		return refusalOf(shedError(d, "Enroll is locked for %s for %s after %d rejected tokens", key.from, d.Round(time.Second), lockFailures)), nil
 	}
-	a, err := t.redeem(ctx, req, pub)
+	a, err := t.redeem(ctx, from, req, pub)
 	if err == nil {
 		return a, nil
 	}
 	t.s.met.enrolled(resultRejected, 1)
+	t.dropRefused(from, catalog.FeedDropEnroll, err)
 	code, _ := codeOf(err)
 	if code == "" {
 		return nil, err
 	}
 	if code == controlstream.CodeToken {
-		t.sources.fail(key)
+		limits.fail(key)
 	}
 	return refusalOf(err), nil
 }
 
-// redeem admits a Node with a request's token.
-func (t *term) redeem(ctx context.Context, req enrollRequest, pub *ecdsa.PublicKey) (enrollAnswer, error) {
+// redeem admits a Node with the token of a request that from passed on.
+func (t *term) redeem(ctx context.Context, from controlstore.PeerIdentity, req enrollRequest, pub *ecdsa.PublicKey) (enrollAnswer, error) {
 	for attempt := 1; ; attempt++ {
-		a, err := t.redeemOnce(ctx, req, pub)
+		a, err := t.redeemOnce(ctx, from, req, pub)
 		if errors.Is(err, controlstore.ErrRejected) && attempt < proposeAttempts {
-			// Another entry used the token or took the node.id: what is
-			// committed now decides.
+			// Another entry used the token, took the node.id or removed the relay:
+			// what is committed now decides.
 			continue
 		}
 		return a, err
@@ -482,10 +506,11 @@ func (t *term) redeem(ctx context.Context, req enrollRequest, pub *ecdsa.PublicK
 
 // redeemOnce reads what the token admits and commits the enrollment, or
 // fails with controlstore.ErrRejected when a record changed meanwhile.
-func (t *term) redeemOnce(ctx context.Context, req enrollRequest, pub *ecdsa.PublicKey) (enrollAnswer, error) {
+func (t *term) redeemOnce(ctx context.Context, from controlstore.PeerIdentity, req enrollRequest, pub *ecdsa.PublicKey) (enrollAnswer, error) {
 	s := t.s
 	now := s.clk.Now().UTC()
 	var ad admitted
+	var w word
 	var env string
 	var index uint64
 	var refused error
@@ -501,6 +526,10 @@ func (t *term) redeemOnce(ctx context.Context, req enrollRequest, pub *ecdsa.Pub
 			return
 		}
 		if ad, refused = t.admission(v, req, pub, now); refused != nil {
+			return
+		}
+		w = wordOf(v, from)
+		if refused = t.takes(w, req, ad.cluster); refused != nil {
 			return
 		}
 		c, _, ok, err := fleet.Get[fleet.Cluster](v, fleet.BucketClusters, ad.cluster)
@@ -564,20 +593,18 @@ func (t *term) redeemOnce(ctx context.Context, req enrollRequest, pub *ecdsa.Pub
 		release()
 		return enrollAnswer{}, err
 	}
-	serial, from := cert.SerialNumber.Text(16), req.Source
-	if len(rec.Serials) == 0 {
-		rec.Serials = []string{serial}
-	} else {
-		rec.Serials = serials(rec.Serials, rec.Serials[0], serial)
+	rec.Serials, rec.NotAfter = append(rec.Serials, cert.SerialNumber.Text(16)), cert.NotAfter
+	if ad.kept {
+		rec.Certificate = cert.Raw
 	}
-	rec.NotAfter = cert.NotAfter
+	source := req.Source
 	if ad.source != nil {
-		from = ad.source(from)
+		source = ad.source(source)
 	}
-	res, err := t.commitNode(ctx, rec, cond, ad.consume, cert, audit.Entry{
+	res, err := t.commitNode(ctx, w, rec, cond, ad.consume, cert, audit.Entry{
 		Time: now, Actor: audit.Actor{Kind: audit.ActorNode, Name: rec.ID}, Action: audit.ActionNodeEnrolled,
 		Target: fmt.Sprintf("node %s of Cluster %s, admitted by %s", rec.ID, rec.Cluster, ad.by),
-		Source: from, Result: audit.ResultSuccess,
+		Source: w.source(source), Result: audit.ResultSuccess,
 	})
 	if err != nil {
 		release()
@@ -590,15 +617,15 @@ func (t *term) redeemOnce(ctx context.Context, req enrollRequest, pub *ecdsa.Pub
 }
 
 // commitNode commits a Node's record with the use of what admitted it and
-// its audit entry.
-func (t *term) commitNode(ctx context.Context, rec fleet.Node, cond controlstore.Cond, consume func([]byte) ([]controlstore.Op, error), cert *x509.Certificate, entry audit.Entry) (controlstore.Result, error) {
-	var ops []controlstore.Op
+// its audit entry, on the word of who passed the request on.
+func (t *term) commitNode(ctx context.Context, w word, rec fleet.Node, cond controlstore.Cond, consume func([]byte) ([]controlstore.Op, error), cert *x509.Certificate, entry audit.Entry) (controlstore.Result, error) {
+	ops := w.holds()
 	if consume != nil {
 		used, err := consume(cert.Raw)
 		if err != nil {
 			return controlstore.Result{}, err
 		}
-		ops = used
+		ops = append(ops, used...)
 	}
 	put, err := fleet.Put(fleet.BucketNodes, rec.ID, rec, cond)
 	if err != nil {

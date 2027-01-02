@@ -635,11 +635,10 @@ func responsesAnswer(items string) string {
 // this name.
 func streamOf(name string, answer mockai.Answer) func(*rig) []reply {
 	return func(g *rig) []reply {
-		all := streams()
-		o := all[slices.IndexFunc(all, func(o operation) bool { return o.name == name })]
+		o := named(name)
 		mediaType := "text/event-stream"
 		switch name {
-		case bedrockStream:
+		case bedrockStream, invokeStream:
 			mediaType = "application/vnd.amazon.eventstream"
 		case ollamaStream:
 			mediaType = "application/x-ndjson"
@@ -658,7 +657,7 @@ const (
 	openaiStream, responsesStream = "chat, streamed", "responses, streamed"
 	anthropicStream               = "messages, streamed"
 	geminiArray, geminiStream     = "streamGenerateContent as an array", "streamGenerateContent as SSE"
-	bedrockStream                 = "converse-stream"
+	bedrockStream, invokeStream   = "converse-stream", "invoke-with-response-stream"
 	mistralStream                 = "chat of mistral, streamed"
 	ollamaStream                  = "chat of ollama, streamed"
 )
@@ -729,6 +728,11 @@ func chatOf(messages, more string) request {
 	return request{body: `{"model":"chat","messages":[` + messages + `]` + more + `}`}
 }
 
+// invokeOf is chatOf for the operation of InvokeModel that streams or not.
+func invokeOf(messages string, stream bool) request {
+	return request{path: invocation(stream).q.path, body: `{"anthropic_version":"bedrock-2023-05-31","max_tokens":1000000,"messages":[` + messages + `]}`}
+}
+
 // saysUser returns the message of a user with the text, as JSON writes it.
 func saysUser(text string) string { return `{"role":"user","content":"` + text + `"}` }
 
@@ -761,6 +765,8 @@ func requestCalls(t *testing.T) []calling {
 	stored := `{"model":"chat","input":[` + list(3000, func(i int) string {
 		return `{"type":"item_reference","id":"` + tagged(t, "rs_"+strconv.Itoa(i), "alice", "acme") + `"}`
 	}) + `]}`
+	restores := replacedBy(request{path: "/v1/responses", principal: "alice", body: `{"model":"chat","input":"a"}`}, stored)
+	manyItems := docReply(responsesAnswer(list(3000, func(i int) string { return `{"type":"reasoning","id":"rs_` + strconv.Itoa(i) + `","summary":[]}` })))
 	image := `{"role":"user","content":[{"type":"text","text":"a"},{"type":"image_url","image_url":{"url":"data:image/png;base64,` + strings.Repeat("iVBORw0KGgoA", longText/12) + `"}}]}`
 
 	out := []calling{
@@ -776,20 +782,18 @@ func requestCalls(t *testing.T) []calling {
 		{name: "many texts that a Policy of the Route changes", dialect: anthropic, q: chatOf(many, ""), policy: changesRequest()},
 		{name: "a text with escapes that a Policy of the Route changes", dialect: anthropic, q: chatOf(saysUser(strings.Repeat(`\n`, longText)), ""), policy: changesRequest()},
 		{
-			name: "a body of a Policy of the Upstream", dialect: anthropic, q: request{
-				body: chatOf(saysUser("a"), "").body, hooks: &hooks{request: func(leg *filter.Leg) *filter.Response {
-					swap(leg.Request, manyMessages)
-					return nil
-				}},
-			},
+			name: "a long text of InvokeModel that a Policy of the Route changes", dialect: bedrock, native: true, q: invokeOf(saysUser(long), false),
+			policy: changesRequest(), says: short[anthropic],
 		},
+		{name: "many messages of InvokeModel", dialect: bedrock, native: true, q: invokeOf(many, false), says: short[anthropic]},
+		{name: "a body of a Policy of the Upstream", dialect: anthropic, q: replacedBy(chatOf(saysUser("a"), ""), manyMessages)},
 		{
 			name: "a body of a Policy of the Upstream with many stored items", dialect: openai, native: true, options: Options{Isolated: true},
-			q: request{path: "/v1/responses", principal: "alice", body: `{"model":"chat","input":"a"}`, hooks: &hooks{request: func(leg *filter.Leg) *filter.Response {
-				swap(leg.Request, stored)
-				return nil
-			}}},
-			says: docReply(responsesAnswer(list(3000, func(i int) string { return `{"type":"reasoning","id":"rs_` + strconv.Itoa(i) + `","summary":[]}` }))),
+			q: restores, says: manyItems,
+		},
+		{
+			name: "a body of a Policy of the Upstream with many stored items, whose answer a Policy reads", dialect: openai, native: true,
+			options: Options{Isolated: true, HoldDocuments: true}, q: restores, says: manyItems, answered: keeps,
 		},
 		{name: "a body that ends early", dialect: anthropic, q: request{body: strings.TrimSuffix(chatOf(many, "").body, "}")}, code: "RZ-AI-002"},
 		{name: "a long body with a member twice", dialect: anthropic, q: chatOf(many, `,"model":"chat"`), code: "RZ-AI-002"},
@@ -917,6 +921,8 @@ func answerCalls() []calling {
 		{name: "a stream with a long event of the API of ollama", dialect: ollama, native: true, says: streamOf(ollamaStream, oneWord), q: request{
 			path: "/api/chat", body: `{"model":"chat",` + `"messages":[{"role":"user","content":"a"}]}`,
 		}},
+		{name: "a stream with a long chunk of InvokeModel", dialect: bedrock, native: true, q: invokeOf(saysUser("a"), true), says: streamOf(invokeStream, oneWord)},
+		{name: "a stream that begins with a long chunk of InvokeModel", dialect: bedrock, native: true, q: invokeOf(saysUser("a"), true), says: streamOf(invokeStream, mockai.Answer{Text: []string{long, "two "}})},
 		{name: "a stream that begins with a long event", dialect: anthropic, q: streamed, says: streamOf(anthropicStream, mockai.Answer{Text: []string{long, "two "}})},
 		{name: "a stream of many events", dialect: openai, native: true, q: streamed, says: streamReply(manyEvents(3000))},
 		{name: "a stream with an event of many tool calls", dialect: gemini, q: streamed, says: streamReply(eventsOf(geminiAnswer(list(500, always(`{"functionCall":{"name":"f","args":{"a":1}}}`)))))},
@@ -926,6 +932,9 @@ func answerCalls() []calling {
 		}},
 		{name: "a stream that a Policy changes event by event", dialect: anthropic, options: Options{Chunks: true}, q: streamed, says: streamOf(anthropicStream, oneWord), chunk: changesEvents()},
 		{name: "a stream of the client's API that a Policy changes event by event", dialect: openai, native: true, options: Options{Chunks: true}, q: streamed, says: streamOf(openaiStream, oneWord), chunk: changesEvents()},
+		{name: "a stream of InvokeModel that a Policy changes chunk by chunk", dialect: bedrock, native: true, options: Options{Chunks: true}, q: invokeOf(saysUser("a"), true), says: streamOf(invokeStream, oneWord), chunk: changesEvents()},
+		{name: "a stream of InvokeModel that a Policy reads whole", dialect: bedrock, native: true, options: hold, q: invokeOf(saysUser("a"), true), says: streamOf(invokeStream, oneWord), answered: changesAnswer()},
+		{name: "a document of InvokeModel that a Policy reads", dialect: bedrock, native: true, options: hold, q: invokeOf(saysUser("a"), false), says: docReply(anthropicAnswer(`{"type":"text","text":"` + long + `"}`)), answered: changesAnswer()},
 		{name: "a stream that a Policy reads whole", dialect: anthropic, options: hold, q: streamed, says: streamOf(anthropicStream, oneWord), answered: changesAnswer()},
 		{name: "a stream of many events that a Policy reads whole", dialect: openai, native: true, options: hold, q: streamed, says: streamReply(manyEvents(3000)), answered: changesAnswer()},
 		{name: "a stream that a Policy reads whole and leaves", dialect: openai, native: true, options: hold, q: streamed, says: streamOf(openaiStream, oneWord), answered: keeps},
@@ -997,10 +1006,11 @@ func TestCallReservesFirst(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the race detector changes what small allocations take")
 	}
-	// What a call takes that does not grow with its bodies.
-	const ofACall = 8 << 10
+	// What a call takes that does not grow with its bodies, which shows in full where these
+	// take all of the last increment that the budget gave out for them.
+	const ofACall = 12 << 10
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
-	for _, c := range slices.Concat(requestCalls(t), answerCalls(), stepCalls()) {
+	for _, c := range slices.Concat(requestCalls(t), answerCalls(), stepCalls(), responsesCalls(t)) {
 		t.Run(c.name, func(t *testing.T) {
 			m := newRig(t).over(256 << 20)
 			m.serves(&c)
@@ -1037,7 +1047,7 @@ func TestCallReservesFirst(t *testing.T) {
 // the client has got anything of an answer or where a stream has to wait for memory, and
 // nothing stays reserved, whether the client waits for that or goes away meanwhile.
 func TestCallWithoutMemory(t *testing.T) {
-	for _, c := range slices.Concat(requestCalls(t), answerCalls(), stepCalls()) {
+	for _, c := range slices.Concat(requestCalls(t), answerCalls(), stepCalls(), responsesCalls(t)) {
 		t.Run(c.name, func(t *testing.T) {
 			m := newRig(t).over(256 << 20)
 			m.serves(&c)

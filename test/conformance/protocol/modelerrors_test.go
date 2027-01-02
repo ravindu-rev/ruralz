@@ -33,8 +33,8 @@ type modelRequest struct {
 	request func(model string, header ...[2]string) request
 }
 
-// modelRequests returns a request in every API, and one to the façade in front of every
-// dialect: those whose answer is one document, or with stream those that stream it.
+// modelRequests returns a request in every API, and one in both APIs of the façade in front of
+// every dialect: those whose answer is one document, or with stream those that stream it.
 func modelRequests(stream bool) []modelRequest {
 	var out []modelRequest
 	for _, c := range nativeCalls() {
@@ -55,6 +55,9 @@ func modelRequests(stream bool) []modelRequest {
 		out = append(out, modelRequest{
 			name: "façade in front of " + string(d), api: string(v1alpha1.AIDialectOpenAI), dialect: d, facade: true,
 			request: func(model string, header ...[2]string) request { return chatRequest(model, more, header...) },
+		}, modelRequest{
+			name: "façade of Responses in front of " + string(d), api: responsesAPI, dialect: d, facade: true,
+			request: func(model string, header ...[2]string) request { return responsesRequest(model, more, header...) },
 		})
 	}
 	return out
@@ -172,6 +175,19 @@ func modelErrors(c modelRequest) []modelError {
 	if c.dialect == v1alpha1.AIDialectOpenAI {
 		// The other providers refuse a prompt in an answer, which passes.
 		out = append(out, modelError{"a prompt that the provider refuses", ask(model, as), failing(mockai.PolicyRefused), http.StatusBadRequest, "RZ-AI-012", "", nil, "the content policy of the provider refuses the request "})
+	}
+	if c.facade || c.dialect == v1alpha1.AIDialectOpenAI {
+		const id, version = "header.x-amzn-bedrock-guardrailidentifier", "header.x-amzn-bedrock-guardrailversion"
+		half := func(r *request) { r.Header = append(r.Header, [2]string{"X-Amzn-Bedrock-GuardrailIdentifier", "gr1"}) }
+		out = append(out, modelError{"a guardrail without its version", ask(model, half), nil, http.StatusBadRequest, "RZ-AI-002", version, nil, version + " is missing"})
+		if c.dialect != v1alpha1.AIDialectBedrock {
+			// Amazon Bedrock runs it, and no provider of another dialect is there.
+			guarded := func(r *request) {
+				half(r)
+				r.Header = append(r.Header, [2]string{"X-Amzn-Bedrock-GuardrailVersion", "1"})
+			}
+			out = append(out, modelError{"a guardrail that the provider does not run", ask(model, guarded), nil, http.StatusBadRequest, "RZ-AI-002", id, nil, id + " names a guardrail"})
+		}
 	}
 	if c.facade {
 		// On the other surface the answer passes without the Node holding it.

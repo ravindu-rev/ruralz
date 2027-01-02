@@ -26,9 +26,9 @@ import (
 // answered with status 500, and Call.Problem says why.
 type Answer struct {
 	// Thinking is the reasoning the provider shows: thinking blocks of
-	// anthropic, thought parts of gemini, reasoningContent of bedrock,
-	// thinking of ollama and mistral, a reasoning summary of Responses. Chat
-	// Completions of openai shows none.
+	// anthropic and InvokeModel, thought parts of gemini, reasoningContent of
+	// Converse, thinking of ollama and mistral, a reasoning summary of
+	// Responses. Chat Completions of openai shows none.
 	Thinking []string
 	// Container reports that the model ran code in a container, whose ID is
 	// stored state of the account: container of an Anthropic message, a code
@@ -64,8 +64,8 @@ type Answer struct {
 	UsageAt UsageAt
 
 	// Preamble adds this many events without content before the first content
-	// event: ping events of anthropic, chunks with usage alone of gemini. The
-	// other APIs document no such event.
+	// event: ping events of anthropic and InvokeModel, chunks with usage alone
+	// of gemini. The other APIs document no such event.
 	Preamble int
 	// Join sends the last piece in the event that ends the answer, which Chat
 	// Completions, gemini and ollama allow.
@@ -113,14 +113,15 @@ const (
 	// StopLength is an answer that reached the output cap.
 	StopLength Stop = "length"
 	// StopRefused is an answer that the provider ended for its content policy:
-	// content_filter of openai, refusal of anthropic, SAFETY of gemini,
-	// content_filtered of bedrock. mistral and ollama document none.
+	// content_filter of openai, refusal of anthropic and InvokeModel, SAFETY of
+	// gemini, content_filtered of Converse. mistral and ollama document none.
 	StopRefused Stop = "refused"
 	// StopBlocked is a prompt that gemini refused before it answered:
 	// promptFeedback.blockReason, and no candidate.
 	StopBlocked Stop = "blocked"
 	// StopGuardrail is an answer that a guardrail of the request itself ended:
-	// guardrail_intervened of bedrock.
+	// guardrail_intervened of Converse, and with InvokeModel the action
+	// INTERVENED beside an answer that ends as any other.
 	StopGuardrail Stop = "guardrail"
 	// StopContext is an answer that filled the context window:
 	// model_context_window_exceeded of anthropic and bedrock, model_length of
@@ -141,7 +142,7 @@ const (
 	UsageLast UsageAt = ""
 	// UsageEvery sends it several times, its output counts growing up to the
 	// final ones: on every chunk of gemini, in several message_delta events of
-	// anthropic.
+	// anthropic and InvokeModel.
 	UsageEvery UsageAt = "every"
 	// UsageAfter sends it in a chunk of its own after the one with the finish
 	// reason, of mistral.

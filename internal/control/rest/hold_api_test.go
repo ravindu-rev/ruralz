@@ -38,7 +38,7 @@ func (l liveNodes) Nodes(cluster string) []fleet.NodeStatus {
 	return out
 }
 
-func (liveNodes) Steady() time.Time        { return time.Time{} }
+func (liveNodes) Steady(string) time.Time  { return time.Time{} }
 func (liveNodes) Changed() <-chan struct{} { return nil }
 
 // TestHoldShowsWhatNodesRun: the restore hold names, for each Cluster, the

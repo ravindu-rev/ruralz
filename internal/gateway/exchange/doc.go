@@ -19,8 +19,9 @@
 // handshake of a WebSocket session; PrepareBody
 // after onRequestHeaders, which reads the request gate (BodyNeeds.RequestGate)
 // before onRequestBody, or GateBody with the one message of a protocol whose
-// server read the request's framing itself from ClientBody; SetProtocol with the decoded
-// request of the Route's protocol, which Filters read from
+// server read the request's framing itself from ClientBody, or LendBody with the
+// value of a message of a broker, which is in memory already; SetProtocol with the
+// decoded request of the Route's protocol, which Filters read from
 // filter.Exchange.Protocol; Outbound for the Forwarder, whose Excluder is the
 // request's gateway-added timer (Timer), so the Upstream layer excludes its
 // I/O; SetResponse or
@@ -47,7 +48,8 @@
 // Vars is the CEL activation of the current Phase: the pre-route variables
 // (request, source, now) and the Node's region from Begin, route from
 // SetRoute, consumer and auth from SetIdentity (Security and identity rule 2:
-// a second binding is filter.ErrSecondBinding), response and upstream from
+// a second binding is filter.ErrSecondBinding), or from Begin for a device that
+// signed in before it sent the request, response and upstream from
 // SetResponse, response with the code of an answer of the Node from
 // SetGenerated, and duration and the response.code of the outcome from SetFinal.
 //
@@ -79,11 +81,11 @@
 //
 // Bodies follow docs/architecture/02-configuration-model.md "Body buffering
 // and limits". The request body is the request's body.Request: gated by
-// PrepareBody or GateBody and readable in onRequestBody, onRoute and, as the input of
-// every attempt, in onUpstreamRequest. One whose beginning ReadPrefix read before
-// the Route was known is read whole on every Route, from that beginning on, and
-// the Policies of a Route that does not gate it get filter.ErrNotAvailable as for
-// a body that streams. The client response is gated within
+// PrepareBody, GateBody or LendBody and readable in onRequestBody, onRoute and, as the
+// input of every attempt, in onUpstreamRequest. One whose beginning ReadPrefix read before
+// the Route was known is read whole on every Route, from that beginning on, and one
+// that LendBody lends is whole as well: the Policies of a Route that does not gate it
+// get filter.ErrNotAvailable as for a body that streams. The client response is gated within
 // limits.maxResponseBodyBytes in onResponse, and a leg response in
 // onUpstreamResponseBody within the leg's filter.Leg.MaxBodyBytes (a
 // composition step's maxBodyBytes; 0 means limits.maxResponseBodyBytes),

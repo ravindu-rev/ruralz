@@ -12,4 +12,4 @@ Arguments:
 
 Flags:
   --help               Print this help
-  --language LANGUAGE  The PDK language: rust, go or typescript (csharp Planned (M4))
+  --language LANGUAGE  The PDK language: rust, go, typescript or csharp (csharp is experimental)

@@ -50,7 +50,7 @@ func hasLegPolicies(lc *snapshot.LegChain) bool {
 }
 
 // legRun runs one leg's Phases on its leg state; its methods are called
-// from the leg's goroutine only (snapshot.LegRun).
+// from one goroutine at a time (snapshot.LegRun).
 type legRun struct {
 	cursor
 	run   *Run
@@ -138,12 +138,16 @@ func (l *legRun) sign(ctx context.Context, p *snapshot.Policy, s filter.Signer) 
 	return l.settle(ctx, p, ph, r, span, l.e.clock.Since(t0), false, "")
 }
 
+// Drop implements snapshot.LegRun: the access record names no Policy for a
+// response that went to nobody, and no Quota is given back for it.
+func (l *legRun) Drop() { l.rs.DropShortCircuit() }
+
 // OnUpstreamResponseHeaders runs onUpstreamResponseHeaders for one attempt,
 // in the compiled (reverse) order. A Filter's Retry skips the rest of the
 // Phase for this attempt and returns retry true; the Upstream layer still
-// applies every other retry condition. A closed failure returns the leg's
-// replacement response (502 RZ-RT-012), which is final and triggers no
-// retry.
+// applies every other retry condition. A Filter's Respond or a closed failure
+// (502 RZ-RT-012) returns the leg's replacement response, which is final and
+// triggers no retry.
 func (l *legRun) OnUpstreamResponseHeaders(ctx context.Context, leg *filter.Leg) (retryAttempt bool, replacement *filter.Response) {
 	const ph = phase.OnUpstreamResponseHeaders
 	l.rs.SetLeg(leg)
@@ -164,8 +168,8 @@ func (l *legRun) OnUpstreamResponseHeaders(ctx context.Context, leg *filter.Leg)
 }
 
 // OnUpstreamResponseBody runs onUpstreamResponseBody once per leg; a
-// closed failure returns the leg's replacement response, and so does a
-// response body that could not be read to its end.
+// Filter's Respond or a closed failure returns the leg's replacement response,
+// and so does a response body that could not be read to its end.
 func (l *legRun) OnUpstreamResponseBody(ctx context.Context, leg *filter.Leg) *filter.Response {
 	const ph = phase.OnUpstreamResponseBody
 	l.rs.SetLeg(leg)
@@ -283,6 +287,9 @@ func (noLeg) OnUpstreamRequest(context.Context, *filter.Leg) *filter.Response { 
 
 // Sign does nothing: no Policy signs.
 func (noLeg) Sign(context.Context, *filter.Leg) *filter.Response { return nil }
+
+// Drop does nothing: no Policy made a response.
+func (noLeg) Drop() {}
 
 // OnUpstreamResponseHeaders does nothing.
 func (noLeg) OnUpstreamResponseHeaders(context.Context, *filter.Leg) (bool, *filter.Response) {

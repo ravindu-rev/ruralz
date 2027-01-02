@@ -148,28 +148,35 @@ spec: {dialect: ollama, baseUrl: "https://ollama.internal:11434"}
     tools: [{name: read_in, route: in, description: Reads it., inputSchemaFrom: openapi}]
 `
 	)
+	const source = "  eventSources: [{name: shop, upstream: broker, topics: [orders.created], group: billing}]\n"
 	for _, tc := range []struct {
 		name string
 		docs []string
 		want string // the reason of the only warning
+		// gateway is what the Gateway has beside its listener.
+		gateway string
 	}{
-		{"calls of gRPC clients", []string{upstream("cart", "grpc"), route("grpc: {service: shop.cart.v1.CartService}", to("cart"))}, "match.grpc has no OpenAPI operation"},
-		{"operations of GraphQL clients", []string{route("graphql: {operationType: query}", to("orders"))}, "match.graphql has no OpenAPI operation"},
-		{"messages of a topic", []string{route("topic: orders.created", to("orders"))}, "match.topic has no OpenAPI operation"},
-		{"WebSocket sessions", []string{upstream("feed", "websocket"), route("path: {exact: /feed}", to("feed"))}, `Upstream "feed" speaks websocket, not http`},
-		{"a GraphQL service", []string{upstream("graph", "graphql"), route("path: {exact: /graphql}", to("graph"))}, `Upstream "graph" speaks graphql, not http`},
-		{"the API of a model", []string{model, route("path: {exact: /v1/chat/completions}", to("writer"))}, `Upstream "writer" speaks ai, not http`},
-		{"an MCP Server", []string{policyDoc("tools", "ai.mcp", tools), route("path: {prefix: /mcp}", "  policies: [{name: tools}]\n")}, `ai.mcp Policy "tools" answers MCP messages, which have no OpenAPI operation`},
-		{"a prefix path", []string{route("path: {prefix: /v1}", to("orders"))}, "a prefix path has no OpenAPI path"},
-		{"a regex path", []string{route(`path: {regex: "/v[0-9]+"}`, to("orders"))}, "a regex path has no OpenAPI path"},
-		{"no path", []string{route("hosts: [out.shop.example]", to("orders"))}, "a Route without a path has no OpenAPI path"},
-		{"an exact path with a brace", []string{route(`path: {exact: "/v1/{id}"}`, to("orders"))}, "an exact path holding { or } has no OpenAPI path"},
-		{"a method that OpenAPI does not describe", []string{route("path: {exact: /cache}\n    methods: [PURGE]", to("orders"))}, "method PURGE has no OpenAPI operation"},
-		{"what an earlier Route has", []string{route("path: {exact: /in}\n    methods: [GET]", to("orders"))}, `GET /in is already exported by Route "in"`},
+		{name: "calls of gRPC clients", docs: []string{upstream("cart", "grpc"), route("grpc: {service: shop.cart.v1.CartService}", to("cart"))}, want: "match.grpc has no OpenAPI operation"},
+		{name: "operations of GraphQL clients", docs: []string{route("graphql: {operationType: query}", to("orders"))}, want: "match.graphql has no OpenAPI operation"},
+		{
+			name: "messages of a topic", gateway: source,
+			docs: []string{upstream("broker", "kafka"), route("topic: orders.created", "  eventSources: [shop]\n"+to("orders"))},
+			want: "match.topic has no OpenAPI operation",
+		},
+		{name: "WebSocket sessions", docs: []string{upstream("feed", "websocket"), route("path: {exact: /feed}", to("feed"))}, want: `Upstream "feed" speaks websocket, not http`},
+		{name: "a GraphQL service", docs: []string{upstream("graph", "graphql"), route("path: {exact: /graphql}", to("graph"))}, want: `Upstream "graph" speaks graphql, not http`},
+		{name: "the API of a model", docs: []string{model, route("path: {exact: /v1/chat/completions}", to("writer"))}, want: `Upstream "writer" speaks ai, not http`},
+		{name: "an MCP Server", docs: []string{policyDoc("tools", "ai.mcp", tools), route("path: {prefix: /mcp}", "  policies: [{name: tools}]\n")}, want: `ai.mcp Policy "tools" answers MCP messages, which have no OpenAPI operation`},
+		{name: "a prefix path", docs: []string{route("path: {prefix: /v1}", to("orders"))}, want: "a prefix path has no OpenAPI path"},
+		{name: "a regex path", docs: []string{route(`path: {regex: "/v[0-9]+"}`, to("orders"))}, want: "a regex path has no OpenAPI path"},
+		{name: "no path", docs: []string{route("hosts: [out.shop.example]", to("orders"))}, want: "a Route without a path has no OpenAPI path"},
+		{name: "an exact path with a brace", docs: []string{route(`path: {exact: "/v1/{id}"}`, to("orders"))}, want: "an exact path holding { or } has no OpenAPI path"},
+		{name: "a method that OpenAPI does not describe", docs: []string{route("path: {exact: /cache}\n    methods: [PURGE]", to("orders"))}, want: "method PURGE has no OpenAPI operation"},
+		{name: "what an earlier Route has", docs: []string{route("path: {exact: /in}\n    methods: [GET]", to("orders"))}, want: `GET /in is already exported by Route "in"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			files := exportBundle()
-			dir := writeBundle(t, map[string]string{"ruralz.yaml": files["ruralz.yaml"], "all.yaml": strings.Join(append(tc.docs, upstreamDoc(""), in), "---\n")})
+			dir := writeBundle(t, map[string]string{"ruralz.yaml": files["ruralz.yaml"] + tc.gateway, "all.yaml": strings.Join(append(tc.docs, upstreamDoc(""), in), "---\n")})
 			for _, format := range []string{"openapi", "postman"} {
 				r := run(t, "bundle", "export", format, dir)
 				if want := "warning: Route/out: " + tc.want + "\n"; r.code != command.ExitOK || r.stderr != want {
@@ -332,9 +339,14 @@ func TestExportArguments(t *testing.T) {
 // format exits 0, and openapi warns for the gRPC Route and the Route to
 // the ai Upstream of shop-bundle, the second host with a path of
 // mcp-gateway-bundle, the prefix Route of a2a-bundle, the MCP Server of
-// mcp-server-bundle, the Route of gRPC calls of transcoding-bundle and the Route of
-// graphql-bundle that serves GraphQL itself.
+// mcp-server-bundle, the Route of gRPC calls of transcoding-bundle, the Route of
+// graphql-bundle that serves GraphQL itself and the Route to the ai Upstream of
+// divided-quota-bundle.
 func TestExportExamples(t *testing.T) {
+	// The share of a divided Quota has no default, so it needs an Environment.
+	flags := map[string][]string{"multi-region/divided-quota-bundle": {
+		"--environments", filepath.Join(examplesDir, "multi-region", "control", "environments.yaml"), "--env", "prod-eu",
+	}}
 	for _, tc := range []struct {
 		dir, stderr string
 	}{
@@ -349,10 +361,12 @@ func TestExportExamples(t *testing.T) {
 		{"model-comparison-bundle", ""},
 		{"transcoding-bundle", "warning: Route/inventory-grpc: match.grpc has no OpenAPI operation\n"},
 		{"graphql-bundle", "warning: Route/shop-graph: Upstream \"products\" speaks graphql, not http\n"},
+		{"events-bundle", ""},
+		{"multi-region/divided-quota-bundle", "warning: Route/support-chat: Upstream \"llm\" speaks ai, not http\n"},
 	} {
-		dir := filepath.Join(examplesDir, tc.dir)
+		dir := filepath.Join(examplesDir, filepath.FromSlash(tc.dir))
 		for _, format := range []string{"openapi", "postman", "dot"} {
-			r := run(t, "bundle", "export", format, dir)
+			r := run(t, append([]string{"bundle", "export", format, dir}, flags[tc.dir]...)...)
 			want := tc.stderr
 			if format == "dot" {
 				want = ""

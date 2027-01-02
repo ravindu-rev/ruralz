@@ -1,18 +1,27 @@
 Usage: ruralz control join [FLAGS]
 
-Get a new replica's peer certificate.
+Get the peer certificate of a new replica or relay.
 
-Runs on a new replica's host before its first ruralz control serve, on a
-data directory that holds neither a replica nor an unfinished restore. It
-generates the replica's peer key there, redeems the one-time join token
-from --join-token-file at --peer, the token's peer by default, pinned to
-the token's peer CA fingerprint, and stores the certificate chain, the
-peer CA and the server ID the leader assigned. --advertise is the
-replica's own peer address, which its certificate names.
+Runs on the host of a new replica or regional relay before its first
+ruralz control serve, on a data directory that holds neither of them nor
+an unfinished restore. It generates the peer key there, redeems the
+one-time join token from --join-token-file at --peer, the token's peer by
+default, pinned to the token's peer CA fingerprint, and stores the
+certificate chain, the peer CA and the server ID the leader assigned.
+
+The token says what joins. --advertise of a replica is its own peer
+address, HOST:8092, which its certificate names. --advertise of a
+regional relay, Planned (M4: Multi-region), is the address of 8091 that
+its Nodes dial, which several relays may share. The command then prints
+the Clusters that the relay may serve.
+
+Where the process configuration that RURALZ_CONFIG names keeps the Control
+Store in PostgreSQL, no replica joins and the command refuses its token
+with RZ-CP-007: start the new replica with ruralz control serve.
 
 Flags:
-  --advertise HOST:8092   This replica's peer address (required)
-  --data-dir PATH         The new replica's data directory; default RURALZ_DATA_DIR
+  --advertise HOST:PORT   A replica's peer address, or the address that a relay's Nodes dial (required)
+  --data-dir PATH         The data directory of what joins; default RURALZ_DATA_DIR
   --help                  Print this help
   --join-token-file PATH  The one-time join token (required)
   --peer HOST:8092        The replica to redeem the token at; default the token's peer

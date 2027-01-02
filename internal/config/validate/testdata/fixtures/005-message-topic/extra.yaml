@@ -1,0 +1,109 @@
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: kafka-empty}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}], messaging: {topic: ""}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: kafka-slash}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}], messaging: {topic: orders/created}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: kafka-topic}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}], messaging: {topic: orders.created_v1-EU}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: mqtt-of-the-broker}
+spec: {protocol: mqtt, endpoints: [{address: "mqtt.shop.svc:1883"}], messaging: {topic: $SYS/uptime}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: mqtt-topic}
+spec: {protocol: mqtt, endpoints: [{address: "mqtt.shop.svc:1883"}], messaging: {topic: "devices/hall 7/state"}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: mqtt-wildcard}
+spec: {protocol: mqtt, endpoints: [{address: "mqtt.shop.svc:1883"}], messaging: {topic: devices/+/state}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: nats-of-the-server}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], messaging: {topic: $JS.API.INFO}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: nats-space}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], messaging: {topic: "orders created"}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: nats-subject}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], messaging: {topic: orders.created}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: nats-wildcard}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], messaging: {topic: orders.*}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: events-computed}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], messaging: {topicExpression: '"orders." + request.method'}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: events-of-a-step}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}]}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: events-only-read}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}], messaging: {acks: all}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: events-without-messaging}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}]}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: events-without-topic}
+spec: {protocol: mqtt, endpoints: [{address: "mqtt.shop.svc:1883"}], messaging: {retain: true}}
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: computed}
+spec:
+  match: {path: {prefix: /computed}}
+  upstreams: [{name: events-computed}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: empty}
+spec:
+  match: {path: {prefix: /empty}}
+  upstreams: [{name: kafka-empty}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: without-messaging-a}
+spec:
+  match: {path: {prefix: /without-messaging-a}}
+  upstreams: [{name: events-without-messaging, weight: 1}, {name: kafka-topic}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: without-messaging-b}
+spec:
+  match: {path: {prefix: /without-messaging-b}}
+  upstreams: [{name: events-without-messaging}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: without-topic}
+spec:
+  match: {path: {prefix: /without-topic}}
+  upstreams: [{name: events-without-topic}]

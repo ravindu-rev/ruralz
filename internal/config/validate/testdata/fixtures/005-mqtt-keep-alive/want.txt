@@ -1,0 +1,4 @@
+ruralz.yaml:24:23 error RZ-CFG-005 Gateway/edge spec.listeners[name=zero].mqtt.maxKeepAlive: listener "zero" has an mqtt.maxKeepAlive of 0s, and a keep alive of MQTT is a number of whole seconds, here from 1s to 65535s
+ruralz.yaml:30:23 error RZ-CFG-005 Gateway/edge spec.listeners[name=below].mqtt.maxKeepAlive: listener "below" has an mqtt.maxKeepAlive of 999ms, and a keep alive of MQTT is a number of whole seconds, here from 1s to 65535s
+ruralz.yaml:36:23 error RZ-CFG-005 Gateway/edge spec.listeners[name=fraction].mqtt.maxKeepAlive: listener "fraction" has an mqtt.maxKeepAlive of 1.5s, and a keep alive of MQTT is a number of whole seconds, here from 1s to 65535s
+ruralz.yaml:42:23 error RZ-CFG-005 Gateway/edge spec.listeners[name=above].mqtt.maxKeepAlive: listener "above" has an mqtt.maxKeepAlive of 18h12m16s, and a keep alive of MQTT is a number of whole seconds, here from 1s to 65535s

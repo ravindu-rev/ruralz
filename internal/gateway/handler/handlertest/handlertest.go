@@ -34,6 +34,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/router"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/routematch"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -53,7 +54,9 @@ type Route struct {
 	Match *v1alpha1.RouteMatch
 	// When is the compiled match.when, set with Match.When.
 	When expr.Program
-	// Listeners are the bound listeners; empty binds every listener.
+	// Listeners are the bound listeners, or the event sources of a Route with
+	// match.topic; empty binds every listener of its kind, those of MQTT for a
+	// Route with match.topic and those of HTTP for any other.
 	Listeners []string
 	// Forward answers the requests that reach the Upstream layer.
 	Forward snapshot.Forwarder
@@ -93,6 +96,8 @@ type Spec struct {
 	// Listeners are the client listeners; empty means one http listener
 	// named ListenerName.
 	Listeners []*snapshot.Listener
+	// EventSources are the event sources, whose messages run as requests.
+	EventSources []*snapshot.EventSource
 	// Routes are the Routes, indexed in order.
 	Routes []Route
 	// Limits are the effective limits; zero fields take DefaultLimits'.
@@ -119,8 +124,13 @@ type Spec struct {
 	Legs snapshot.LegRunner
 	// MirrorLegs sends the Routes' mirror legs; nil has none.
 	MirrorLegs snapshot.MirrorLegs
+	// Letters publishes the dead letters of the event sources; nil has none.
+	Letters snapshot.LetterLegs
 	// Rollout counts what the snapshot answers; nil counts nothing.
 	Rollout *rollout.Handle
+	// ConsumerDigests are the Digests of the Consumers, by which an open connection
+	// of a device knows its own again.
+	ConsumerDigests map[string]snapshot.Digest
 }
 
 // DefaultLimits returns the limits of a Spec that sets none.
@@ -137,9 +147,14 @@ func HTTPListener(name string) *snapshot.Listener {
 	return &snapshot.Listener{Name: name, Protocol: v1alpha1.ListenerProtocolHTTP, Port: 8080}
 }
 
+// MQTTListener returns an mqtt listener.
+func MQTTListener(name string) *snapshot.Listener {
+	return &snapshot.Listener{Name: name, Protocol: v1alpha1.ListenerProtocolMQTT, Port: 1883}
+}
+
 // Snapshot builds the snapshot s describes, with a compiled Router per
-// listener and fresh pins; it fails the test when a Router does not
-// compile.
+// listener and event source and fresh pins; it fails the test when a Router
+// does not compile.
 func Snapshot(t testing.TB, s Spec) *snapshot.Snapshot {
 	t.Helper()
 	lim := DefaultLimits()
@@ -177,14 +192,18 @@ func Snapshot(t testing.TB, s Spec) *snapshot.Snapshot {
 		Gateway:   snapshot.Gateway{AdminPort: 9901, TrustedProxies: s.TrustedProxies, Limits: lim, TraceSampling: s.TraceSampling, AccessLogWhen: s.AccessLogWhen},
 		Listeners: listeners,
 		Routers:   map[string]snapshot.Router{},
-		Metrics:   s.Metrics,
-		LegChains: map[string]*snapshot.LegChain{},
-		Pins:      snapshot.NewPins(1),
+
+		EventSources: map[string]*snapshot.EventSource{},
+		Metrics:      s.Metrics,
+		LegChains:    map[string]*snapshot.LegChain{},
+		Pins:         snapshot.NewPins(1),
+
+		ConsumerDigests: s.ConsumerDigests,
 	}
 	if s.StateStore != nil {
 		snap.StateStore = s.StateStore
 	}
-	snap.Validated, snap.Legs, snap.MirrorLegs, snap.Rollout = s.Validated, s.Legs, s.MirrorLegs, s.Rollout
+	snap.Validated, snap.Legs, snap.MirrorLegs, snap.Letters, snap.Rollout = s.Validated, s.Legs, s.MirrorLegs, s.Letters, s.Rollout
 	bound := map[string][]router.Route{}
 	for i := range s.Routes {
 		r := &s.Routes[i]
@@ -214,8 +233,11 @@ func Snapshot(t testing.TB, s Spec) *snapshot.Snapshot {
 		snap.Routes = append(snap.Routes, rt)
 		names := r.Listeners
 		if len(names) == 0 {
+			topics := r.Match != nil && r.Match.Topic != ""
 			for _, l := range listeners {
-				names = append(names, l.Name)
+				if hub.TakesDevices(l.Protocol) == topics {
+					names = append(names, l.Name)
+				}
 			}
 		}
 		for _, n := range names {
@@ -223,13 +245,32 @@ func Snapshot(t testing.TB, s Spec) *snapshot.Snapshot {
 		}
 	}
 	for _, l := range listeners {
+		if hub.TakesDevices(l.Protocol) {
+			snap.Routers[l.Name] = topics(t, l.Name, routematch.SlashLevels, bound[l.Name])
+			continue
+		}
 		rr, err := router.Compile(l.Hostnames, bound[l.Name])
 		if err != nil {
 			t.Fatalf("handlertest: compile the Router of %s: %v", l.Name, err)
 		}
 		snap.Routers[l.Name] = rr
 	}
+	for _, e := range s.EventSources {
+		snap.EventSources[e.Name] = e
+		snap.Routers[e.Name] = topics(t, e.Name, routematch.LevelSeparator(e.Protocol), bound[e.Name])
+	}
 	return snap
+}
+
+// topics compiles the Router of the messages that come by name, whose topics have levels
+// that sep separates.
+func topics(t testing.TB, name string, sep byte, routes []router.Route) snapshot.Router {
+	t.Helper()
+	r, err := router.CompileTopics(sep, routes)
+	if err != nil {
+		t.Fatalf("handlertest: compile the Router of %s: %v", name, err)
+	}
+	return r
 }
 
 // Chain compiles client Policies, given in request order, and leg Policies
@@ -354,6 +395,8 @@ type Conn struct {
 	CertRequested bool
 	// MetricsV are the listener handles at accept.
 	MetricsV *emit.ListenerMetrics
+	// MQTTV is what the listener served devices with then, nil for a listener of HTTP.
+	MQTTV *snapshot.ListenerMQTT
 
 	seq   atomic.Uint32
 	cache filter.ConnCache
@@ -381,6 +424,9 @@ func (c *Conn) ClientCertRequested() bool { return c.CertRequested }
 
 // Metrics returns MetricsV.
 func (c *Conn) Metrics() *emit.ListenerMetrics { return c.MetricsV }
+
+// MQTT returns MQTTV.
+func (c *Conn) MQTT() *snapshot.ListenerMQTT { return c.MQTTV }
 
 // NextRequest numbers the connection's requests from 0.
 func (c *Conn) NextRequest() uint32 { return c.seq.Add(1) - 1 }
@@ -433,6 +479,11 @@ func (t *Tracer) StartServer(ctx context.Context, d *emit.Decision, method strin
 	return t.start(ctx, &Span{Kind: "server", Name: method, Server: a, Sampled: d.Sampled, ID: d.ServerSpanID, Parent: d.ParentSpanID})
 }
 
+// StartMessage implements emit.Tracer.
+func (t *Tracer) StartMessage(ctx context.Context, d *emit.Decision, a emit.MessageAttrs) (context.Context, emit.Span) {
+	return t.start(ctx, &Span{Kind: "message", Name: catalog.SpanProcess, Message: a, Sampled: d.Sampled, ID: d.ServerSpanID, Parent: d.ParentSpanID})
+}
+
 // StartRouteMatch implements emit.Tracer.
 func (t *Tracer) StartRouteMatch(ctx context.Context) (context.Context, emit.Span) {
 	return t.start(ctx, &Span{Kind: "match", Name: catalog.SpanRouteMatch})
@@ -479,13 +530,14 @@ func (t *Tracer) add(s *Span) {
 	t.spans = append(t.spans, s)
 }
 
-// Spans returns the spans started so far, of kind when it is not empty.
+// Spans returns the spans started so far, of kind when it is not empty, without those
+// of an attempt of a message that was none.
 func (t *Tracer) Spans(kind string) []*Span {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	var out []*Span
 	for _, s := range t.spans {
-		if kind == "" || s.Kind == kind {
+		if (kind == "" || s.Kind == kind) && !s.gone() {
 			out = append(out, s)
 		}
 	}
@@ -504,10 +556,13 @@ type Span struct {
 	Kind, Name string
 	Server     emit.ServerAttrs
 	Upstream   emit.UpstreamAttrs
+	Message    emit.MessageAttrs
 	Sampled    bool
-	// ID and Parent are the span IDs of a server span's decision.
+	// ID and Parent are the span IDs of the decision of a server span or of one of a
+	// message.
 	ID, Parent [8]byte
-	// Under is the span that this one began in, and nil for a server span.
+	// Under is the span that this one began in, and nil for a server span and one of a
+	// message.
 	Under *Span
 
 	mu     sync.Mutex
@@ -518,6 +573,8 @@ type Span struct {
 	// Error is the error.type with which it ended.
 	Error string
 	Ended bool
+	// Discarded says that the attempt of a message was none.
+	Discarded bool
 	// System, Input and Output are its text, as far as it has one, whose memory it
 	// has given back.
 	System, Input, Output string
@@ -526,7 +583,10 @@ type Span struct {
 	awaits  bool
 }
 
-var _ emit.ContentSpan = (*Span)(nil)
+var (
+	_ emit.ContentSpan = (*Span)(nil)
+	_ emit.MessageSpan = (*Span)(nil)
+)
 
 // SetAttr implements emit.Span. An attribute that comes behind the end fails loudly,
 // for it is lost.
@@ -610,6 +670,30 @@ func (s *Span) End(status int, code, errorType string) {
 	}
 	s.Status, s.Code, s.Error, s.Ended = status, code, errorType, true
 	s.finish()
+}
+
+// Discard implements emit.MessageSpan; one of an attempt that is never none, and one
+// that has ended, fails loudly.
+func (s *Span) Discard() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Ended || !s.Message.Tentative {
+		panic("handlertest: a span is discarded that has ended, or whose attempt is one")
+	}
+	s.Ended, s.Discarded = true, true
+}
+
+// gone reports whether s is below the span of an attempt that was none, or is that.
+func (s *Span) gone() bool {
+	for ; s != nil; s = s.Under {
+		s.mu.Lock()
+		gone := s.Discarded
+		s.mu.Unlock()
+		if gone {
+			return true
+		}
+	}
+	return false
 }
 
 // Attr returns the attribute key.

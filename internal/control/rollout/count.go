@@ -68,7 +68,7 @@ func (t *Term) count(ctx context.Context, cluster string) error {
 			able++
 		}
 	}
-	steady := !t.now.Before(t.steady().Add(ReconnectGrace))
+	steady := !t.now.Before(t.steady(cluster).Add(ReconnectGrace))
 	c := t.change()
 	qualified := map[string]bool{}
 	for _, h := range t.st.qualified.under(cluster) {

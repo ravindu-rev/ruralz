@@ -462,7 +462,7 @@ func TestChunkSubscribers(t *testing.T) {
 
 // TestUpstreamRefusals covers the Upstreams step 10 refuses: a hashKey,
 // retryOn or failureWhen the snapshot's Builder refuses is a finding at
-// its field, and an Upstream the Upstream layer refuses (upstream.Check),
+// its field, and an Upstream the Upstream layer refuses (upstream.Manager.Check),
 // such as a client certificate that does not pair with its key, is one at
 // its spec; every refusal is reported and the Upstream set stays
 // uncompiled, so no runtime opens.

@@ -98,14 +98,27 @@ func (u *Upstream) mirrorCall(deadline time.Time, stripe emit.Stripe, headers fu
 }
 
 // framed returns the client's message as the call carries it: the GetBody of a
-// call.
+// call, and that of a hedge as long as its leg lasts.
 func (ls *legState) framed() (io.ReadCloser, error) {
+	if r := ls.race; r != nil {
+		return r.lent.open(ls.frame)
+	}
+	return ls.frame()
+}
+
+// frame frames the client's message.
+func (ls *legState) frame() (io.ReadCloser, error) {
 	return clientbody.Framed(ls.body.Buffered()), nil
 }
 
 // headers records that the response headers of a unary call came: its Endpoint is
-// alive, whatever the call still takes.
+// alive, whatever the call still takes, and a hedge has no more to win.
 func (c *grpcCall) headers() {
+	if r := c.ls.race; r != nil {
+		r.headers(c.tracked)
+		return
+	}
+	c.ls.answering()
 	if c.tracked {
 		c.ls.ha.Headers(c.ls.now())
 	}

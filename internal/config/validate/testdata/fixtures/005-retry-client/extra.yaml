@@ -1,0 +1,52 @@
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: kafka}
+spec:
+  protocol: kafka
+  endpoints: [{address: "a.shop.svc:8080"}]
+  messaging: {topic: orders}
+  retries: {attempts: 5, backoff: {base: 20ms}, budget: {min: 4}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: kafka-others}
+spec:
+  protocol: kafka
+  endpoints: [{address: "a.shop.svc:8080"}]
+  messaging: {topic: orders}
+  retries: {backoff: {max: 0s}, budget: {percent: 0, min: 0}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: kafka-defaults}
+spec:
+  protocol: kafka
+  endpoints: [{address: "a.shop.svc:8080"}]
+  messaging: {topic: orders}
+  retries: {backoff: {base: 25ms, max: 250ms}, budget: {percent: 20, min: 3}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: nats}
+spec:
+  protocol: nats
+  endpoints: [{address: "a.shop.svc:8080"}]
+  messaging: {topic: orders}
+  retries: {backoff: {base: 20ms, max: 1s}, budget: {percent: 50, min: 4}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: mqtt}
+spec:
+  protocol: mqtt
+  endpoints: [{address: "a.shop.svc:8080"}]
+  messaging: {topic: orders}
+  retries: {backoff: {base: 20ms, max: 1s}, budget: {percent: 50, min: 4}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: websocket}
+spec:
+  protocol: websocket
+  endpoints: [{address: "a.shop.svc:8080"}]
+  retries: {backoff: {base: 20ms, max: 1s}, budget: {percent: 50, min: 4}}

@@ -54,7 +54,8 @@ var ErrPlace = errors.New("pipeline: an x-ruralz-cel field maps to no CEL place"
 // effective chain runs: the Gateway, Route or Upstream whose spec.policies
 // holds it, its position there, its location, the Phases the Policy runs
 // in at its scope, and whether every Route whose chain runs it decodes its
-// request for one ai Upstream (decodesAI), so the Policy may read ai.
+// request for one ai Upstream (decodesAI), so the Policy may read ai. Or it
+// is the mqtt.authentication of a listener (signIns).
 type attachment struct {
 	holder tree.ID
 	index  int
@@ -88,14 +89,44 @@ func decodesAI(b *hub.Bundle, name string) bool {
 	return ok && u.Spec.Protocol == v1alpha1.UpstreamProtocolAI
 }
 
+// signIns calls add for the Policy that signs the devices of a listener in,
+// its mqtt.authentication, of each listener of the Gateway gw that has one of a
+// type that can. It runs as one attached to the Gateway would, in
+// onRequestHeaders alone, and its place is before spec.policies
+// (docs/architecture/07-multi-protocol.md "Sign-in").
+func signIns(b *hub.Bundle, gw *hub.Resource, files *tree.FileTable, add func(policy string, a attachment)) {
+	g, ok := hub.Object[v1alpha1.Gateway](gw)
+	if !ok || g == nil {
+		return
+	}
+	for i, l := range g.Spec.Listeners {
+		if l.MQTT == nil || !hub.TakesDevices(l.Protocol) {
+			continue
+		}
+		p, ok := b.Policy(l.MQTT.Authentication)
+		if !ok || !hub.SignsIn(p.Spec.Type) {
+			continue
+		}
+		at := diag.Path{diag.Field("spec"), diag.Field("listeners"), diag.Keyed("name", l.Name), diag.Field("mqtt"), diag.Field("authentication")}
+		add(p.Metadata.Name, attachment{
+			holder: gw.ID, index: i - len(g.Spec.Listeners), ref: locatePath(files, gw, at),
+			scope: phase.ScopeGateway, phases: phase.Of(phase.OnRequestHeaders),
+		})
+	}
+}
+
 // attachmentsOf returns, by Policy name, the attaching PolicyRefs of every
 // Policy that some Route's effective chain runs, in canonical order: a
-// Gateway PolicyRef once, however many Routes inherit it.
-func attachmentsOf(b *hub.Bundle, chains map[string]*hub.Chain) map[string][]attachment {
+// Gateway PolicyRef once, however many Routes inherit it. A Policy that signs
+// the devices of a listener in runs too, whether a chain has it or not. files
+// locates the field that names it; nil is for a caller that reports none.
+func attachmentsOf(b *hub.Bundle, chains map[string]*hub.Chain, files *tree.FileTable) map[string][]attachment {
 	var gateway tree.ID
+	out := map[string][]attachment{}
 	for _, r := range b.Resources() {
 		if r.Kind == v1alpha1.KindGateway {
 			gateway = r.ID
+			signIns(b, r, files, func(policy string, a attachment) { out[policy] = append(out[policy], a) })
 			break
 		}
 	}
@@ -106,7 +137,6 @@ func attachmentsOf(b *hub.Bundle, chains map[string]*hub.Chain) map[string][]att
 	// seen holds the index of each PolicyRef among its Policy's
 	// attachments.
 	seen := map[key]int{}
-	out := map[string][]attachment{}
 	add := func(e hub.Entry, holder tree.ID, ai bool) {
 		k := key{holder: holder, index: e.Position}
 		if i, ok := seen[k]; ok {
@@ -176,45 +206,65 @@ func (g siteGroup) site(place expr.PlaceID, t v1alpha1.PolicyType, result expr.R
 // (docs/architecture/02-configuration-model.md "Allowed places",
 // "Variables", "Limits"). It is immutable but for its cache once built.
 type celStage struct {
-	p        *Pipeline
-	b        *hub.Bundle
-	files    *tree.FileTable
-	text     func(tree.FileID) ([]byte, bool)
-	attached map[string][]attachment
-	sites    sites
-	cache    sync.Map
+	p     *Pipeline
+	b     *hub.Bundle
+	files *tree.FileTable
+	text  func(tree.FileID) ([]byte, bool)
+	// levels are the schema levels the run renders at (Request.Levels), and
+	// isCanonical says that it reads canonical content, which a later release
+	// may have written.
+	levels      map[string]int
+	isCanonical bool
+	attached    map[string][]attachment
+	sites       sites
+	cache       sync.Map
 }
 
 // celResult is what stage J found in one resource.
 type celResult struct {
 	ds   diag.List
 	uses []hub.CELUse
-	err  error
+	// level is the highest schema level of a variable its expressions read.
+	level int
+	err   error
+}
+
+// expressions is what stage J found in a Bundle.
+type expressions struct {
+	// uses holds every expression with its site (hub.Validated.CEL).
+	uses []hub.CELUse
+	// level is the highest schema level of a variable an expression reads, in
+	// the hub's field set; 0 when each has been there from the level of its
+	// field on.
+	level int
+	// ds holds the findings of each resource, in canonical order.
+	ds []diag.List
 }
 
 // compileCEL runs stage J on b, whose effective chains are chains, on the
-// worker pool: one unit per resource. It returns every expression with its
-// site (hub.Validated.CEL), the findings of each resource in canonical
-// order, and an error for ctx or a fault of the release (ErrPlace, or a
-// Policy type the registry does not list).
-func (p *Pipeline) compileCEL(ctx context.Context, b *hub.Bundle, chains map[string]*hub.Chain, files *tree.FileTable, text func(tree.FileID) ([]byte, bool)) ([]hub.CELUse, []diag.List, error) {
-	j := &celStage{p: p, b: b, files: files, text: text, attached: attachmentsOf(b, chains)}
+// worker pool: one unit per resource. text reads the files of in. The error is
+// for ctx or a fault of the release (ErrPlace, or a Policy type the registry
+// does not list).
+func (p *Pipeline) compileCEL(ctx context.Context, b *hub.Bundle, chains map[string]*hub.Chain, in input, text func(tree.FileID) ([]byte, bool)) (*expressions, error) {
+	j := &celStage{
+		p: p, b: b, files: in.files, text: text, levels: in.levels, isCanonical: in.isCanonical, attached: attachmentsOf(b, chains, in.files),
+	}
 	j.sites = sites{cel: p.cel, reg: p.reg, cache: &j.cache}
 	rs := b.Resources()
 	out := make([]celResult, len(rs))
 	if err := p.parallel(ctx, len(rs), func(w *worker, i int) { out[i] = j.resource(w, rs[i]) }); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	var uses []hub.CELUse
-	ds := make([]diag.List, len(rs))
+	all := &expressions{ds: make([]diag.List, len(rs))}
 	for i := range out {
 		if out[i].err != nil {
-			return nil, nil, out[i].err
+			return nil, out[i].err
 		}
-		uses = append(uses, out[i].uses...)
-		ds[i] = out[i].ds
+		all.uses = append(all.uses, out[i].uses...)
+		all.level = max(all.level, out[i].level)
+		all.ds[i] = out[i].ds
 	}
-	return uses, ds, nil
+	return all, nil
 }
 
 // frame is what the walk of one resource knows about a position: the
@@ -305,7 +355,8 @@ func (j *celStage) fields(r *hub.Resource, ptype v1alpha1.PolicyType, visit func
 			// Free content holds no x-ruralz-cel field.
 			return schemaidx.ErrSkipChildren
 		}
-		if c.Info.Keywords().CEL == nil || c.Node == nil || c.Node.Kind != tree.KindString || c.Node.Text == "" {
+		k := c.Info.Keywords()
+		if k.CEL == nil || c.Node == nil || c.Node.Kind != tree.KindString || c.Node.Text == "" {
 			return nil
 		}
 		path := c.Path()
@@ -313,13 +364,14 @@ func (j *celStage) fields(r *hub.Resource, ptype v1alpha1.PolicyType, visit func
 		if !ok {
 			return fmt.Errorf("%w: %s %s", ErrPlace, r.ID, path)
 		}
-		return visit(field{r: r, path: path, node: c.Node, loc: j.location(r, fr.best)}, place)
+		return visit(field{r: r, path: path, node: c.Node, loc: j.location(r, fr.best), since: k.SinceVariables}, place)
 	})
 }
 
 // hotKey adds the RZ-CFG-043 warnings of ratelimit Policy r: without
 // localOnly, a config.key that is absent or whose compiled program reads
-// no variable sends every request of a limit to one State Store shard, so
+// no variable but region, which is one text on every request of a Node,
+// sends every request of a limit to one State Store shard, so
 // each limits[] entry above hotKeyRate requests per second is a warning
 // at that entry (configuration model, RZ-CFG-043). The key compiles at
 // the first of the Policy's sites, groups, when it has any; a key that
@@ -346,7 +398,7 @@ func (j *celStage) hotKey(w *worker, out *celResult, r *hub.Resource, groups []s
 		}
 		prg, _ := j.p.cel.NewBuilder(nil, expr.InputCaps{}).Compile(site, cfg.Key)
 		w.yield()
-		if prg == nil || prg.Refs().Vars != 0 {
+		if prg == nil || prg.Refs().Vars&^expr.VarRegion != 0 {
 			return
 		}
 	}
@@ -380,14 +432,16 @@ func aboveRate(requests int64, window time.Duration, perSecond uint64) bool {
 	return lhsHi > rhsHi || (lhsHi == rhsHi && lhsLo > rhsLo)
 }
 
-// field is one CEL expression: its resource, path, node and the location
+// field is one CEL expression: its resource, path, node, the location
 // of the field, or of its nearest authored ancestor when a default wrote
-// it.
+// it, and the schema level of each variable that a later level gave it, in the
+// hub's field set.
 type field struct {
-	r    *hub.Resource
-	path diag.Path
-	node *tree.Node
-	loc  diag.Location
+	r     *hub.Resource
+	path  diag.Path
+	node  *tree.Node
+	loc   diag.Location
+	since map[string]int
 }
 
 // use returns the hub.CELUse of f at site.
@@ -434,13 +488,15 @@ func (j *celStage) single(w *worker, out *celResult, f field, site expr.Site) {
 		seen[k] = true
 		out.ds = append(out.ds, j.diagnostic(f, is, nil))
 	}
+	j.variables(w, out, f, []expr.Site{site})
 	out.uses = append(out.uses, f.use(site))
 }
 
-// perAttachment compiles a field of a Policy some Route's chain runs once
-// per site of its attachments, and reports each distinct issue once, with
-// each attaching PolicyRef whose site yields it as a related location in
-// canonical order (configuration model, "Diagnostics and source map").
+// perAttachment compiles a field of a Policy that some Route's chain runs,
+// or that signs devices in, once per site of its attachments, and reports
+// each distinct issue once, with each attaching PolicyRef whose site yields
+// it as a related location in canonical order (configuration model,
+// "Diagnostics and source map").
 func (j *celStage) perAttachment(w *worker, out *celResult, f field, groups []siteGroup, place expr.PlaceID, t v1alpha1.PolicyType) {
 	type found struct {
 		is   expr.Issue
@@ -449,13 +505,15 @@ func (j *celStage) perAttachment(w *worker, out *celResult, f field, groups []si
 	var all []found
 	index := map[issueKey]int{}
 	result := entryResult(f.r, place, f.path)
+	at := make([]expr.Site, 0, len(groups))
 	for _, g := range groups {
 		site := g.site(place, t, result)
+		at = append(at, site)
 		for _, is := range j.check(w, site, f.node.Text) {
 			k := keyOf(is)
-			if at, ok := index[k]; ok {
-				joinHint(&all[at].is, is, place)
-				all[at].refs = append(all[at].refs, g.refs...)
+			if i, ok := index[k]; ok {
+				joinHint(&all[i].is, is, place)
+				all[i].refs = append(all[i].refs, g.refs...)
 				continue
 			}
 			index[k] = len(all)
@@ -472,18 +530,25 @@ func (j *celStage) perAttachment(w *worker, out *celResult, f field, groups []si
 		}
 		out.ds = append(out.ds, j.diagnostic(f, fd.is, related))
 	}
+	j.variables(w, out, f, at)
 }
 
-// everyScope compiles a field of a Policy no Route's chain runs at every
-// scope its type allows, and reports only the issues every one of those
-// sites raises, so an expression some attachment would accept is never
-// refused (configuration model, "Variables"). Such a field never runs, so
-// it is not listed in hub.Validated.CEL.
+// everyScope compiles a field of a Policy nothing runs at every scope its
+// type allows, and reports only the issues every one of those sites
+// raises, so an expression some attachment would accept is never refused
+// (configuration model, "Variables"). Such a field never runs, so it is not
+// listed in hub.Validated.CEL, but a Node compiles it as here, so the variables
+// it reads count for the level of the Revision.
 func (j *celStage) everyScope(w *worker, out *celResult, f field, groups []siteGroup, place expr.PlaceID, t v1alpha1.PolicyType) {
 	var common []expr.Issue
 	result := entryResult(f.r, place, f.path)
+	at := make([]expr.Site, len(groups))
 	for i, g := range groups {
-		iss := j.check(w, g.site(place, t, result), f.node.Text)
+		at[i] = g.site(place, t, result)
+	}
+	j.variables(w, out, f, at)
+	for i, site := range at {
+		iss := j.check(w, site, f.node.Text)
 		if i == 0 {
 			seen := map[issueKey]bool{}
 			for _, is := range iss {
@@ -515,13 +580,14 @@ func (j *celStage) everyScope(w *worker, out *celResult, f field, groups []siteG
 }
 
 // groups returns the site groups of Policy r. attached is true when some
-// Route's effective chain runs it: one group per distinct site of its
-// attachments, in the canonical order of their first PolicyRef. Otherwise
-// there is one group per scope its type allows, with the Phases it would
-// run in there (its declared Phases when its config subscribes it to
-// none), on a Route with an ai Upstream, where it may read every variable
-// it could anywhere, and a single group without a scope when no scope
-// allows it, as for a plugin Policy whose Plugin's Phases fit no leg.
+// Route's effective chain runs it, or a listener signs devices in with it:
+// one group per distinct site of its attachments, in the canonical order of
+// their first PolicyRef. Otherwise there is one group per scope its type
+// allows, with the Phases it would run in there (its declared Phases when
+// its config subscribes it to none), on a Route with an ai Upstream, where
+// it may read every variable it could anywhere, and a single group without
+// a scope when no scope allows it, as for a plugin Policy whose Plugin's
+// Phases fit no leg.
 func (j *celStage) groups(r *hub.Resource, p *v1alpha1.Policy) (gs []siteGroup, attached bool, err error) {
 	add := func(scope phase.Scope, phases phase.Set, ai bool, ref *attachment) {
 		first, _ := phases.First()
@@ -602,20 +668,25 @@ func (j *celStage) check(w *worker, site expr.Site, src string) []expr.Issue {
 // (placeIn); otherwise at the field, and its message then ends with
 // "at L:C", the line and column within the expression. An issue without a
 // position, such as the cost ceiling, sits at the field.
+//
+// A name the site does not have is RZ-CFG-024 in canonical content: every
+// expression of it compiled in the release that wrote it, so the name is of a
+// later one.
 func (j *celStage) diagnostic(f field, is expr.Issue, related []diag.Related) diag.Diagnostic {
 	d := diag.Diagnostic{
 		Code: cmp.Or(is.Code, CodeCEL), Severity: diag.SeverityError, Location: f.loc,
 		Resource: f.r.ResourceID(), Path: f.path, Message: is.Message, Hint: is.Hint, Related: related,
 	}
-	if is.Offset < 0 {
-		return d
+	if is.Offset >= 0 {
+		if loc, ok := placeIn(j.files, j.text, f.r, f.node, is.Offset); ok {
+			d.Location = loc
+		} else if is.Line > 0 {
+			d.Message += " at " + strconv.Itoa(is.Line) + ":" + strconv.Itoa(is.Column)
+		}
 	}
-	if loc, ok := placeIn(j.files, j.text, f.r, f.node, is.Offset); ok {
-		d.Location = loc
-		return d
-	}
-	if is.Line > 0 {
-		d.Message += " at " + strconv.Itoa(is.Line) + ":" + strconv.Itoa(is.Column)
+	if j.isCanonical && is.Undeclared {
+		d.Code, d.Hint = CodeNewer, ""
+		d.Message += ", unknown to " + j.p.hub.APIVersion() + " at schema level " + strconv.Itoa(j.p.hub.Level()) + "; the content comes from a newer release"
 	}
 	return d
 }

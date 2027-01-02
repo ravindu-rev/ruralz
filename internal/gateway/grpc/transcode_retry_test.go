@@ -15,8 +15,9 @@ import (
 )
 
 // TestTranscodedRetries: retryOn has the method of the client's request, so by default a
-// call goes out again after UNAVAILABLE when that is one to repeat, and the HTTP status
-// that the gRPC status becomes, with that beside it. Every attempt carries the message
+// call without a level goes out again after UNAVAILABLE when that is one to repeat
+// (TestRepeatedCalls has those with a level), and the HTTP status that the gRPC status
+// becomes, with that beside it. Every attempt carries the message
 // (docs/architecture/09-traffic-management-and-resilience.md "Retries").
 func TestTranscodedRetries(t *testing.T) {
 	var got notes

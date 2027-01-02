@@ -1,0 +1,1 @@
+ruralz.yaml:23:25 error RZ-CFG-005 Gateway/edge spec.listeners[name=cleartext].mqtt.authentication: listener "cleartext" has protocol mqtt, without TLS, so the auth.mtls Policy "partner-mtls" never gets a client certificate (use protocol mqtts, or a Policy of type auth.jwt, auth.api-key or auth.basic) (type set in extra.yaml:5:9)

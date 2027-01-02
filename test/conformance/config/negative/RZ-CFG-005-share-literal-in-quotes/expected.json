@@ -1,0 +1,22 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "consumers/partner-acme.yaml",
+    "line": 13,
+    "column": 14,
+    "resource": {
+      "kind": "Consumer",
+      "name": "partner-acme"
+    },
+    "path": [
+      "spec",
+      "quotas",
+      {
+        "name": "daily-requests"
+      },
+      "limit"
+    ],
+    "message": "must be an integer, not a string"
+  }
+]

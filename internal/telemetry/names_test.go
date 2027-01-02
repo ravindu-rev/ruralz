@@ -13,23 +13,28 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/testkit/otlpsink"
 )
 
 var update = flag.Bool("update", false, "rewrite the golden files under testdata")
 
-// fixedShape is the registry of the name identity gate: two listeners,
-// three Routes (one cached, one with GraphQL sessions, one an AI Route with a
-// Semantic Cache), two Upstreams and Policies at each scope, so that every
-// family has a series.
+// fixedShape is the registry of the name identity gate: two listeners for
+// requests and one for devices, an event source that reads from NATS, three Routes (one
+// cached, one with GraphQL sessions, one an AI Route with a Semantic Cache), two
+// Upstreams and Policies at each scope, so that every family has a series.
 func fixedShape() emit.Shape {
 	mini := emit.AICallShape{Provider: "openai-prod", Model: "gpt-4.1-mini", Currency: "USD"}
 	claude := emit.AICallShape{Provider: "anthropic-prod", Model: "claude-sonnet-4-5", Currency: "USD"}
 	return emit.Shape{
-		Listeners: []string{"http", "https"},
+		Listeners: []string{"http", "https", "devices", "events"},
 		Routes:    []string{"orders", "stock", "users"},
-		Upstreams: []string{"orders-v1", "stock-v1"},
+		Upstreams: []string{"orders-v1", "stock-v1", "order-events"},
+		Brokers:   []emit.BrokerShape{{Upstream: "order-events", Fetches: true}},
+
+		DeviceListeners: []string{"devices"},
+		EventSources:    []emit.EventSourceShape{{Name: "events", Protocol: emit.ProtoNATS}},
 		Policies: []emit.PolicyShape{
 			{Name: "cors-default", Type: "cors", Scopes: phase.Scopes(phase.ScopeGateway), Phases: phase.Of(phase.OnRequestHeaders, phase.OnResponse), Gateway: true},
 			{Name: "jwt-default", Type: "auth.jwt", Scopes: phase.Scopes(phase.ScopeGateway), Phases: phase.Of(phase.OnRequestHeaders), Codes: []string{"RZ-AUTH-001"}, Gateway: true},
@@ -92,6 +97,7 @@ func TestMetricNamesMatchAcrossExports(t *testing.T) {
 	r.Meter().Node().NodeResponses.Inc(0, "RZ-RT-006")
 	plan.Policy("tenant").Plugin.Failures.Inc(0, "RZ-PLG-001")
 	plan.Policy("tenant").Plugin.GuestEvents.Add(0, "seen", 1)
+	plan.Listener("events").Source.Lag.Set(3)
 	applyEndpoint(t, r, cleartext(sink), nil)
 
 	scrapeAfter(t, r)
@@ -110,6 +116,11 @@ func TestMetricNamesMatchAcrossExports(t *testing.T) {
 	}
 	if !slices.Equal(omNames, otlp) {
 		t.Errorf("OpenMetrics and OTLP names differ:\nonly OpenMetrics: %v\nonly OTLP: %v", diff(omNames, otlp), diff(otlp, omNames))
+	}
+	for _, body := range []string{text, om} {
+		if want := "# HELP " + catalog.IngressLagMessages + " " + catalog.Help(catalog.IngressLagMessages) + "\n"; !strings.Contains(body, want) {
+			t.Errorf("/metrics does not have the line %q", want)
+		}
 	}
 	got := strings.Join(otlp, "\n") + "\n"
 	path := filepath.Join("testdata", "metric_names.golden")

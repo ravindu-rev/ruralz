@@ -53,6 +53,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
@@ -196,8 +197,11 @@ type Holder struct {
 	live     []*tracked // activation order, oldest first; the active one last
 	closed   bool
 	degraded bool
-	tasks    int
+	tasks    int           // the goroutines that startTaskLocked started
 	changed  chan struct{} // closed and replaced on every state change
+
+	// faults has the panics of the tasks.
+	faults goroutine.Group
 
 	// pings are the Ping calls waiting for the next pass of Run or Close.
 	pingMu sync.Mutex

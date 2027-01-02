@@ -119,7 +119,7 @@ func loads(tb testing.TB) []load {
 		return `{"id":"c1","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":` +
 			quote(content) + `},"finish_reason":"stop"}]}`
 	}
-	s, gemini, messages := chatSurface(), geminiSurface(), named("Messages")
+	s, gemini, messages, facade := chatSurface(), geminiSurface(), named("Messages"), named("the façade, Responses")
 	// think is a stream with the text as a signed thinking in n pieces.
 	think := func(text string, n int) []string {
 		return thinking(thoughts(pieces(text, n)...), []string{"a " + secret}, nil)
@@ -197,6 +197,13 @@ func loads(tb testing.TB) []load {
 			"a thinking in one event":            think(long, 1),
 		} {
 			add("a stream of "+name, load{s: messages, events: payloads})
+		}
+		// What an answer repeats of its request is read past.
+		add("an answer that repeats its request", load{s: facade, answer: repeating(matches, strings.ReplaceAll(facade.answer, "@", "a "+secret))[0]})
+		for name, instructions := range map[string]string{"long instructions": long, "instructions of matches": matches} {
+			payloads := repeating(instructions, facade.stream(pieces(matches, 20), pieces(args(escaped), 20))...)
+			add("a stream that repeats "+name, load{s: facade, events: payloads})
+			add("a held stream that repeats "+name, load{s: facade, stream: true, answer: facade.frame(tb, payloads)})
 		}
 		add("a held stream of a thinking", load{s: messages, stream: true, answer: messages.frame(tb, think(matches, 40))})
 		add("thinking in blocks", load{s: messages, ask: `{"model":"chat","max_tokens":5,"messages":[{"role":"assistant","content":[` + strings.Join(each(40, func(i int) string {
@@ -297,6 +304,9 @@ func TestReservesFirst(t *testing.T) {
 	if raceEnabled {
 		t.Skip("small allocations take more under the race detector")
 	}
+	// ofAMessage is what a message takes that does not grow with it, such as the reader of an
+	// answer.
+	const ofAMessage = 5 << 9
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	for _, l := range loads(t) {
 		t.Run(l.name, func(t *testing.T) {
@@ -307,7 +317,7 @@ func TestReservesFirst(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the Policy cannot decide: %v", err)
 			}
-			if g.heap.Over > 2<<10 {
+			if g.heap.Over > ofAMessage {
 				t.Errorf("the heap was %d bytes above what was reserved", g.heap.Over)
 			}
 			g.finish(t.Context(), x)

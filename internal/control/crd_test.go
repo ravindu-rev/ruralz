@@ -262,10 +262,11 @@ func TestCRDNamespaceBuilds(t *testing.T) {
 	}
 	h.soon("a watch per kind", func() bool { return k.Watches() == 10 })
 	for _, r := range k.Requests() {
-		if r.Resource == kubeapi.Definitions {
+		if r.Resource == kubeapi.Definitions || r.Resource == kubeapi.Discovery {
 			// A release that serves two apiVersions looks at the definitions for
 			// its conversion webhook, and the chart grants that right together
-			// with the webhook, which these replicas have none of.
+			// with the webhook, which these replicas have none of. What the API
+			// server serves, any account may ask, and it does not serve both.
 			continue
 		}
 		// The clock of the tests may end a status write, and it is tried again:
@@ -550,12 +551,7 @@ func TestCRDLeaderChange(t *testing.T) {
 	k := h.inKubernetes()
 	reg := h.pluginRegistry()
 	first := h.trustedServe(reg.settings + crdSettings)
-	b, err := os.ReadFile(first.cfgFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, settings, _ := strings.Cut(string(b), "\n")
-	second := h.joined(t, first, settings)
+	second := h.joined(t, first, first.extra)
 	h.soon("the first leader's watches", func() bool { return k.Watches() == 10 })
 
 	// The registry holds the leader's build until the other one leads.

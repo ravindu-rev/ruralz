@@ -1,0 +1,4 @@
+extra.yaml:6:18 error RZ-CFG-009 Route/a-misspelled spec.eventSources[item=order]: Gateway event source "order" not found (did you mean "orders"?)
+extra.yaml:14:25 error RZ-CFG-009 Route/b-of-another-kind spec.eventSources[item=devices]: Gateway event source "devices" not found ("devices" is a listener, which listeners names)
+extra.yaml:22:24 error RZ-CFG-009 Route/c-as-a-listener spec.listeners[item=orders]: Gateway listener "orders" not found ("orders" is an event source, which eventSources names)
+extra.yaml:30:18 error RZ-CFG-009 Route/d-none-alike spec.eventSources[item=a-long-way-from-any-name]: Gateway event source "a-long-way-from-any-name" not found

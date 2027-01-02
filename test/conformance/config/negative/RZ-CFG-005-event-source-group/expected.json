@@ -1,0 +1,31 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 19,
+    "column": 14,
+    "resource": {
+      "kind": "Gateway",
+      "name": "edge"
+    },
+    "path": [
+      "spec",
+      "eventSources",
+      {
+        "name": "returns"
+      },
+      "group"
+    ],
+    "message": "event sources \"orders\" and \"returns\" share the messages of stream \"SHOP\" as one group, so each message goes to either of them",
+    "hint": "give each source a group of its own, or make one source of both",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 14,
+        "column": 14,
+        "message": "the same group set in"
+      }
+    ]
+  }
+]

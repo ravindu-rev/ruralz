@@ -38,7 +38,7 @@ const Last = 5
 // exited returns the tracks of the milestone in progress that have exited.
 // The change that adds one removes its markers and document tags; when the
 // milestone exits, Release names it and the list is empty again.
-func exited() []Track { return nil }
+func exited() []Track { return []Track{EventPublishing, TrafficPlugins} }
 
 // Track is the slug of a track of a milestone that exits per track; ""
 // names none.
@@ -50,6 +50,14 @@ const (
 	GRPCGraphQL  Track = "grpc-graphql"
 	WebSocketSSE Track = "websocket-sse"
 	HTTP3        Track = "http3"
+)
+
+// The tracks of M4.
+const (
+	EventPublishing Track = "event-publishing"
+	TrafficPlugins  Track = "traffic-plugins"
+	EventIngress    Track = "event-ingress"
+	MultiRegion     Track = "multi-region"
 )
 
 // track is one row of the track table.
@@ -66,6 +74,10 @@ func tracks() []track {
 		{GRPCGraphQL, 3, "gRPC and GraphQL"},
 		{WebSocketSSE, 3, "WebSocket and SSE"},
 		{HTTP3, 3, "HTTP/3"},
+		{EventPublishing, 4, "Event publishing"},
+		{TrafficPlugins, 4, "Traffic and Plugins"},
+		{EventIngress, 4, "Event ingress"},
+		{MultiRegion, 4, "Multi-region"},
 	}
 }
 

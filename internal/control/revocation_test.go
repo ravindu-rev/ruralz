@@ -19,8 +19,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
-	"github.com/ravindu-rev/ruralz/internal/control/join"
-	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
 	"github.com/ravindu-rev/ruralz/internal/control/rest"
 	"github.com/ravindu-rev/ruralz/internal/control/revocation"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
@@ -439,32 +437,10 @@ func TestRESTRevocationsWithoutAKey(t *testing.T) {
 	}
 }
 
-// follower joins a second replica to n's and waits until it votes.
+// follower starts a second replica of n's deployment and waits until it votes.
 func (b *bootstrapped) follower(t *testing.T) *node {
 	t.Helper()
-	h := b.n.h
-	var tok struct {
-		Token string `json:"token"`
-	}
-	b.c.call(http.MethodPost, "/api/v1/replicas", nil, bearer(b.adminToken)).json(t, &tok)
-	n2 := h.newNode("")
-	if _, err := (join.Client{Clock: h.clk}).JoinDir(t.Context(), replicadir.Dir{Root: n2.dir}, tok.Token, "", n2.advertise()); err != nil {
-		t.Fatal(err)
-	}
-	n2.start()
-	waitFor(t, "the follower to vote and serve 8090", func() bool {
-		h.walk(raft5s())
-		voters := 0
-		_ = b.n.r.store.View(func(v controlstore.View) {
-			for _, m := range v.Members() {
-				if m.Voter {
-					voters++
-				}
-			}
-		})
-		return voters == 2 && n2.issued()
-	})
-	return n2
+	return b.n.h.joined(t, b.n, "")
 }
 
 // TestRevocationsOnAFollower: a follower forwards the REST operations to

@@ -27,7 +27,7 @@ import (
 // adminPaths are every admin path plus an unknown one.
 var adminPaths = []string{
 	"/healthz", "/readyz", "/metrics", "/debug/pprof/", "/debug/pprof/heap", "/debug/snapshots",
-	"/debug/upstreams", "/config/dump", "/tap", "/unknown", "/metrics/", "/",
+	"/debug/upstreams", "/debug/event-sources", "/config/dump", "/tap", "/unknown", "/metrics/", "/",
 }
 
 // credConfig is one admin credential configuration of the matrix.

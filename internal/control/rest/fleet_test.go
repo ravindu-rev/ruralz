@@ -19,7 +19,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/control/rollout"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
-	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/testkit/authenticator"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -135,11 +134,11 @@ func (e *fakeEngine) QuarantineNode(_ context.Context, id, reason string, by rol
 // replicas.
 type fleetStore struct {
 	leaderStore
-	reports []raft.LiveReport
+	reports []controlstore.LiveReport
 }
 
-func (fleetStore) Leader() (controlstore.ServerID, string) { return "r1", "r1:8092" }
-func (s fleetStore) LiveReports() []raft.LiveReport        { return s.reports }
+func (fleetStore) Leader() (controlstore.ServerID, string)  { return "r1", "r1:8092" }
+func (s fleetStore) LiveReports() []controlstore.LiveReport { return s.reports }
 
 // fleetRig is a gitRig with a Rollout engine and Nodes: two Clusters in dev
 // and two in prod, which requires approval, in storeEpoch 7.

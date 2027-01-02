@@ -193,7 +193,6 @@ func deniedModules() []string {
 		"github.com/twmb/franz-go",
 		"github.com/nats-io/nats.go",
 		"github.com/eclipse/paho.golang",
-		"github.com/mochi-mqtt/server",
 		"github.com/tiktoken-go/tokenizer",
 		"k8s.io/client-go",
 		"golang.org/x/sys",

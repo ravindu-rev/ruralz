@@ -221,7 +221,7 @@ export interface AuditRecord {
   action: AuditAction;
   target?: string;
   digests?: readonly string[];
-  /** The client address. */
+  /** The client address, and for what a regional relay passed on the relay too. */
   source?: string;
   result: "success" | "failure";
 }
@@ -258,6 +258,7 @@ export type AuditAction =
   | "control.ca.created"
   | "control.join-token.issued"
   | "control.replica.joined"
+  | "control.replica.changed"
   | "control.replica.removed"
   | "control.leadership.transferred"
   | "control.finalized"
@@ -295,6 +296,7 @@ export const auditActionValues: readonly AuditAction[] = [
   "control.ca.created",
   "control.join-token.issued",
   "control.replica.joined",
+  "control.replica.changed",
   "control.replica.removed",
   "control.leadership.transferred",
   "control.finalized",
@@ -473,42 +475,82 @@ export interface EnrollmentToken {
 export interface Replicas {
   replicas: readonly {
     serverId: string;
+    /** The peer address of a replica, or the address of a relay that its Nodes dial. */
     address: string;
-    membership: "voter" | "non-voter" | "pending";
+    /** A relay is no member, and no majority counts it. */
+    membership: "voter" | "non-voter" | "pending" | "relay";
+    /** The Clusters that a relay may serve. */
+    clusters?: readonly string[];
     leader: boolean;
     binaryVersion?: string;
     appliedIndex?: number;
     snapshotIndex?: number;
     configDigest?: string;
-    configMatches: boolean;
+    /**
+     * Whether the replica's process configuration is the leader's; absent for a relay, which has
+     * one of its own.
+     */
+    configMatches?: boolean;
     lastReport?: DateTime;
   }[];
+}
+
+/** Whom the join token is for. */
+export interface JoinTokenRequest {
+  role?: "replica" | "relay";
+  /**
+   * The Clusters that a relay may serve, each of them defined and named once; only with the role
+   * relay, which needs them.
+   */
+  clusters?: readonly string[];
 }
 
 export interface JoinToken {
   token: string;
   peer: string;
   expires: DateTime;
+  /** What the token makes of who redeems it. */
+  role: "replica" | "relay";
+  /** The Clusters that the relay may serve. */
+  clusters?: readonly string[];
+}
+
+export interface RelayClustersRequest {
+  /** All Clusters that the relay may serve from now on, each of them named once. */
+  clusters: readonly string[];
+}
+
+export interface RelayClusters {
+  serverId: string;
+  /** The Clusters that the relay may serve now. */
+  clusters: readonly string[];
+  /** The Clusters that the relay could serve before. */
+  before: readonly string[];
 }
 
 export interface ReplicaHealth {
   /** The Control Store version, MAJOR.MINOR. */
   version: string;
   voters: number;
-  /** How many voters a write needs. */
+  /** How many voters a write needs, one where the Control Store is in PostgreSQL. */
   majority: number;
   /** How many voters reported to the leader within 15 s. */
   reporting: number;
   hold?: RestoreHold;
   replicas: readonly {
     serverId: string;
-    membership: "voter" | "non-voter" | "pending";
+    membership: "voter" | "non-voter" | "pending" | "relay";
+    /** The Clusters that a relay may serve. */
+    clusters?: readonly string[];
     leader: boolean;
     /** Whether the newest report is no older than 15 s. */
     reporting: boolean;
     binaryVersion?: string;
-    /** Whether the replica's process configuration is the leader's. */
-    configMatches: boolean;
+    /**
+     * Whether the replica's process configuration is the leader's; absent for a relay, which has
+     * one of its own.
+     */
+    configMatches?: boolean;
     lastReport?: DateTime;
   }[];
 }
@@ -566,7 +608,13 @@ export interface ControlStore {
     binaryVersion?: string;
     snapshotIndex?: number;
   }[];
-  /** When the last replica began to report target; absent until every replica does. */
+  /** Each regional relay's newest committed report; absent without a relay. */
+  relays?: readonly {
+    serverId: string;
+    reported: boolean;
+    binaryVersion?: string;
+  }[];
+  /** When the last replica or relay began to report target; absent until every one does. */
   soakStart?: DateTime;
   soakEnds?: DateTime;
   /** Since when every condition holds without a break. */
@@ -605,7 +653,7 @@ export interface BackupPage {
 
 export interface Backup {
   id: string;
-  /** The Raft index the backup is consistent at. */
+  /** The index in the Control Store's log that the backup is consistent at. */
   index: number;
   /** When the backup was complete. */
   at: DateTime;
@@ -1044,7 +1092,10 @@ export interface Sources {
     name: string;
     /** The versions it serves, such as v1alpha1; none for one that was not read. */
     versions: readonly string[];
-    /** The version its objects are stored in. */
+    /**
+     * The version that the API server stores an object in when it is written. An object that was
+     * written before the definition stored that one is in an earlier version until the next write.
+     */
     storage?: string;
     /** The conversion webhook it names, a Service as NAMESPACE/NAME or a URL; missing for none. */
     webhook?: string;
@@ -1672,6 +1723,13 @@ export const limits = {
   SigningKeyRequest: {
     publicKey: { maxLength: 65536 },
   },
+  JoinTokenRequest: {
+    role: { default: "replica" },
+    clusters: { minItems: 1, maxItems: 100 },
+  },
+  RelayClustersRequest: {
+    clusters: { minItems: 1, maxItems: 100 },
+  },
   RevokedToken: {
     issuer: { minLength: 1, maxLength: 1024 },
     jti: { minLength: 1, maxLength: 1024 },
@@ -1887,20 +1945,41 @@ export interface OperationTypes {
     body: EnrollmentTokenRequest;
     answer: EnrollmentToken;
   };
-  /** Members and pending members with the leader's newest report of each. */
+  /**
+   * Members, pending members and, after them, the regional relays with their Clusters, each with
+   * the leader's newest report of it.
+   */
   "replicas.list": {
     answer: Replicas;
   };
-  /** Mint a one-time join token naming the leader's peer address. */
+  /**
+   * Mint a one-time join token naming the leader's peer address, for a replica, also without a
+   * body, or for a regional relay. RZ-CP-007 for a replica where the Control Store is in
+   * PostgreSQL, as none joins there; 404 for a Cluster that is not defined; RZ-CP-025 with 409 when
+   * the deployment has as many relays as it may.
+   */
   "replicas.create": {
+    body: JoinTokenRequest;
     answer: JoinToken;
   };
-  /** Remove a voter or pending member and revoke its peer certificates. */
+  /** Remove a voter, a pending member or a regional relay and revoke its peer certificates. */
   "replicas.delete": {
     path: {
       serverId: string;
     };
     answer?: never;
+  };
+  /**
+   * Change which Clusters a regional relay may serve; those of the request take the place of the
+   * ones before, without another join or a restart of the relay. 404 for a server ID that is no
+   * relay's and for a Cluster that is new to the relay and not defined.
+   */
+  "replicas.allow": {
+    path: {
+      serverId: string;
+    };
+    body: RelayClustersRequest;
+    answer: RelayClusters;
   };
   /** Move leadership off the named replica, a no-op unless it leads. */
   "replicas.transfer": {
@@ -1910,8 +1989,8 @@ export interface OperationTypes {
     answer?: never;
   };
   /**
-   * The replicas' health without peer addresses, log indexes or configuration digests; RZ-CP-004
-   * when no replica leads.
+   * The health of the replicas and the regional relays without addresses, log indexes or
+   * configuration digests; RZ-CP-004 when no replica leads.
    */
   "replicas.health": {
     answer: ReplicaHealth;
@@ -2551,6 +2630,14 @@ export const operations: Readonly<Record<OperationName, Operation>> = {
     role: "admin",
     scoped: false,
     stepUp: true,
+    public: false,
+  },
+  "replicas.allow": {
+    method: "POST",
+    path: "/api/v1/replicas/{serverId}/allow",
+    role: "admin",
+    scoped: false,
+    stepUp: false,
     public: false,
   },
   "replicas.transfer": {

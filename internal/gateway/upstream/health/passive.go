@@ -51,38 +51,36 @@ func (t *Tracker) observe(e *endpoint, now int64, o Outcome, suspect bool) bool 
 // Ejections are serialized by t.mu, so the cap holds under any
 // concurrency. The run of failures that triggered a skipped ejection is
 // kept, so the next failure tries again.
-func (t *Tracker) eject(e *endpoint, now int64, pol PassivePolicy, bypass bool, s emit.Stripe) bool {
-	t.mu.Lock()
-	if t.closed || e.removed.Load() || e.ejectedUntil.Load() > now {
-		t.mu.Unlock()
-		return false
-	}
-	eps := t.tab.Load().eps
-	if !bypass {
-		ejected := 0
-		for _, x := range eps {
-			if x.ejectedUntil.Load() > now {
-				ejected++
-			}
-		}
-		if ejected+1 > len(eps)*MaxEjectionPercent/100 {
-			t.mu.Unlock()
+func (t *Tracker) eject(e *endpoint, now int64, pol PassivePolicy, bypass bool, s emit.Stripe) (did bool) {
+	t.change(func() bool {
+		if t.closed || e.removed.Load() || e.ejectedUntil.Load() > now {
 			return false
 		}
-	}
-	n := min(decayed(e, now, pol.EjectionTime)+1, MaxEjectionMultiplier)
-	until := now + int64(n)*int64(pol.EjectionTime)
-	e.ejections = n
-	e.decayFrom = until
-	e.ejectedUntil.Store(until)
-	e.consecutive.Store(0)
-	if m := t.metrics.Load(); m != nil && m.Ejections[emit.EjectPassive] != nil {
-		m.Ejections[emit.EjectPassive].Add(s, 1)
-	}
-	changed := t.recountLocked(now)
-	t.mu.Unlock()
-	t.report(changed)
-	return true
+		eps := t.tab.Load().eps
+		if !bypass {
+			ejected := 0
+			for _, x := range eps {
+				if x.ejectedUntil.Load() > now {
+					ejected++
+				}
+			}
+			if ejected+1 > len(eps)*MaxEjectionPercent/100 {
+				return false
+			}
+		}
+		n := min(decayed(e, now, pol.EjectionTime)+1, MaxEjectionMultiplier)
+		until := now + int64(n)*int64(pol.EjectionTime)
+		e.ejections = n
+		e.decayFrom = until
+		e.ejectedUntil.Store(until)
+		e.consecutive.Store(0)
+		did = true
+		if m := t.metrics.Load(); m != nil && m.Ejections[emit.EjectPassive] != nil {
+			m.Ejections[emit.EjectPassive].Add(s, 1)
+		}
+		return t.recountLocked(now)
+	})
+	return did
 }
 
 // decayed returns e's ejection count at now: the count of its last

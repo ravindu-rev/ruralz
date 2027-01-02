@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
@@ -106,6 +107,18 @@ func (fa Factory) Tokens(name string, cfg *v1alpha1.AuthUpstreamOAuth2Config, h 
 	return fa.tokens(cfg, providerSite(), upstreamcred.Key{Provider: name}, h)
 }
 
+// BrokerTokens is Tokens for cfg, of the messaging.credentials.oauth2 of the
+// Upstream named upstream, whose token the Node signs in to a message broker
+// with (docs/architecture/07-multi-protocol.md "Signing in to brokers"): in an
+// entry of the Upstream's own, so the Node keeps one token per Upstream.
+// Tokens.AccessToken returns it.
+func (fa Factory) BrokerTokens(upstream string, cfg *v1alpha1.AuthUpstreamOAuth2Config, h upstreamcred.Holder) (*Tokens, error) {
+	if fa.Registry == nil {
+		return nil, errNoRegistry
+	}
+	return fa.tokens(cfg, brokerSite(), upstreamcred.Key{Upstream: upstream}, h)
+}
+
 // tokens validates cfg, the config at a site, checks that h's secret table
 // holds its credential, and acquires the registry entry of key, whose
 // Params and Timeout it sets from cfg.
@@ -141,8 +154,8 @@ func credentialField(g grant) string {
 	}
 }
 
-// Tokens is a hold on the tokens of one Policy or AIProvider. It is safe
-// for concurrent use.
+// Tokens is a hold on the tokens of one Policy, AIProvider or Upstream. It is
+// safe for concurrent use.
 type Tokens struct {
 	// lease holds the entry in the upstream credential registry, whose
 	// credentials are *token.
@@ -160,6 +173,17 @@ func (t *Tokens) Authorization(ctx context.Context, wait emit.Excluder) (string,
 		return "", errcode.Wrap(CodeUpstreamAuth, err)
 	}
 	return v, nil
+}
+
+// AccessToken returns a token valid now, as Authorization does, without the
+// scheme: what a broker takes at a sign-in. The client of the broker waits
+// within ctx in the background, so no request has a wait to mark.
+func (t *Tokens) AccessToken(ctx context.Context) (string, error) {
+	v, err := t.Authorization(ctx, emit.NoopExcluder())
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimPrefix(v, bearerPrefix), nil
 }
 
 // authorization is Authorization with an error that carries no code.

@@ -1,0 +1,18 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 20,
+    "column": 5,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "messaging"
+    ],
+    "message": "messaging applies to protocol kafka, nats or mqtt only, and this Upstream has protocol http"
+  }
+]

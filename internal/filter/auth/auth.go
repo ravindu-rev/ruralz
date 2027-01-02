@@ -11,6 +11,11 @@
 // Consumers with. The type packages live below it (jwt, apikey, basic,
 // mtls, upstreamoauth2).
 //
+// On an mqtt or mqtts listener the four client types judge the CONNECT of a
+// device in place of a request ("Credentials of a device"): Read finds its
+// credential, the Filter leaves a filter.Grant, and its Keeps says for as long
+// as the connection is open whether it would still sign the device in.
+//
 // Nothing here logs, traces or labels a credential, token, key, username,
 // subject or claim: rejections carry only an RZ code, and problem
 // documents never echo credential material.

@@ -59,10 +59,24 @@
 // reads a body whole. A stream is a session with a websocket Upstream, or a
 // call of a match.grpc Route unless the descriptors of each grpc Upstream
 // prove every matched method unary (Options.Methods). A transform.request
-// that reads no body runs on both. In the chain of a composition that calls
+// that reads no body runs on both. A Route that publishes to a message broker
+// has a request body and an answer without one, so a cache Policy and one
+// that reads the response body whole are findings there, and on the broker's
+// Upstream every auth.upstream-* Policy and one that runs in
+// onUpstreamResponseBody. In the chain of a composition that calls
 // an ai Upstream, an ai.* Policy other than ai.token-budget, and that one
 // outside mode: aggregate, is RZ-CFG-005
 // (docs/architecture/06-ai-llm-gateway.md "Several models in one Route").
+//
+// A Route with match.topic takes messages, and nobody gets the answer to one:
+// its client leg has nothing in onResponse and onChunk, and a Policy that runs
+// in those alone is RZ-CFG-064, as is a cors, cache or ai.mcp one. The messages
+// of an event source come from no client, so a quota, authz.ip or authz.geoip
+// Policy and one in the slot auth are findings too. The devices of an mqtt or
+// mqtts listener sign in when they connect, so the Policy that every listener
+// of the Route names for that is not in the chain, and any other in the slot auth
+// is a finding (docs/architecture/07-multi-protocol.md "Routes of an event
+// source" and "MQTT listeners").
 //
 // References that did not resolve (a missing Policy, Plugin or Upstream:
 // RZ-CFG-009, raised at stage H), a reference longer than any resource
@@ -154,8 +168,9 @@ type Options struct {
 	Body registry.BodyOracle
 	// Refs tells whether a CEL field of a transform.request or
 	// transform.response reads the body the Policy acts on, which makes it
-	// a gate that no stream can run (RZ-CFG-064). Resolve asks it only in
-	// a Bundle with a websocket Upstream or a Route with match.grpc. Every
+	// a gate that no stream, or no answer of a message broker, can run
+	// (RZ-CFG-064). Resolve asks it only in a Bundle with a websocket
+	// Upstream or one of a message broker, or a Route with match.grpc. Every
 	// binary passes its CEL compiler (expr.Compiler implements
 	// registry.CELRefs). When Refs is nil and such a field must be asked,
 	// Resolve fails with registry.ErrNoCELRefs. Resolve calls it as it
@@ -425,7 +440,7 @@ func (r *Resolver) checkPolicies(w *worker, b *hub.Bundle, files *tree.FileTable
 // programming error that earlier stages exclude: a Policy type the
 // registry does not list (registry.ErrUnknownType), an authz.cel rule
 // without Options.Body (registry.ErrNoBodyOracle), a transform's CEL field
-// that decides whether a stream can run it without Options.Refs
+// that decides whether a protocol can run it without Options.Refs
 // (registry.ErrNoCELRefs) or a hub.Resource.Config whose type is not the
 // Policy type's config type.
 func (r *Resolver) Resolve(ctx context.Context, b *hub.Bundle, files *tree.FileTable, workers int) (map[string]*hub.Chain, diag.List, error) {

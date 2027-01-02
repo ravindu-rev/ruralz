@@ -53,8 +53,8 @@ type record struct {
 }
 
 // shortCircuit records that p responded with status in ph. The first
-// short-circuit is the record's: request Phases end at a short-circuit, so
-// a request has at most one, and a leg at most one per attempt.
+// short-circuit is the record's: request Phases and a leg end at one, and what
+// a Policy of onResponse puts in its place afterwards leaves it the cause.
 func (r *record) shortCircuit(p *snapshot.Policy, ph phase.Phase, status int) {
 	if p == nil {
 		return
@@ -77,6 +77,10 @@ func (r *record) failure(p *snapshot.Policy, ph phase.Phase, mode v1alpha1.Failu
 		r.rej = p
 	}
 }
+
+// drop forgets the short-circuit and the rejection: the response of the Policy went
+// to nobody. Its failure, if it had one, stays in the list.
+func (r *record) drop() { r.sc, r.scPhase, r.scStatus, r.rej = nil, 0, 0, nil }
 
 // add appends e while the array has room and counts n entries.
 func (r *record) add(e emit.FailureModeEntry, n int) {
@@ -111,7 +115,7 @@ func (r *record) merge(l *record, plain bool) {
 
 // reset forgets everything recorded.
 func (r *record) reset() {
-	r.sc, r.scPhase, r.scStatus, r.rej = nil, 0, 0, nil
+	r.drop()
 	clear(r.fails[:])
 	r.nfails = 0
 }
@@ -131,6 +135,10 @@ func (x *Request) RecordFailure(p *snapshot.Policy, ph phase.Phase, mode v1alpha
 	x.rec.failure(p, ph, mode)
 	x.rec.mu.Unlock()
 }
+
+// DropShortCircuit implements snapshot.RequestState. It does nothing here: the
+// response of a request Phase goes to the client.
+func (*Request) DropShortCircuit() {}
 
 // ShortCircuit returns the Policy name and Phase of the request's
 // short-circuit and the status it responded with; ok is false when no

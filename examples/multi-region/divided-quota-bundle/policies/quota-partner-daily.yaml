@@ -1,0 +1,7 @@
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata: {name: quota-partner-daily}      # attach to the partner Routes
+spec:
+  type: quota
+  config:
+    consumerQuota: daily-requests            # the Consumer quota with unit requests

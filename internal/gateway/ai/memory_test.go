@@ -6,7 +6,6 @@ package ai
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"runtime"
@@ -130,36 +129,49 @@ func (g *rig) limit(total int64) {
 // TestMemoryOfAWaitingStream: a stream that waits for its next event holds nothing of
 // the last one, however large that was and whatever the Policies have made of it, and
 // has no memory reserved for it any more; as long as the event is there, its memory is
-// reserved (docs/architecture/06-ai-llm-gateway.md "Memory of AI traffic").
+// reserved. A stream of Responses that the Node writes ends with the whole answer, so
+// what it says is there until then, reserved and no more than once
+// (docs/architecture/06-ai-llm-gateway.md "Memory of AI traffic").
 func TestMemoryOfAWaitingStream(t *testing.T) {
 	const size = 400 << 10
 	large := strings.Repeat("b", size)
+	first, second := []string{large, "one ", "two "}, []string{"one ", large, "two "}
 	for _, tc := range []struct {
 		name    string
 		dialect v1alpha1.AIDialect
-		native  bool
+		// native is the operation of a native API that the client calls, "" for the façade.
+		native string
+		// responses has the client speak the Responses API on the façade.
+		responses bool
 		// policy has an onChunk Policy change the texts.
 		policy bool
 		text   []string
 	}{
-		{"native", v1alpha1.AIDialectAnthropic, true, false, []string{"one ", large, "two "}},
-		{"native, the first event", v1alpha1.AIDialectAnthropic, true, false, []string{large, "one ", "two "}},
-		{"native, changed by a Policy", v1alpha1.AIDialectAnthropic, true, true, []string{"one ", large, "two "}},
-		{"an event stream of AWS", v1alpha1.AIDialectBedrock, true, false, []string{"one ", large, "two "}},
-		{"façade", v1alpha1.AIDialectOpenAI, false, false, []string{"one ", large, "two "}},
-		{"façade, translated", v1alpha1.AIDialectAnthropic, false, false, []string{"one ", large, "two "}},
-		{"façade, translated, the first event", v1alpha1.AIDialectAnthropic, false, false, []string{large, "one ", "two "}},
-		{"façade, translated and changed by a Policy", v1alpha1.AIDialectAnthropic, false, true, []string{"one ", large, "two "}},
+		{"native", v1alpha1.AIDialectAnthropic, anthropicStream, false, false, second},
+		{"native, the first event", v1alpha1.AIDialectAnthropic, anthropicStream, false, false, first},
+		{"native, changed by a Policy", v1alpha1.AIDialectAnthropic, anthropicStream, false, true, second},
+		{"an event stream of AWS", v1alpha1.AIDialectBedrock, bedrockStream, false, false, second},
+		{"a chunk of InvokeModel", v1alpha1.AIDialectBedrock, invokeStream, false, false, second},
+		{"a chunk of InvokeModel, changed by a Policy", v1alpha1.AIDialectBedrock, invokeStream, false, true, second},
+		{"façade", v1alpha1.AIDialectOpenAI, "", false, false, second},
+		{"façade, translated", v1alpha1.AIDialectAnthropic, "", false, false, second},
+		{"façade, translated, the first event", v1alpha1.AIDialectAnthropic, "", false, false, first},
+		{"façade, translated and changed by a Policy", v1alpha1.AIDialectAnthropic, "", false, true, second},
+		{"façade, Responses", v1alpha1.AIDialectOpenAI, "", true, false, second},
+		{"façade, translated into Responses", v1alpha1.AIDialectAnthropic, "", true, false, second},
+		{"façade, translated into Responses, the first event", v1alpha1.AIDialectAnthropic, "", true, false, first},
+		{"façade, translated into Responses and changed by a Policy", v1alpha1.AIDialectAnthropic, "", true, true, second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newRig(t)
 			g.env.Limits.Chunk = 1 << 20
 			g.provider("acme", tc.dialect)
 			q, send := setup{options: Options{Chunks: tc.policy}}, request{body: chat(`"stream":true`)}
-			if tc.native {
-				q.native = tc.dialect
-				all := streams()
-				send = all[slices.IndexFunc(all, func(o operation) bool { return o.dialect == tc.dialect })].q
+			if tc.responses {
+				send = respond(`"stream":true`)
+			}
+			if tc.native != "" {
+				q.native, send = tc.dialect, named(tc.native).q
 				send.body = strings.Replace(send.body, `"max_tokens":50`, `"max_tokens":1000000`, 1)
 			}
 			spec := limits(v1alpha1.AIModelLimits{MaxOutputTokens: ptr(int64(1 << 20))})
@@ -226,6 +238,7 @@ func TestMemoryOfAWaitingStream(t *testing.T) {
 				if !ok {
 					break
 				}
+				event = readable(event)
 				if slices.ContainsFunc(tc.text, func(text string) bool {
 					return strings.Contains(event, `"`+text+`"`) || len(text) == size && strings.Contains(event, `"cccc`)
 				}) {
@@ -236,7 +249,18 @@ func TestMemoryOfAWaitingStream(t *testing.T) {
 			if s.code() != "" || got != len(tc.text) {
 				t.Fatalf("ended with %q (%v) after %d pieces", s.code(), s.over, got)
 			}
-			if len(waiting) != len(tc.text) || slices.Max(waiting) > 2*stream.Reservation || slices.Max(waiting) != slices.Min(waiting) {
+			if len(waiting) != len(tc.text) {
+				t.Fatalf("the stream waits %d times", len(waiting))
+			}
+			if tc.responses && tc.dialect != v1alpha1.AIDialectOpenAI {
+				said := int64(0)
+				for i, text := range tc.text {
+					// The text has room to grow to twice its length.
+					if said += int64(len(text)); waiting[i] < said || waiting[i] > 2*said+2*stream.Reservation {
+						t.Errorf("behind %d bytes of text the stream has %d bytes reserved, want those and a few", said, waiting[i])
+					}
+				}
+			} else if slices.Max(waiting) > 2*stream.Reservation || slices.Max(waiting) != slices.Min(waiting) {
 				t.Errorf("behind its pieces the stream has %d bytes reserved, want the same few each time", waiting)
 			}
 		})
@@ -247,18 +271,21 @@ func TestMemoryOfAWaitingStream(t *testing.T) {
 // until the request ends, for a Policy may refer to them until then.
 func TestMemoryOfAWholeAnswer(t *testing.T) {
 	const size = 400 << 10
+	document, held := request{body: chat("")}, request{body: chat(`"stream":true`)}
 	for _, tc := range []struct {
 		name    string
 		dialect v1alpha1.AIDialect
 		native  bool
-		stream  bool
+		q       request
 		options Options
 	}{
-		{"a Policy reads it", v1alpha1.AIDialectOpenAI, true, false, Options{HoldDocuments: true}},
-		{"façade", v1alpha1.AIDialectOpenAI, false, false, Options{}},
-		{"translated", v1alpha1.AIDialectAnthropic, false, false, Options{}},
-		{"a stream that a Policy reads", v1alpha1.AIDialectOpenAI, true, true, Options{HoldStreams: true, HoldDocuments: true}},
-		{"a translated stream that a Policy reads", v1alpha1.AIDialectAnthropic, false, true, Options{HoldStreams: true, HoldDocuments: true}},
+		{"a Policy reads it", v1alpha1.AIDialectOpenAI, true, document, Options{HoldDocuments: true}},
+		{"façade", v1alpha1.AIDialectOpenAI, false, document, Options{}},
+		{"translated", v1alpha1.AIDialectAnthropic, false, document, Options{}},
+		{"translated into Responses", v1alpha1.AIDialectAnthropic, false, respond(""), Options{}},
+		{"a stream that a Policy reads", v1alpha1.AIDialectOpenAI, true, held, Options{HoldStreams: true, HoldDocuments: true}},
+		{"a translated stream that a Policy reads", v1alpha1.AIDialectAnthropic, false, held, Options{HoldStreams: true, HoldDocuments: true}},
+		{"a stream translated into Responses that a Policy reads", v1alpha1.AIDialectAnthropic, false, respond(`"stream":true`), Options{HoldStreams: true, HoldDocuments: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newRig(t)
@@ -271,7 +298,8 @@ func TestMemoryOfAWholeAnswer(t *testing.T) {
 			if tc.native {
 				q.native = tc.dialect
 			}
-			s := g.open(g.route(q), request{body: chat(fmt.Sprintf(`"stream":%v`, tc.stream))})
+			g.env.Limits.ResponseBody = 4 << 20 // a stream of Responses says a text four times
+			s := g.open(g.route(q), tc.q)
 			if s.u == nil || s.u.Source != nil {
 				t.Fatalf("answered %d, %v, want a body to read", s.status(), s.err)
 			}
@@ -320,31 +348,52 @@ func TestMemoryOfAPassingAnswer(t *testing.T) {
 
 // TestMemoryOfARequest: what the Node has made of the request of the client for a
 // provider goes back as soon as that answers and has read it, and not only when a
-// stream of minutes ends.
+// stream of minutes ends. What the last event of Responses repeats of the request is
+// there, and reserved, as long as the stream is.
 func TestMemoryOfARequest(t *testing.T) {
 	const size = 400 << 10
-	g := newRig(t)
-	g.provider("acme", v1alpha1.AIDialectAnthropic)
-	gate := mockai.NewGate()
-	t.Cleanup(gate.Open)
-	g.enqueue("acme", mockai.Answer{Text: []string{"one ", "two "}, Holds: []mockai.Hold{{At: mockai.AfterPiece(1), Gate: gate}}})
-	spec := capped()
-	spec.CaptureContent = ptr(false)
-	r := g.route(setup{models: []*modelcall.Model{g.model("chat", spec, "acme")}})
-	before, waiting := int64(0), int64(-1)
-	var s *session
-	tap(r, func() {
-		if s == nil {
-			before = max(before, g.budget.Used())
-		} else if waiting < 0 && strings.Contains(s.got.String(), "one ") {
-			waiting = g.budget.Used()
-			gate.Open()
-		}
-	})
-	s = g.open(r, request{body: strings.Replace(chat(`"stream":true`), "Say hello.", strings.Repeat("a b ", size/4), 1)})
-	s.rest()
-	if s.code() != "" || before < size || waiting > 2*stream.Reservation {
-		t.Errorf("ended with %q: %d bytes are reserved before the answer, and %d as the stream waits", s.code(), before, waiting)
+	long := strings.Repeat("a b ", size/4)
+	ask, responses := request{body: chat(`"stream":true`)}, respond(`"stream":true`)
+	for _, tc := range []struct {
+		name string
+		q    request
+		// stays is how much of the request does.
+		stays int64
+	}{
+		{"chat", request{body: strings.Replace(ask.body, "Say hello.", long, 1)}, 0},
+		{"responses", request{path: responses.path, body: strings.Replace(responses.body, "Say hello.", long, 1)}, 0},
+		{"responses, its instructions", respond(`"stream":true,"instructions":"` + long + `"`), size},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t)
+			g.env.Limits.Chunk = 1 << 20
+			g.provider("acme", v1alpha1.AIDialectAnthropic)
+			gate := mockai.NewGate()
+			t.Cleanup(gate.Open)
+			g.enqueue("acme", mockai.Answer{Text: []string{"one ", "two "}, Holds: []mockai.Hold{{At: mockai.AfterPiece(1), Gate: gate}}})
+			spec := capped()
+			spec.CaptureContent = ptr(false)
+			r := g.route(setup{models: []*modelcall.Model{g.model("chat", spec, "acme")}})
+			before, waiting := int64(0), int64(-1)
+			var s *session
+			tap(r, func() {
+				if s == nil {
+					before = max(before, g.budget.Used())
+				} else if waiting < 0 && strings.Contains(s.got.String(), `"one "`) {
+					waiting = g.budget.Used()
+					gate.Open()
+				}
+			})
+			s = g.open(r, tc.q)
+			s.rest()
+			// The budget counts in steps of a Reservation.
+			if s.code() != "" || before < size || waiting < tc.stays || waiting > tc.stays+3*stream.Reservation {
+				t.Errorf("ended with %q: %d bytes are reserved before the answer, and %d as the stream waits, want %d and a few", s.code(), before, waiting, tc.stays)
+			}
+			if n := g.budget.Used(); n != 0 {
+				t.Errorf("%d bytes stay reserved behind the request", n)
+			}
+		})
 	}
 }
 
@@ -353,6 +402,7 @@ func TestMemoryOfARequest(t *testing.T) {
 func TestNoMemory(t *testing.T) {
 	large := mockai.Answer{Text: []string{strings.Repeat("a", 400<<10)}}
 	openai, anthropic := v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectAnthropic
+	ask, streamed := request{body: chat("")}, request{body: chat(`"stream":true`)}
 	for _, tc := range []struct {
 		name   string
 		total  int64
@@ -360,17 +410,20 @@ func TestNoMemory(t *testing.T) {
 		// dialect is that of the providers.
 		dialect v1alpha1.AIDialect
 		options Options
-		body    string
+		q       request
 		answer  mockai.Answer
 		want    []string
 	}{
-		{"for the request", 64 << 10, "", openai, Options{}, strings.Replace(chat(""), "Say hello.", strings.Repeat("a b ", 100<<10), 1), large, nil},
-		{"for an answer that a Policy reads", 512 << 10, openai, openai, Options{HoldDocuments: true}, chat(""), large, []string{"acme interrupted"}},
-		{"for an answer of the façade", 512 << 10, "", openai, Options{}, chat(""), large, []string{"acme interrupted"}},
-		{"for a translated answer", 512 << 10, "", anthropic, Options{}, chat(""), large, []string{"acme interrupted"}},
-		{"for the first event of a stream", 512 << 10, "", anthropic, Options{}, chat(`"stream":true`), large, []string{"acme interrupted"}},
-		{"for a stream that a Policy reads", 512 << 10, "", anthropic, Options{HoldStreams: true}, chat(`"stream":true`), large, []string{"acme interrupted"}},
-		{"for the words of an error", 512 << 10, "", openai, Options{}, chat(""), mockai.Answer{Failure: mockai.ContextExceeded}, []string{"acme failed"}},
+		{"for the request", 64 << 10, "", openai, Options{}, request{body: strings.Replace(ask.body, "Say hello.", strings.Repeat("a b ", 100<<10), 1)}, large, nil},
+		{"for an answer that a Policy reads", 512 << 10, openai, openai, Options{HoldDocuments: true}, ask, large, []string{"acme interrupted"}},
+		{"for an answer of the façade", 512 << 10, "", openai, Options{}, ask, large, []string{"acme interrupted"}},
+		{"for a translated answer", 512 << 10, "", anthropic, Options{}, ask, large, []string{"acme interrupted"}},
+		{"for an answer translated into Responses", 512 << 10, "", anthropic, Options{}, respond(""), large, []string{"acme interrupted"}},
+		{"for the first event of a stream", 512 << 10, "", anthropic, Options{}, streamed, large, []string{"acme interrupted"}},
+		{"for the first event of a stream of Responses", 512 << 10, "", anthropic, Options{}, respond(`"stream":true`), large, []string{"acme interrupted"}},
+		{"for a stream that a Policy reads", 512 << 10, "", anthropic, Options{HoldStreams: true}, streamed, large, []string{"acme interrupted"}},
+		{"for a stream of Responses that a Policy reads", 1 << 20, "", anthropic, Options{HoldStreams: true}, respond(`"stream":true`), large, []string{"acme interrupted"}},
+		{"for the words of an error", 512 << 10, "", openai, Options{}, ask, mockai.Answer{Failure: mockai.ContextExceeded}, []string{"acme failed"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newRig(t)
@@ -380,7 +433,7 @@ func TestNoMemory(t *testing.T) {
 			g.provider("second", tc.dialect)
 			g.enqueue("acme", tc.answer)
 			spec := limits(v1alpha1.AIModelLimits{MaxOutputTokens: ptr(int64(1 << 20))})
-			s := g.send(g.route(setup{native: tc.native, options: tc.options, models: []*modelcall.Model{g.model("chat", spec, "acme", "second")}}), request{body: tc.body})
+			s := g.send(g.route(setup{native: tc.native, options: tc.options, models: []*modelcall.Model{g.model("chat", spec, "acme", "second")}}), tc.q)
 			if s.status() != http.StatusServiceUnavailable || s.code() != "RZ-RT-004" || !slices.Equal(s.attempts(), tc.want) {
 				t.Errorf("answered %d %s after %v, want 503 RZ-RT-004 after %v", s.status(), s.code(), s.attempts(), tc.want)
 			}

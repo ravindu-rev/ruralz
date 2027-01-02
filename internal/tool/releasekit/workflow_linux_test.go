@@ -90,6 +90,38 @@ exit "$CODE"
 	}
 }
 
+// TestVersionStepBesideCompilerCopy: the version job decides a push from the
+// release tags, also when the tag of a copy of the compiler is the newest one
+// and names the pushed commit.
+func TestVersionStepBesideCompilerCopy(t *testing.T) {
+	root, err := filepath.Abs(repoRoot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, temp := newRepo(t), t.TempDir()
+	goIn(t, root, nil, "build", "-o", filepath.Join(temp, "releasekit"), "./internal/tool/releasekit")
+	standIn(t, "go", `[[ "$1 $2" == "run ./internal/tool/releasekit" ]]
+shift 2
+exec "$RUNNER_TEMP/releasekit" "$@"
+`)
+	r.commit("feat(cli): add the version command")
+	r.git("tag", "-a", "-m", "Ruralz 0.1.0", "v0.1.0")
+	sha := r.commit("fix(gateway): keep the Host header")
+	r.git("tag", "dotnet-compiler-10.0.0-rc.1.26357.1")
+	output, summary := filepath.Join(temp, "output"), filepath.Join(temp, "summary")
+	out, ok := runStep(t, releaseWorkflow, r.dir, workflowStep(t, releaseWorkflow, "The version due, or none"),
+		"SHA="+sha, "RUNNER_TEMP="+temp, "GITHUB_OUTPUT="+output, "GITHUB_STEP_SUMMARY="+summary)
+	if !ok {
+		t.Fatalf("the step fails:\n%s", out)
+	}
+	if got, want := string(readBack(t, output)), "version=0.1.1\ntag=v0.1.1\nprevious=v0.1.0\ntagged=false\n"; got != want {
+		t.Errorf("the job has the outputs %q, want %q", got, want)
+	}
+	if got := string(readBack(t, summary)); !strings.Contains(got, "release 0.1.1: a fix, performance or dependency change since v0.1.0") {
+		t.Errorf("the summary says %q", got)
+	}
+}
+
 // TestRequiredCheckStep: the one required check passes only when every job
 // before it passed.
 func TestRequiredCheckStep(t *testing.T) {

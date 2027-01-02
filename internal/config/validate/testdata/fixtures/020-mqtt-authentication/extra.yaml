@@ -1,0 +1,33 @@
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata: {name: cors}
+spec:
+  type: cors
+  config:
+    allowOrigins: ["https://shop.example"]
+---
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata: {name: signer}
+spec:
+  type: auth.jwt-sign
+  config:
+    paths: [token]
+    algorithm: ES256
+    signingKey: {secretRef: {provider: file, name: /etc/ruralz/jwt/sign.pem}}
+---
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata: {name: plugin}
+spec:
+  type: plugin
+  plugin: device-check
+  config: {}
+---
+apiVersion: ruralz/v1beta1
+kind: Plugin
+metadata: {name: device-check}
+spec:
+  abi: ruralz.plugin.v1
+  image: registry.shop.example/device-check@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  phases: [onRequestHeaders]

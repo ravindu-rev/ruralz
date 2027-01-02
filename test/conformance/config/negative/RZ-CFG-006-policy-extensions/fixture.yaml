@@ -1,0 +1,4 @@
+code: RZ-CFG-006
+stage: F
+binaries: [ruralz, ruralz-control, ruralzd]
+source: base

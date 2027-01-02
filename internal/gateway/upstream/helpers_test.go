@@ -94,7 +94,7 @@ func (a *attempts) Inc(_ emit.Stripe, status, attemptErr int) {
 		a.events = append(a.events, fmt.Sprint(status))
 		return
 	}
-	a.events = append(a.events, []string{"none", "connect", "timeout", "reset", "tls"}[attemptErr])
+	a.events = append(a.events, []string{"none", "connect", "timeout", "reset", "tls", "refused"}[attemptErr])
 }
 
 func (a *attempts) list() []string {
@@ -110,16 +110,20 @@ type metrics struct {
 	duration *histogram
 	retries  *counter
 	budget   *counter
+	hedges   [emit.NumHedgeResults]*counter
 	healthy  *gauge
 	breaker  [emit.NumBreakerStates]*gauge
 	eject    [emit.NumEjectReasons]*counter
 	degraded [emit.NumUpDegraded]*gauge
 	cel      [emit.NumCELFields]*counter
 	pool     [emit.NumPoolStates]*gauge
+	// unconfirmed, age and fetches are those of a broker Upstream.
+	unconfirmed, age *gauge
+	fetches          [emit.NumRefreshFailureReasons]*counter
 }
 
 func newMetrics() *metrics {
-	x := &metrics{attempts: &attempts{}, duration: &histogram{}, retries: &counter{}, budget: &counter{}, healthy: &gauge{}}
+	x := &metrics{attempts: &attempts{}, duration: &histogram{}, retries: &counter{}, budget: &counter{}, healthy: &gauge{}, unconfirmed: &gauge{}, age: &gauge{}}
 	x.m = &emit.UpstreamMetrics{
 		Attempts:             x.attempts,
 		AttemptDuration:      x.duration,
@@ -127,6 +131,16 @@ func newMetrics() *metrics {
 		RetryBudgetExhausted: x.budget,
 		HealthyEndpoints:     x.healthy,
 		ProbesSkipped:        &counter{},
+		Unconfirmed:          x.unconfirmed,
+		Credential:           &emit.CredentialMetrics{Age: x.age},
+	}
+	for i := range x.fetches {
+		x.fetches[i] = &counter{}
+		x.m.Credential.Failures[i] = x.fetches[i]
+	}
+	for i := range x.hedges {
+		x.hedges[i] = &counter{}
+		x.m.Hedges[i] = x.hedges[i]
 	}
 	for i := range x.breaker {
 		x.breaker[i] = &gauge{}
@@ -200,14 +214,17 @@ type spanRecord struct {
 // fakeTracer records upstream spans and injects a fixed traceparent.
 type fakeTracer struct {
 	nopTracer
-	mu    sync.Mutex
-	spans []spanRecord
+	// started counts the spans, ended or not.
+	started atomic.Int64
+	mu      sync.Mutex
+	spans   []spanRecord
 }
 
 // injected is the traceparent fakeTracer writes.
 const injected = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
 
 func (t *fakeTracer) StartUpstream(ctx context.Context, _ string, a emit.UpstreamAttrs) (context.Context, emit.Span) {
+	t.started.Add(1)
 	sp := &fakeSpan{t: t, attrs: a}
 	return context.WithValue(ctx, spanKey{}, sp), sp
 }
@@ -336,10 +353,21 @@ func (*hooks) BeginSubscription(context.Context) *filter.Response { return nil }
 // legRun is the LegRun of hooks.
 type legRun struct {
 	h     *hooks
+	busy  atomic.Bool
 	ended bool
 }
 
+// alone records a call that runs beside another one of its leg, until the returned
+// function is called.
+func (r *legRun) alone() func() {
+	if !r.busy.CompareAndSwap(false, true) {
+		r.h.record("overlap")
+	}
+	return func() { r.busy.Store(false) }
+}
+
 func (r *legRun) Bodiless(ctx context.Context, leg *filter.Leg) *filter.Response {
+	defer r.alone()()
 	r.h.record("bodiless %d %s", leg.Attempt, leg.Endpoint)
 	r.h.recordUnder(ctx, "bodiless", leg.Attempt)
 	if r.h.onBodiless != nil {
@@ -349,6 +377,7 @@ func (r *legRun) Bodiless(ctx context.Context, leg *filter.Leg) *filter.Response
 }
 
 func (r *legRun) OnUpstreamRequest(ctx context.Context, leg *filter.Leg) *filter.Response {
+	defer r.alone()()
 	r.h.record("request %d %s", leg.Attempt, leg.Endpoint)
 	r.h.recordUnder(ctx, "request", leg.Attempt)
 	r.h.mu.Lock()
@@ -363,6 +392,7 @@ func (r *legRun) OnUpstreamRequest(ctx context.Context, leg *filter.Leg) *filter
 // Sign records the hook's call only when a test scripts it, so the event
 // lists of the other tests stay as they are.
 func (r *legRun) Sign(ctx context.Context, leg *filter.Leg) *filter.Response {
+	defer r.alone()()
 	if r.h.onSign == nil {
 		return nil
 	}
@@ -371,7 +401,13 @@ func (r *legRun) Sign(ctx context.Context, leg *filter.Leg) *filter.Response {
 	return r.h.onSign(leg)
 }
 
+func (r *legRun) Drop() {
+	defer r.alone()()
+	r.h.record("drop")
+}
+
 func (r *legRun) OnUpstreamResponseHeaders(ctx context.Context, leg *filter.Leg) (bool, *filter.Response) {
+	defer r.alone()()
 	r.h.recordUnder(ctx, "headers", leg.Attempt)
 	if leg.Response == nil {
 		r.h.record("headers %d error %s", leg.Attempt, leg.ErrorKind)
@@ -387,6 +423,7 @@ func (r *legRun) OnUpstreamResponseHeaders(ctx context.Context, leg *filter.Leg)
 // OnUpstreamResponseBody records the span its context carries once
 // onBody, which may read the body to its end, has run.
 func (r *legRun) OnUpstreamResponseBody(ctx context.Context, leg *filter.Leg) *filter.Response {
+	defer r.alone()()
 	r.h.record("body %d", leg.Response.StatusCode)
 	var resp *filter.Response
 	if r.h.onBody != nil {
@@ -410,6 +447,7 @@ func (r *legRun) Join(leg *filter.Leg, attempt emit.Span) {
 }
 
 func (r *legRun) End(context.Context) {
+	defer r.alone()()
 	if r.ended {
 		panic("leg ended twice")
 	}

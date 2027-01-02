@@ -8,8 +8,9 @@
 // key, a value of another type, a relative file path or an invalid setting
 // refuses the file, so a reload keeps the previous one. Secrets appear only
 // as file paths. Each setting applies on reload, at restart, on the first
-// serve of an empty Control Store, or in the next anchor set; Diff reports
-// which changed.
+// serve of an empty Control Store, or in the next anchor set; RestartChanges
+// reports which changed. A regional relay reads a file of its own, with few of
+// the settings: ParseRelay.
 package config
 
 import (
@@ -28,6 +29,8 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
+	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/netaddr"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 )
@@ -62,6 +65,8 @@ type Config struct {
 	Backup                       Backup  `json:"backup"`
 	Metrics                      Metrics `json:"metrics"`
 	CA                           CAs     `json:"ca"`
+	// Relay is set in the file of a regional relay alone.
+	Relay Relay `json:"relay"`
 
 	// Digest is the SHA-256 of the file's bytes, which each replica
 	// exports so a mismatch shows on the Drift screen.
@@ -144,15 +149,28 @@ type ServiceAccount struct {
 	CAFile   string   `json:"caFile"`
 }
 
+// The controlStore.driver values.
+const (
+	// DriverRaft keeps the Control Store on the replicas themselves, which
+	// agree through Raft.
+	DriverRaft = "raft"
+	// DriverPostgres keeps the Control Store in a PostgreSQL database,
+	// Planned (M4: Multi-region).
+	DriverPostgres = "postgres"
+)
+
 // ControlStore is the Control Store settings.
 type ControlStore struct {
+	// Driver names the driver; empty is DriverRaft.
 	Driver        string   `json:"driver"`
 	Postgres      Postgres `json:"postgres"`
 	FinalizeAfter Duration `json:"finalizeAfter"`
 }
 
-// Postgres is the postgres driver's settings, Planned (M4).
+// Postgres is the postgres driver's settings, Planned (M4: Multi-region).
+// They have no effect with another driver.
 type Postgres struct {
+	// URLFile holds the connection string of the database.
 	URLFile string `json:"urlFile"`
 }
 
@@ -291,8 +309,34 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 // ErrInvalid wraps every refusal of a configuration file.
 var ErrInvalid = errors.New("invalid process configuration")
 
-// Parse reads a configuration file named name strictly and validates it.
+// Parse reads a configuration file named name strictly and validates it. It
+// refuses a setting that this build does not serve.
 func Parse(ctx context.Context, data []byte, name string) (*Config, error) {
+	return ParseFor(ctx, data, name, milestone.Current())
+}
+
+// ParseFor is Parse for a build that serves the items of serving.
+func ParseFor(ctx context.Context, data []byte, name string, serving milestone.Serving) (*Config, error) {
+	return parse(ctx, data, name, func(c *Config, set []string) error {
+		if holds(set, relaySetting) {
+			if item := controlstore.RelayMilestone(); !serving.Serves(item) {
+				return fmt.Errorf("%s is %s", relaySetting, item.Tag())
+			}
+			return fmt.Errorf("%s holds the settings of a regional relay, and this data directory is that of a replica: ruralz control join with the token of a relay makes one a relay's", relaySetting)
+		}
+		if err := c.validate(serving); err != nil {
+			return err
+		}
+		if c.KeyEncryptionKeyFile == "" {
+			return errors.New("keyEncryptionKeyFile is required")
+		}
+		return nil
+	})
+}
+
+// parse reads a configuration file named name strictly and has check judge it by
+// its settings and by the names of those that the file sets.
+func parse(ctx context.Context, data []byte, name string, check func(c *Config, set []string) error) (*Config, error) {
 	if len(data) > MaxFileBytes {
 		return nil, fmt.Errorf("%w: %s is over %d bytes", ErrInvalid, name, MaxFileBytes)
 	}
@@ -310,6 +354,7 @@ func Parse(ctx context.Context, data []byte, name string) (*Config, error) {
 		return nil, fmt.Errorf("%w: %s", ErrInvalid, strings.TrimSpace(b.String()))
 	}
 	var c Config
+	var set []string
 	switch len(docs) {
 	case 0:
 	case 1:
@@ -317,6 +362,7 @@ func Parse(ctx context.Context, data []byte, name string) (*Config, error) {
 		if err := profile.EncodeJSON(&js, docs[0].Root, profile.EncodeOptions{Verbatim: true}); err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
 		}
+		text := js.Bytes()
 		dec := json.NewDecoder(&js)
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&c); err != nil {
@@ -325,10 +371,13 @@ func Parse(ctx context.Context, data []byte, name string) (*Config, error) {
 		if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 			return nil, fmt.Errorf("%w: %s: data after the mapping", ErrInvalid, name)
 		}
+		if set, err = settingsOf(text); err != nil {
+			return nil, fmt.Errorf("%w: %s: %w", ErrInvalid, name, err)
+		}
 	default:
 		return nil, fmt.Errorf("%w: %s holds %d documents, want one mapping", ErrInvalid, name, len(docs))
 	}
-	if err := c.validate(); err != nil {
+	if err := check(&c, set); err != nil {
 		return nil, fmt.Errorf("%w: %s: %w", ErrInvalid, name, err)
 	}
 	sum := sha256.Sum256(data)
@@ -338,22 +387,15 @@ func Parse(ctx context.Context, data []byte, name string) (*Config, error) {
 
 // validate checks the settings: every file path absolute, as on the
 // Linux hosts ruralz-control ships for, and the settings Ruralz Control
-// already uses well formed.
-func (c *Config) validate() error {
+// already uses well formed and served.
+func (c *Config) validate(serving milestone.Serving) error {
 	for name, p := range c.files() {
 		if p != "" && !filepath.IsAbs(p) && !path.IsAbs(p) {
 			return fmt.Errorf("%s %q is not an absolute path", name, p)
 		}
 	}
-	switch c.ControlStore.Driver {
-	case "", "raft":
-	case "postgres":
-		return errors.New("controlStore.driver postgres is Planned (M4)")
-	default:
-		return fmt.Errorf("controlStore.driver %q is not raft", c.ControlStore.Driver)
-	}
-	if c.ControlStore.FinalizeAfter < 0 {
-		return errors.New("controlStore.finalizeAfter is negative")
+	if err := c.ControlStore.validate(serving); err != nil {
+		return err
 	}
 	// Ruralz Control exports telemetry and audit entries over TLS
 	// (TB-12, TB-14).
@@ -374,9 +416,6 @@ func (c *Config) validate() error {
 	}
 	if r := c.Audit.RetentionDays; r != nil && *r < 1 {
 		return fmt.Errorf("audit.retentionDays %d is not a positive number of days", *r)
-	}
-	if c.KeyEncryptionKeyFile == "" {
-		return errors.New("keyEncryptionKeyFile is required")
 	}
 	if c.PreviousKeyEncryptionKeyFile != "" && c.PreviousKeyEncryptionKeyFile == c.KeyEncryptionKeyFile {
 		return errors.New("previousKeyEncryptionKeyFile names keyEncryptionKeyFile")
@@ -406,6 +445,27 @@ func (c *Config) validate() error {
 	default:
 		return fmt.Errorf("signer.driver %q is not %s, %s, %s, %s or %s", c.Signer.Driver,
 			SignerLocal, SignerVaultTransit, SignerAWSKMS, SignerGCPKMS, SignerAzureKeyVault)
+	}
+	return nil
+}
+
+// validate checks the Control Store settings: a driver that the build
+// serves, with what it needs.
+func (s *ControlStore) validate(serving milestone.Serving) error {
+	switch s.Driver {
+	case "", DriverRaft:
+	case DriverPostgres:
+		if item := (milestone.Item{Milestone: 4, Track: milestone.MultiRegion}); !serving.Serves(item) {
+			return fmt.Errorf("controlStore.driver %s is %s", DriverPostgres, item.Tag())
+		}
+		if s.Postgres.URLFile == "" {
+			return fmt.Errorf("controlStore.driver %s needs controlStore.postgres.urlFile, the file that holds the connection string of the database", DriverPostgres)
+		}
+	default:
+		return fmt.Errorf("controlStore.driver %q is not %s or %s", s.Driver, DriverRaft, DriverPostgres)
+	}
+	if s.FinalizeAfter < 0 {
+		return errors.New("controlStore.finalizeAfter is negative")
 	}
 	return nil
 }

@@ -91,6 +91,8 @@ func TestReadReservesBeforeItTakes(t *testing.T) {
 		{name: "many stored IDs", format: responses, frame: `{"type":"response.completed","response":{"id":"r","output":[` + strings.Repeat(`{"type":"reasoning","id":"a"},`, n/30) + `{}]}}`},
 		{name: "an error that is no JSON", format: chat, frame: strings.Repeat("slow ", n/5)},
 		{name: "a message", format: converse, frame: `contentBlockDelta {"contentBlockIndex":0,"delta":{"text":"Hello"}}`},
+		{name: "a chunk", format: invokeStream(), frame: chunkOf(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello"}}`)},
+		{name: "a long chunk with a stored ID", format: invokeStream(), frame: chunkOf(`{"type":"message_start","message":{"id":"m","content":[{"type":"text","text":"` + strings.Repeat("a, b: [", n/7) + `"}]}}`)},
 		{name: "a message with many headers", format: converse, frame: `{"message":"` + many[:0] + `slow"}`, headers: []string{":message-type", "exception", ":exception-type", "throttlingException"}},
 	} {
 		framing := c.format.Framing("")
@@ -116,7 +118,8 @@ func TestReadReservesBeforeItTakes(t *testing.T) {
 				return err
 			}
 		})
-		if c.format.API == APIResponses {
+		if c.format.API == APIResponses || c.format.API == APIInvoke {
+			// The façade asks for neither.
 			continue
 		}
 		checkMemory(t, c.name+", translated", func() func(m Memory) error {
@@ -226,6 +229,7 @@ func TestChangesReserveBeforeTheyTake(t *testing.T) {
 		{"an event with many texts", chat, choices(`a\n`)},
 		{"an event in many lines", chat, "{\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a\"}}],\"added\":[\ndata: " + strings.Repeat("1,\ndata: ", n) + "1]}"},
 		{"a message", converse, `contentBlockDelta {"contentBlockIndex":0,"delta":{"text":"` + strings.Repeat(`a\n`, n) + `"}}`},
+		{"a chunk", invokeStream(), chunkOf(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"` + strings.Repeat(`a\n`, n) + `"}}`)},
 	} {
 		framing := c.format.Framing("")
 		e, err := NewReader(c.format, framing, AnswerOptions{}).Read(frameOf(t, framing, c.payload))

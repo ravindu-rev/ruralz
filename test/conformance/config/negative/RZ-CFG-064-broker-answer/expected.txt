@@ -1,0 +1,2 @@
+ruralz.yaml:29:3 error RZ-CFG-064 Route/orders spec.excludePolicies[name=reply]: Gateway Policy "reply" (transform.response) needs the whole response body, which no message to Upstream "events" gets: its broker answers with a confirmation, which has no body (name "reply" in spec.excludePolicies) (attached at ruralz.yaml:11:7)
+ruralz.yaml:35:7 error RZ-CFG-064 Route/orders spec.policies[name=answers]: Policy "answers" (cache) needs a response to cache, which no message to Upstream "events" gets: its broker answers with a confirmation, which has no body

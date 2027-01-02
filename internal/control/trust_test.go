@@ -90,7 +90,7 @@ func (h *harness) sign(t *testing.T, root *offlineRoot, unsigned any) []byte {
 // post sends a body as it is.
 func (c *apiClient) post(path string, body []byte, headers map[string]string) reply {
 	c.t.Helper()
-	req, err := http.NewRequestWithContext(c.t.Context(), http.MethodPost, "https://"+c.n.r.lns[0].Addr().String()+path, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(c.t.Context(), http.MethodPost, "https://"+c.n.r.lns[PortAPI].Addr().String()+path, bytes.NewReader(body))
 	if err != nil {
 		c.t.Fatal(err)
 	}

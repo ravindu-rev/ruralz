@@ -21,9 +21,10 @@ import (
 // budgetShape is the Revision whose series the table of
 // docs/architecture/10-observability.md "Cardinality budget" counts: 1,000
 // Routes, 400 with a Response Cache and 600 that each serve one of 50
-// AIModels, 100 of those with a Semantic Cache; 300 Upstreams; AIModels of
-// two candidates with a price, no model twice, at two AIProviders whose tokens
-// the Node fetches, and four Tiers; and 320 Policy and Phase pairs, of 50 plugin
+// AIModels, 100 of those with a Semantic Cache; 300 Upstreams, 50 of them of
+// message brokers whose token the Node fetches; AIModels of two candidates with a
+// price, no model twice, at two AIProviders whose tokens the Node fetches, and four
+// Tiers; and 320 Policy and Phase pairs, of 50 plugin
 // Policies in one Phase, 25 Policies of each type of policyTypes in all Phases of
 // the type, and 10 MCP Servers of 20 tools in both of theirs.
 func budgetShape() emit.Shape {
@@ -34,6 +35,9 @@ func budgetShape() emit.Shape {
 	s.CachedRoutes = s.Routes[:400]
 	for i := range 300 {
 		s.Upstreams = append(s.Upstreams, fmt.Sprintf("u%03d", i))
+	}
+	for _, name := range s.Upstreams[:50] {
+		s.Brokers = append(s.Brokers, emit.BrokerShape{Upstream: name, Fetches: true})
 	}
 	for i := range 50 {
 		name := fmt.Sprintf("m%02d", i)

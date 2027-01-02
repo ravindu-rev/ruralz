@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -16,11 +17,12 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/control/join"
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
-	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/controlstoretest"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	pkiTest "github.com/ravindu-rev/ruralz/internal/testkit/pki"
 )
@@ -34,7 +36,7 @@ const apiHost = "ruralz-control-api.gateways.svc"
 func (n *node) accepts(t *testing.T, name string) (*x509.Certificate, error) {
 	t.Helper()
 	d := &tls.Dialer{Config: &tls.Config{RootCAs: n.serverRoots(t), ServerName: name, MinVersion: tls.VersionTLS13, Time: n.h.clk.Now}}
-	conn, err := d.DialContext(t.Context(), "tcp", n.r.lns[0].Addr().String())
+	conn, err := d.DialContext(t.Context(), "tcp", n.r.lns[PortAPI].Addr().String())
 	if err != nil {
 		return nil, err
 	}
@@ -107,6 +109,28 @@ func TestAPICertificateNames(t *testing.T) {
 	}
 }
 
+// A leader that sets the deployment up still has no CA. It answers a replica
+// that asks for certificates then as one that is no leader yet, so the replica
+// asks again and warns of nothing.
+func TestCertificatesBeforeTheCAs(t *testing.T) {
+	clk := clocktest.New(testStart)
+	dir := replicadir.Dir{Root: t.TempDir()}
+	r := &replica{id: testServerID, advertise: "127.0.0.1:8092", ca: pki.New(controlstoretest.New(clk), nil, clk, testServerID)}
+	r.up.Store(true)
+	csr, err := dir.CSR(replicadir.Server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(certificatesRequest{Server: csr, API: csr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.handleStatus(t.Context(), controlstore.PeerIdentity{Role: controlstore.RoleReplica, ServerID: testServerID}, statusCertificates, payload)
+	if code, _ := errcode.CodeOf(err); code != controlstore.CodeNoLeader || !errors.Is(err, pki.ErrNoCA) {
+		t.Errorf("a leader without a CA answers %v, want %s and why", err, controlstore.CodeNoLeader)
+	}
+}
+
 // unnamed puts the 8090 certificate of an earlier release, which names the
 // replica alone, into the data directory of a replica, and stops the replica.
 func (n *node) unnamed(t *testing.T) *x509.Certificate {
@@ -164,7 +188,7 @@ func TestAPICertificateAfterAnUpgrade(t *testing.T) {
 	n.start()
 	waitFor(t, "the replica to lead again", n.leads)
 	for range 5 {
-		h.walk(raft.ReportInterval)
+		h.walk(controlstore.ReportInterval)
 		pause()
 	}
 	if serial(n.r.creds.api).Cmp(current) != 0 {
@@ -176,45 +200,40 @@ func TestAPICertificateAfterAnUpgrade(t *testing.T) {
 // earlier release does, naming the replica alone, and counts the requests.
 func (h *harness) hostOnly() *atomic.Int64 {
 	asked := &atomic.Int64{}
-	h.tweak = func(o *Options) {
-		tune := o.Raft
-		o.Raft = func(c *raft.Config) {
-			tune(c)
-			answer := c.StatusHandler
-			c.StatusHandler = func(ctx context.Context, from controlstore.PeerIdentity, kind string, payload json.RawMessage) (json.RawMessage, error) {
-				var req certificatesRequest
-				if kind != statusCertificates {
-					return answer(ctx, from, kind, payload)
-				}
-				if err := decodeStrict(payload, &req); err != nil {
-					return nil, errcode.Errorf(join.CodeRefused, "a malformed certificates request: %v", err)
-				}
-				if len(req.API) == 0 {
-					return answer(ctx, from, kind, payload)
-				}
-				asked.Add(1)
-				// An 8091 certificate for the key names the replica alone.
-				var api, rest certificatesAnswer
-				for _, part := range []struct {
-					req certificatesRequest
-					out *certificatesAnswer
-				}{{certificatesRequest{Server: req.API}, &api}, {certificatesRequest{Peer: req.Peer, Server: req.Server, Webhook: req.Webhook}, &rest}} {
-					b, err := json.Marshal(part.req)
-					if err != nil {
-						return nil, err
-					}
-					if b, err = answer(ctx, from, kind, b); err != nil {
-						return nil, err
-					}
-					if err := json.Unmarshal(b, part.out); err != nil {
-						return nil, err
-					}
-				}
-				rest.API = api.Server
-				return json.Marshal(rest)
+	h.onStatus(func(answer controlstore.StatusHandler) controlstore.StatusHandler {
+		return func(ctx context.Context, from controlstore.PeerIdentity, kind string, payload json.RawMessage) (json.RawMessage, error) {
+			var req certificatesRequest
+			if kind != statusCertificates {
+				return answer(ctx, from, kind, payload)
 			}
+			if err := decodeStrict(payload, &req); err != nil {
+				return nil, errcode.Errorf(join.CodeRefused, "a malformed certificates request: %v", err)
+			}
+			if len(req.API) == 0 {
+				return answer(ctx, from, kind, payload)
+			}
+			asked.Add(1)
+			// An 8091 certificate for the key names the replica alone.
+			var api, rest certificatesAnswer
+			for _, part := range []struct {
+				req certificatesRequest
+				out *certificatesAnswer
+			}{{certificatesRequest{Server: req.API}, &api}, {certificatesRequest{Peer: req.Peer, Server: req.Server, Webhook: req.Webhook}, &rest}} {
+				b, err := json.Marshal(part.req)
+				if err != nil {
+					return nil, err
+				}
+				if b, err = answer(ctx, from, kind, b); err != nil {
+					return nil, err
+				}
+				if err := json.Unmarshal(b, part.out); err != nil {
+					return nil, err
+				}
+			}
+			rest.API = api.Server
+			return json.Marshal(rest)
 		}
-	}
+	})
 	return asked
 }
 
@@ -237,7 +256,7 @@ func TestAPICertificateUnderAnEarlierLeader(t *testing.T) {
 		t.Helper()
 		before, has := asked.Load(), serial(second.r.creds.api)
 		for range 10 {
-			h.walk(raft.ReportInterval)
+			h.walk(controlstore.ReportInterval)
 			pause()
 		}
 		if got := asked.Load(); got != before || serial(second.r.creds.api).Cmp(has) != 0 {
@@ -250,7 +269,7 @@ func TestAPICertificateUnderAnEarlierLeader(t *testing.T) {
 	before := second.r.creds.api.leaf().NotBefore
 	h.clk.Advance(pki.LeafLifetime * 2 / 3)
 	waitFor(t, "the certificates to be renewed", func() bool {
-		h.walk(raft.ReportInterval)
+		h.walk(controlstore.ReportInterval)
 		return second.r.creds.api.leaf().NotBefore.After(before) && second.issued()
 	})
 	quiet("after the renewal")
@@ -262,7 +281,7 @@ func TestAPICertificateUnderAnEarlierLeader(t *testing.T) {
 	first.start()
 	for _, n := range []*node{first, second} {
 		waitFor(t, "the certificate with the other names", func() bool {
-			h.walk(raft.ReportInterval)
+			h.walk(controlstore.ReportInterval)
 			return !n.r.creds.api.unnamed.Load()
 		})
 		n.expectNames(t, n.host(), apiHost, "localhost")
@@ -281,7 +300,7 @@ func TestAPICertificateWithoutItsNames(t *testing.T) {
 	second := h.joined(t, first, "")
 	has, want := serial(second.r.creds.api), asked.Load()+3
 	waitFor(t, "three more requests", func() bool {
-		h.walk(raft.ReportInterval)
+		h.walk(controlstore.ReportInterval)
 		return asked.Load() >= want
 	})
 	waitFor(t, "the warning", func() bool {
@@ -321,7 +340,7 @@ func TestAPICertificateOfABoundCA(t *testing.T) {
 			n.expectNames(t, append([]string{n.host()}, tc.names...)...)
 			has := serial(n.r.creds.api)
 			for range 5 {
-				h.walk(raft.ReportInterval)
+				h.walk(controlstore.ReportInterval)
 				pause()
 			}
 			if serial(n.r.creds.api).Cmp(has) != 0 || strings.Contains(n.out.String(), "certificate renewal failed") {
@@ -331,16 +350,19 @@ func TestAPICertificateOfABoundCA(t *testing.T) {
 	}
 }
 
-// The certificate that an operator supplies for 8090 is theirs: a replica of
-// the chart serves it whatever it names, and asks for no other one.
-func TestAPICertificateOfTheOperator(t *testing.T) {
-	h := newHarness(t)
-	h.install("v1alpha1")
+// operatorHost is the host name of operatorCertificate.
+const operatorHost = "control.example.com"
+
+// operatorCertificate returns the settings that give a replica a certificate
+// of an operator's CA for 8090, which names operatorHost, that certificate and
+// the pool that verifies it.
+func operatorCertificate(t *testing.T) (string, *x509.Certificate, *x509.CertPool) {
+	t.Helper()
 	ca, err := pkiTest.NewCA(pkiTest.CAOptions{NotBefore: testStart.AddDate(-1, 0, 0), NotAfter: testStart.AddDate(9, 0, 0)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaf, err := ca.Issue(pkiTest.LeafOptions{DNSNames: []string{"control.example.com"}, Server: true, NotBefore: testStart.AddDate(-1, 0, 0), NotAfter: testStart.AddDate(9, 0, 0)})
+	leaf, err := ca.Issue(pkiTest.LeafOptions{DNSNames: []string{operatorHost}, Server: true, NotBefore: testStart.AddDate(-1, 0, 0), NotAfter: testStart.AddDate(9, 0, 0)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,12 +372,21 @@ func TestAPICertificateOfTheOperator(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	n := h.firstServe("api:\n  tlsCertFile: " + cert + "\n  tlsKeyFile: " + key + "\n")
+	return "api:\n  tlsCertFile: " + cert + "\n  tlsKeyFile: " + key + "\n", leaf.Cert, ca.Pool()
+}
+
+// The certificate that an operator supplies for 8090 is theirs: a replica of
+// the chart serves it whatever it names, and asks for no other one.
+func TestAPICertificateOfTheOperator(t *testing.T) {
+	h := newHarness(t)
+	h.install("v1alpha1")
+	settings, leaf, _ := operatorCertificate(t)
+	n := h.firstServe(settings)
 	for range 5 {
-		h.walk(raft.ReportInterval)
+		h.walk(controlstore.ReportInterval)
 		pause()
 	}
-	if got := n.r.creds.api.leaf(); !got.Equal(leaf.Cert) {
+	if got := n.r.creds.api.leaf(); !got.Equal(leaf) {
 		t.Errorf("8090 serves a certificate for %v, want the operator's", got.DNSNames)
 	}
 	if _, err := n.r.dir.Chain(replicadir.API); err == nil {

@@ -26,7 +26,7 @@ func TestListenerFamiliesPrecreated(t *testing.T) {
 	pts := collectNow(t, r, clk)
 	for _, l := range []string{"admin-b", "public-a"} {
 		want := map[string]int{
-			catalog.HTTPListenerRequestsTotal:           emit.NumRequestProtocols * 5 * 3,
+			catalog.HTTPListenerRequestsTotal:           httpRequestSets,
 			catalog.HTTPSessionDurationSeconds:          emit.NumSessionProtocols,
 			catalog.HTTPGatewayDurationSeconds:          1,
 			catalog.HTTPRequestBodyBytes:                1,
@@ -35,6 +35,15 @@ func TestListenerFamiliesPrecreated(t *testing.T) {
 			catalog.ListenerOpenConnections:             3,
 			catalog.ListenerConnectionsTotal:            9,
 			catalog.ListenerTLSHandshakeDurationSeconds: 1,
+			catalog.MQTTConnections:                     0,
+			catalog.MQTTConnectsTotal:                   0,
+			catalog.MQTTDisconnectsTotal:                0,
+			catalog.IngressMessagesTotal:                0,
+			catalog.IngressLagMessages:                  0,
+			catalog.IngressHoldsTotal:                   0,
+			catalog.IngressHeldMessages:                 0,
+			catalog.IngressPausedPartitions:             0,
+			catalog.IngressHoldExpiriesTotal:            0,
 		}
 		for name, n := range want {
 			got := 0
@@ -271,17 +280,19 @@ func TestUpstreamAttempts(t *testing.T) {
 	a.Inc(2, 0, emit.ErrConnect)
 	a.Inc(3, 0, emit.ErrTLS)
 	a.Inc(3, 0, emit.ErrTLS)
+	a.Inc(1, 0, emit.ErrRefused)
 	a.Inc(0, 200, 99) // outside the enumeration: dropped
 	a.Inc(0, 200, -1)
 	pts := familySeries(collectNow(t, r, clk), catalog.UpstreamAttemptsTotal)
-	if len(pts) != 2*9 {
-		t.Fatalf("attempt label sets = %d, want 9 for svc and 9 for _overflow", len(pts))
+	if len(pts) != 2*10 {
+		t.Fatalf("attempt label sets = %d, want 10 for svc and 10 for _overflow", len(pts))
 	}
 	want := map[string]float64{
 		`{error="none",status_class="2xx",upstream="svc"}`:    1,
 		`{error="none",status_class="5xx",upstream="svc"}`:    1,
 		`{error="connect",status_class="5xx",upstream="svc"}`: 1,
 		`{error="tls",status_class="5xx",upstream="svc"}`:     2,
+		`{error="refused",status_class="5xx",upstream="svc"}`: 1,
 		`{error="timeout",status_class="5xx",upstream="svc"}`: 0,
 	}
 	for k, v := range want {
@@ -587,6 +598,69 @@ func TestRouteMirrors(t *testing.T) {
 	}
 }
 
+// TestBrokerUpstreams: the Upstream of a message broker has a count of messages without
+// confirmation and, where the Node fetches its credentials, their age and the failed
+// fetches by reason, and it has nothing of a balancer, of health checks or of hedges. Any other
+// Upstream has those alone. A broker that is not an Upstream and one named twice are
+// refused.
+func TestBrokerUpstreams(t *testing.T) {
+	r, clk := newTestRegistry(t, nil)
+	pl, bind := admitBind(t, r, emit.Shape{
+		Upstreams: []string{"web", "orders", "events"},
+		Brokers:   []emit.BrokerShape{{Upstream: "orders", Fetches: true}, {Upstream: "events"}},
+	})
+	defer bind.Release()
+	for _, name := range []string{"web", "orders", "events"} {
+		u := pl.Upstream(name)
+		u.Attempts.Inc(0, 0, emit.ErrRefused)
+		u.CELErrors[emit.CELTopicExpression].Add(0, 2)
+		u.CELErrors[emit.CELMessageID].Add(0, 1)
+		u.Degraded[emit.UpDegradedBrokerUnreachable].Set(1)
+		u.Unconfirmed.Set(7)
+		u.Credential.Age.Set(90)
+		u.Credential.Failures[emit.RefreshDenied].Add(0, 3)
+		u.Ejections[emit.EjectActive].Add(0, 1)
+		u.HealthyEndpoints.Set(4)
+		u.ProbesSkipped.Add(0, 1)
+		u.Hedges[emit.HedgeWon].Add(0, 5)
+	}
+	pts := collectNow(t, r, clk)
+	for _, tc := range []struct {
+		family, labels string
+		web            bool
+		orders, events bool
+		want           float64
+	}{
+		{catalog.UpstreamAttemptsTotal, `error="refused",status_class="5xx",`, true, true, true, 1},
+		{catalog.UpstreamCELErrorsTotal, `field="topicExpression",`, true, true, true, 2},
+		{catalog.UpstreamCELErrorsTotal, `field="messageId",`, true, true, true, 1},
+		{catalog.UpstreamDegradedInfo, `reason="broker_unreachable",`, true, true, true, 1},
+		{catalog.UpstreamUnconfirmedMessages, "", false, true, true, 7},
+		{catalog.UpstreamSignInAgeSeconds, "", false, true, false, 90},
+		{catalog.UpstreamRefreshFailuresTotal, `reason="denied",`, false, true, false, 3},
+		{catalog.UpstreamEjectionsTotal, `reason="active",`, true, false, false, 1},
+		{catalog.UpstreamHealthyEndpoints, "", true, false, false, 4},
+		{catalog.UpstreamProbesSkippedTotal, "", true, false, false, 1},
+		{catalog.UpstreamHedgesTotal, `result="won",`, true, false, false, 5},
+	} {
+		for name, has := range map[string]bool{"web": tc.web, "orders": tc.orders, "events": tc.events} {
+			key := fmt.Sprintf(`%s{%supstream=%q}`, tc.family, tc.labels, name)
+			if p, ok := pts[key]; ok != has || ok && p.value != tc.want {
+				t.Errorf("%s = %v (exported %v), want %v (%v)", key, p.value, ok, tc.want, has)
+			}
+		}
+	}
+	for _, s := range []emit.Shape{
+		{Upstreams: []string{"a"}, Brokers: []emit.BrokerShape{{Upstream: "b"}}},
+		{Upstreams: []string{"a"}, Brokers: []emit.BrokerShape{{Upstream: ""}}},
+		{Upstreams: []string{"a"}, Brokers: []emit.BrokerShape{{Upstream: "a"}, {Upstream: "a", Fetches: true}}},
+	} {
+		if _, err := r.Admit(s); !errors.Is(err, ErrShape) {
+			t.Errorf("Admit(%+v) err = %v, want ErrShape", s, err)
+		}
+	}
+}
+
 // Unknown names record nothing; reserved, empty and duplicate names are
 // rejected.
 func TestAdmitNamesAndErrors(t *testing.T) {
@@ -607,6 +681,14 @@ func TestAdmitNamesAndErrors(t *testing.T) {
 		{Routes: []string{""}},
 		{Routes: []string{"_overflow"}},
 		{Listeners: []string{"a", "a"}},
+		{Listeners: []string{"a"}, DeviceListeners: []string{"b"}},
+		{Listeners: []string{"a"}, EventSources: []emit.EventSourceShape{{Name: "b", Protocol: emit.ProtoKafka}}},
+		{Listeners: []string{"a"}, EventSources: []emit.EventSourceShape{{Name: "a", Protocol: emit.ProtoKafka}, {Name: "a", Protocol: emit.ProtoNATS}}},
+		{Listeners: []string{"a"}, DeviceListeners: []string{"a"}, EventSources: []emit.EventSourceShape{{Name: "a", Protocol: emit.ProtoMQTT}}},
+		{Listeners: []string{"a"}, EventSources: []emit.EventSourceShape{{Name: "a", Protocol: emit.ProtoHTTP1}}},
+		{Listeners: []string{"a"}, EventSources: []emit.EventSourceShape{{Name: "a", Protocol: emit.ProtoSSE}}},
+		{Listeners: []string{"a"}, EventSources: []emit.EventSourceShape{{Name: "a", Protocol: emit.NumRequestProtocols}}},
+		{Listeners: []string{"a"}, EventSources: []emit.EventSourceShape{{Name: "a", Protocol: -1}}},
 		{Upstreams: []string{"_x"}},
 		{Policies: []emit.PolicyShape{{Name: "p"}, {Name: "p"}}},
 	}
@@ -764,6 +846,15 @@ func randomShape(rng *rand.Rand, n int) emit.Shape {
 		Routes:    names("r", rng.IntN(n+1)),
 		Upstreams: names("u", rng.IntN(n+1)),
 	}
+	for _, name := range s.Listeners {
+		switch rng.IntN(3) {
+		case 0:
+			s.DeviceListeners = append(s.DeviceListeners, name)
+		case 1:
+			p := []int{emit.ProtoMQTT, emit.ProtoKafka, emit.ProtoNATS}[rng.IntN(3)]
+			s.EventSources = append(s.EventSources, emit.EventSourceShape{Name: name, Protocol: p})
+		}
+	}
 	for _, name := range s.Routes {
 		if rng.IntN(2) == 0 {
 			s.CachedRoutes = append(s.CachedRoutes, name)
@@ -773,6 +864,11 @@ func randomShape(rng *rand.Rand, n int) emit.Shape {
 		}
 		for _, up := range names("m", rng.IntN(3)) {
 			s.Mirrors = append(s.Mirrors, emit.MirrorShape{Route: name, Upstream: up})
+		}
+	}
+	for _, name := range s.Upstreams {
+		if rng.IntN(3) == 0 {
+			s.Brokers = append(s.Brokers, emit.BrokerShape{Upstream: name, Fetches: rng.IntN(2) == 0})
 		}
 	}
 	for _, name := range names("p", rng.IntN(n+1)) {
@@ -858,9 +954,13 @@ func permute(rng *rand.Rand, s emit.Shape) emit.Shape {
 	}
 	o := emit.Shape{
 		Listeners: shuffle(s.Listeners), Routes: shuffle(s.Routes), Upstreams: shuffle(s.Upstreams),
-		CachedRoutes: shuffle(s.CachedRoutes), GatedRoutes: shuffle(s.GatedRoutes), Mirrors: slices.Clone(s.Mirrors),
+		DeviceListeners: shuffle(s.DeviceListeners),
+		CachedRoutes:    shuffle(s.CachedRoutes), GatedRoutes: shuffle(s.GatedRoutes), Mirrors: slices.Clone(s.Mirrors),
+		Brokers: slices.Clone(s.Brokers), EventSources: slices.Clone(s.EventSources),
 	}
+	rng.Shuffle(len(o.EventSources), func(i, j int) { o.EventSources[i], o.EventSources[j] = o.EventSources[j], o.EventSources[i] })
 	rng.Shuffle(len(o.Mirrors), func(i, j int) { o.Mirrors[i], o.Mirrors[j] = o.Mirrors[j], o.Mirrors[i] })
+	rng.Shuffle(len(o.Brokers), func(i, j int) { o.Brokers[i], o.Brokers[j] = o.Brokers[j], o.Brokers[i] })
 	calls := func(in []emit.AICallShape) []emit.AICallShape {
 		out := slices.Clone(in)
 		rng.Shuffle(len(out), func(i, j int) { out[i], out[j] = out[j], out[i] })
@@ -908,7 +1008,7 @@ func decisionString(units []unit) string {
 func planSignature(p *Plan) string {
 	var b strings.Builder
 	for _, e := range p.entries {
-		fmt.Fprintf(&b, "%s|%q|%d\n", e.g.fam.cat.Name, e.g.key.res, e.g.key.phase)
+		fmt.Fprintf(&b, "%s|%q|%d|%d\n", e.g.fam.cat.Name, e.g.key.res, e.g.key.phase, e.g.key.kind)
 	}
 	for i, n := range p.folded {
 		if n > 0 {

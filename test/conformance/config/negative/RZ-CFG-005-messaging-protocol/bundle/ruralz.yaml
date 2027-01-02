@@ -1,0 +1,31 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: events
+spec:
+  protocol: http
+  endpoints:
+    - address: "events.shop.svc:8080"
+  messaging:
+    topic: orders
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: orders
+spec:
+  match:
+    path: {prefix: /orders}
+    methods: [POST]
+  upstreams:
+    - name: events

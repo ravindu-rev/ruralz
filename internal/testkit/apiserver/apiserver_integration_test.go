@@ -7,6 +7,8 @@ package apiserver
 
 import (
 	"context"
+	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -158,6 +160,68 @@ func TestServerAddress(t *testing.T) {
 			t.Errorf("the server's address after Close: %v", err)
 		} else {
 			_ = ln.Close()
+		}
+	})
+}
+
+// TestServerCluster: the server gives its cluster the addresses of Services and the
+// issuer that its Options name, or those that every cluster of a test has. Its own
+// Service, which is there once Start returns, has the first address, and the server's
+// certificate names it; a token of a service account and the discovery document
+// name the issuer.
+func TestServerCluster(t *testing.T) {
+	each(t, func(t *testing.T, r Release) {
+		for _, tt := range []struct {
+			name          string
+			o             Options
+			first, issuer string
+		}{
+			{"by default", Options{}, "10.97.0.1", "https://kubernetes.default.svc"},
+			{
+				"as its Options say",
+				Options{Services: netip.MustParsePrefix("10.99.0.0/16"), Issuer: "https://oidc.example.com/clusters/one"},
+				"10.99.0.1", "https://oidc.example.com/clusters/one",
+			},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				s := start(t, r, tt.o)
+				kubectl := func(stdin string, args ...string) string {
+					t.Helper()
+					out, _, err := s.Kubectl(t.Context(), stdin, args...)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return strings.TrimSpace(out)
+				}
+				if got := kubectl("", "get", "service", "kubernetes", "--output=jsonpath={.spec.clusterIP}"); got != tt.first {
+					t.Errorf("the address of the server's Service = %s, want %s", got, tt.first)
+				}
+				trust, err := pki.ClientTLS(s.ca, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				trust.ServerName = tt.first
+				conn, err := (&tls.Dialer{Config: trust}).DialContext(t.Context(), "tcp", s.addr.String())
+				if err != nil {
+					t.Errorf("the server's certificate does not name %s: %v", tt.first, err)
+				} else {
+					_ = conn.Close()
+				}
+
+				kubectl(`{"apiVersion":"v1","kind":"ServiceAccount","metadata":{"name":"reader"}}`, "create", "-f", "-")
+				token := kubectl("", "create", "token", "reader")
+				var claims, document struct {
+					Iss, Issuer string
+				}
+				payload, err := base64.RawURLEncoding.DecodeString(strings.Split(token+"..", ".")[1])
+				if err != nil || json.Unmarshal(payload, &claims) != nil || claims.Iss != tt.issuer {
+					t.Errorf("the issuer of a token = %q, %v, want %s", claims.Iss, err, tt.issuer)
+				}
+				b, err := s.Get(t.Context(), "/.well-known/openid-configuration")
+				if err != nil || json.Unmarshal(b, &document) != nil || document.Issuer != tt.issuer {
+					t.Errorf("the issuer of the discovery document = %q, %v, want %s", document.Issuer, err, tt.issuer)
+				}
+			})
 		}
 	})
 }

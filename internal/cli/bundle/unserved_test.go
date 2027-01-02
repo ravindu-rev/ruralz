@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/ociregistry"
+	"github.com/ravindu-rev/ruralz/internal/testkit/unserved"
 	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
@@ -24,14 +25,16 @@ import (
 // (docs/architecture/02-configuration-model.md "Diagnostics and source map").
 
 // warningPipeline is the pipeline of a release of milestone M3, which does not
-// serve what M4 delivers. It serves every apiVersion of this source and
-// deprecates none, so that its warnings are those of RZ-CFG-040 alone.
+// serve what M4 delivers, whatever this release serves. It serves every
+// apiVersion of this source and deprecates none, so that its warnings are those
+// of RZ-CFG-040 alone.
 var warningPipeline = sync.OnceValues(func() (*pipeline.Pipeline, error) {
-	o, err := pipelineOptions(Options{Clock: clocktest.New(epoch()), Serving: &milestone.Serving{Release: 3}})
+	m3 := milestone.Serving{Release: 3}
+	o, err := pipelineOptions(Options{Clock: clocktest.New(epoch()), Serving: &m3})
 	if err != nil {
 		return nil, err
 	}
-	o.Converters = versions.All()
+	o.Registry, o.Converters = unserved.Registry(m3), versions.All()
 	return pipeline.New(o)
 })
 
@@ -48,7 +51,7 @@ spec:
 `
 
 // eventsLine is the warning of eventsDoc in events.yaml.
-const eventsLine = `events.yaml:6:13 warning RZ-CFG-040 Upstream/events spec.protocol: protocol "kafka" is not served by this release (Planned (M4))`
+const eventsLine = `events.yaml:6:13 warning RZ-CFG-040 Upstream/events spec.protocol: protocol "kafka" is not served by this release (Planned (M4: Event publishing))`
 
 // eventsBundle is simpleBundle with eventsDoc.
 func eventsBundle() map[string]string {
@@ -129,7 +132,7 @@ func TestUnservedJSON(t *testing.T) {
 		Rule, Code, Severity, File, Message string
 		Line, Column                        int
 	}
-	const message = `protocol "kafka" is not served by this release (Planned (M4))`
+	const message = `protocol "kafka" is not served by this release (Planned (M4: Event publishing))`
 	dir := writeBundle(t, eventsBundle())
 	o := optionsWith(warningPipeline)
 	decode := func(verb string, to any) {

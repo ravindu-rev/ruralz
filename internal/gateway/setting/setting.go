@@ -11,8 +11,9 @@
 // as *Error values and ruralzd exits 2 (ExitUsage) naming each setting.
 // Settings errors carry no RZ code.
 //
-// Load checks syntax, RURALZ_ZONE, RURALZ_REGION and RURALZ_BIND_LOOPBACK
-// included, the configuration mode and the secret root overlap rule, reads
+// Load checks syntax, RURALZ_ZONE, RURALZ_REGION, RURALZ_BIND_LOOPBACK and
+// RURALZ_TEST_MESSAGES included, what the last of them needs beside it, the
+// configuration mode and the secret root overlap rule, reads
 // the State Store entry MAC key and loads the trust policy file through
 // internal/signing.LoadTrustPolicyFile. The owners of the other settings
 // read their files later: internal/adminauth the admin token files and TLS
@@ -78,6 +79,10 @@ const (
 	// EnvBindLoopback binds every client listener and the admin port to
 	// loopback instead of every interface: true or false.
 	EnvBindLoopback = "RURALZ_BIND_LOOPBACK"
+	// EnvTestMessages has the event sources connect to no broker and take
+	// their messages from the admin port: true or false. ruralz test run sets
+	// it for the Node that runs its cases.
+	EnvTestMessages = "RURALZ_TEST_MESSAGES"
 	// EnvGeoIPDatabaseFile is the MaxMind-format database file of
 	// authz.geoip: an absolute path.
 	EnvGeoIPDatabaseFile = "RURALZ_GEOIP_DATABASE_FILE"
@@ -132,10 +137,27 @@ once at start:
                                    oci://REGISTRY/REPOSITORY@sha256:DIGEST
                                    for a signed OCI Revision, or
                                    ruralz-control://HOST:8091 for Control
-                                   mode (required)
+                                   mode (required); a second HOST:8091 after a
+                                   comma, dialed while the first does not serve
+                                   the Node, is Planned (M4: Multi-region)
   RURALZ_DATA_DIR                  data directory (default /var/lib/ruralz)
   RURALZ_LOG_LEVEL                 debug, info, warn or error (default info)
   RURALZ_SECRET_ROOT               root of file secrets (default /etc/ruralz)
+  RURALZ_VAULT_ADDR                https URL of the Vault that the secretRef
+                                   provider vault reads (default none)
+  RURALZ_VAULT_ALLOWED_PREFIXES    API path prefixes that a vault reference may
+                                   read, comma-separated; required with
+                                   RURALZ_VAULT_ADDR, as is the next one
+  RURALZ_VAULT_AUTH                how the Node signs in to Vault: kubernetes,
+                                   approle or token
+  RURALZ_VAULT_AUTH_PATH           mount of that method (default its name)
+  RURALZ_VAULT_ROLE                role that kubernetes signs in to
+  RURALZ_VAULT_ROLE_ID_FILE        role ID of approle, an absolute path
+  RURALZ_VAULT_SECRET_ID_FILE      secret ID of approle, an absolute path
+  RURALZ_VAULT_TOKEN_FILE          token that an agent writes, for the method
+                                   token, an absolute path
+  RURALZ_VAULT_CA_FILE             CA certificates that verify Vault, an
+                                   absolute path (default the system roots)
   RURALZ_FETCH_ALLOW               addresses and CIDRs Bundle fetches may reach
   RURALZ_STATE_STORE_URL           State Store URL when the Gateway names none
   RURALZ_STATE_STORE_MAC_KEY_FILE  State Store entry MAC key: owned by you or
@@ -153,6 +175,12 @@ once at start:
   RURALZ_BIND_LOOPBACK             true binds every listener and the admin
                                    port to 127.0.0.1 and ::1 only, false to
                                    every interface (default false)
+  RURALZ_TEST_MESSAGES             true has the event sources connect to no
+                                   broker and take the messages that ruralz
+                                   test run sends to the admin port; only with
+                                   RURALZ_BIND_LOOPBACK=true and a Bundle
+                                   directory in RURALZ_CONFIG (default false);
+                                   Planned (M4: Event ingress)
   RURALZ_ADMIN_TOKEN_FILE          admin operator token
   RURALZ_ADMIN_METRICS_TOKEN_FILE  admin /metrics token
   RURALZ_ADMIN_TLS_DIR             admin TLS directory (tls.crt, tls.key, ca.crt)
@@ -187,8 +215,8 @@ var (
 	// included.
 	ErrRequired = vault.ErrRequired
 	// ErrControlAddress reports a ruralz-control:// RURALZ_CONFIG that
-	// names no HOST:PORT.
-	ErrControlAddress = errors.New("not a ruralz-control://HOST:PORT address")
+	// names no HOST:PORT, or more than two, or one twice.
+	ErrControlAddress = errors.New("not a ruralz-control://HOST:PORT address, or two with a comma between them")
 	// ErrNoIdentity reports a Control-mode Node that can neither use an
 	// identity nor get one: identity/ holds none that is valid and
 	// RURALZ_ENROLLMENT_TOKEN_FILE is unset.
@@ -224,9 +252,15 @@ var (
 	ErrZone = errors.New("zone must be 1 to 63 characters from [a-z0-9-]")
 	// ErrRegion reports a RURALZ_REGION outside its form.
 	ErrRegion = errors.New("region must be 1 to 63 characters from [a-z0-9-]")
-	// ErrBindLoopback reports a RURALZ_BIND_LOOPBACK other than true or
-	// false.
-	ErrBindLoopback = errors.New("must be true or false")
+	// ErrBool reports a RURALZ_BIND_LOOPBACK or a RURALZ_TEST_MESSAGES other
+	// than true or false.
+	ErrBool = errors.New("must be true or false")
+	// ErrTestMessagesLoopback and ErrTestMessagesSource report
+	// RURALZ_TEST_MESSAGES=true on a Node that other hosts reach, and on one
+	// that takes its Revisions from somewhere else than a directory: the
+	// setting is for the Node of a test run alone.
+	ErrTestMessagesLoopback = errors.New("true needs " + EnvBindLoopback + "=true")
+	ErrTestMessagesSource   = errors.New("true needs a rendered Bundle directory in " + EnvConfig)
 	// ErrMACKeyFile reports a MAC key file that is not a readable regular
 	// file.
 	ErrMACKeyFile = errors.New("MAC key file is not a readable regular file")
@@ -340,9 +374,10 @@ type Settings struct {
 	// absolute) in ModeFile. It need not exist yet: the watcher keeps
 	// polling.
 	Config string
-	// ControlAddress is the HOST:PORT a ModeControl Node dials, a replica
-	// or relay of Ruralz Control.
-	ControlAddress string
+	// ControlAddresses are the HOST:PORTs a ModeControl Node dials, replicas
+	// or relays of Ruralz Control: one, or a second for when the first does
+	// not serve the Node.
+	ControlAddresses []string
 	// DataDir is RURALZ_DATA_DIR (made absolute) or DefaultDataDir.
 	DataDir string
 	// LogLevel is RURALZ_LOG_LEVEL or DefaultLogLevel.
@@ -382,6 +417,11 @@ type Settings struct {
 	// one socket per address, instead of every interface
 	// (docs/architecture/03-data-plane.md "Listeners and protocols").
 	BindLoopback bool
+	// TestMessages is RURALZ_TEST_MESSAGES=true: the event sources connect to no
+	// broker, and POST /test/messages of the admin port gives them their messages
+	// (docs/architecture/03-data-plane.md "Admin endpoints"). Only with
+	// BindLoopback and in ModeFile.
+	TestMessages bool
 	// GeoIPDatabaseFile is RURALZ_GEOIP_DATABASE_FILE, the MaxMind-format
 	// database of authz.geoip (docs/architecture/08-security-and-identity.md
 	// "IP filtering and GeoIP"); the file need not exist yet, since the
@@ -455,6 +495,19 @@ func (s *Settings) Protected() []ProtectedPath {
 	return out
 }
 
+// Arguments refuses every command-line argument (os.Args[1:]), as ruralzd
+// takes none, with an *Error that wraps ErrUsage. It reads nothing else, so
+// no Node starts with one, whatever its environment says. ruralzd writes
+// Usage for it, in which ruralz test run looks for RURALZ_TEST_MESSAGES
+// before it relies on that setting (docs/reference/01-cli-and-api-surface.md
+// "Local ruralzd launched by the CLI").
+func Arguments(args []string) error {
+	if len(args) > 0 {
+		return &Error{Err: fmt.Errorf("%w (got %q)", ErrUsage, args[0])}
+	}
+	return nil
+}
+
 // Load parses the command-line arguments (os.Args[1:]) and the settings
 // read through lookupEnv (nil selects os.LookupEnv), and reads the MAC key
 // file, the trust policy file and, in OCI file mode, the registry
@@ -462,8 +515,8 @@ func (s *Settings) Protected() []ProtectedPath {
 // counts as unset. Any argument is a usage error reported alone; otherwise
 // every invalid setting is reported, joined, as *Error values.
 func Load(ctx context.Context, args []string, lookupEnv func(string) (string, bool)) (Settings, error) {
-	if len(args) > 0 {
-		return Settings{}, &Error{Err: fmt.Errorf("%w (got %q)", ErrUsage, args[0])}
+	if err := Arguments(args); err != nil {
+		return Settings{}, err
 	}
 	if lookupEnv == nil {
 		lookupEnv = os.LookupEnv
@@ -479,11 +532,11 @@ func Load(ctx context.Context, args []string, lookupEnv func(string) (string, bo
 		LogLevel:   DefaultLogLevel,
 		SecretRoot: DefaultSecretRoot,
 	}
-	s.Config, s.OCI, s.ControlAddress = l.config(get(EnvConfig))
+	s.Config, s.OCI, s.ControlAddresses = l.config(get(EnvConfig))
 	switch {
 	case !s.OCI.Digest.IsZero() || s.OCI.Tag != "":
 		s.Mode = ModeOCI
-	case s.ControlAddress != "":
+	case len(s.ControlAddresses) > 0:
 		s.Mode = ModeControl
 	}
 	if v := get(EnvDataDir); v != "" {
@@ -506,7 +559,16 @@ func Load(ctx context.Context, args []string, lookupEnv func(string) (string, bo
 		s.Region = l.place(EnvRegion, v, ErrRegion)
 	}
 	if v := get(EnvBindLoopback); v != "" {
-		s.BindLoopback = l.bindLoopback(v)
+		s.BindLoopback = l.boolean(EnvBindLoopback, v)
+	}
+	if v := get(EnvTestMessages); v != "" {
+		s.TestMessages = l.boolean(EnvTestMessages, v)
+	}
+	if s.TestMessages && !s.BindLoopback {
+		l.fail(EnvTestMessages, ErrTestMessagesLoopback)
+	}
+	if s.TestMessages && s.Mode != ModeFile {
+		l.fail(EnvTestMessages, ErrTestMessagesSource)
 	}
 	s.AdminTokenFile = l.absolute(EnvAdminTokenFile, get(EnvAdminTokenFile))
 	s.AdminMetricsTokenFile = l.absolute(EnvAdminMetricsTokenFile, get(EnvAdminMetricsTokenFile))
@@ -584,12 +646,12 @@ func (l *loader) fail(setting string, err error) {
 // config parses RURALZ_CONFIG: a path selects file mode and returns the
 // path; oci:// selects OCI file mode and returns its reference, a tag
 // polled or a digest pinned; ruralz-control:// selects Control mode and
-// returns the address to dial; any other URL is refused. Only the scheme
+// returns the addresses to dial; any other URL is refused. Only the scheme
 // is echoed in errors.
-func (l *loader) config(v string) (path string, ref signing.Reference, control string) {
+func (l *loader) config(v string) (path string, ref signing.Reference, control []string) {
 	if v == "" {
 		l.fail(EnvConfig, fmt.Errorf("%w; set it to a rendered Bundle directory, an oci:// reference or a ruralz-control:// address", ErrRequired))
-		return "", signing.Reference{}, ""
+		return "", signing.Reference{}, nil
 	}
 	if scheme, ok := urlScheme(v); ok {
 		switch strings.ToLower(scheme) {
@@ -597,26 +659,49 @@ func (l *loader) config(v string) (path string, ref signing.Reference, control s
 			ref, err := signing.ParseReference(v[len(scheme)+len("://"):])
 			if err != nil {
 				l.fail(EnvConfig, fmt.Errorf("%w: %w", ErrOCIReference, err))
-				return "", signing.Reference{}, ""
+				return "", signing.Reference{}, nil
 			}
-			return "", ref, ""
+			return "", ref, nil
 		case schemeControl:
-			addr, err := controlAddress(v[len(scheme)+len("://"):])
+			list, err := controlAddresses(v[len(scheme)+len("://"):])
 			if err != nil {
 				l.fail(EnvConfig, fmt.Errorf("%w: %w", ErrControlAddress, err))
-				return "", signing.Reference{}, ""
+				return "", signing.Reference{}, nil
 			}
-			return "", signing.Reference{}, addr
+			return "", signing.Reference{}, list
 		default:
 			l.fail(EnvConfig, fmt.Errorf("%w: scheme %q", ErrSource, scheme))
 		}
-		return "", signing.Reference{}, ""
+		return "", signing.Reference{}, nil
 	}
-	return l.makeAbs(EnvConfig, v), signing.Reference{}, ""
+	return l.makeAbs(EnvConfig, v), signing.Reference{}, nil
 }
 
 // schemeControl is the scheme of Control mode.
 const schemeControl = "ruralz-control"
+
+// controlAddresses checks what follows ruralz-control://: one HOST:PORT, or
+// two that differ, a comma between them.
+func controlAddresses(v string) ([]string, error) {
+	list := strings.Split(v, ",")
+	if len(list) > 2 {
+		return nil, fmt.Errorf("it names %d addresses, and a Node takes two at most", len(list))
+	}
+	for i, one := range list {
+		address, err := controlAddress(one)
+		switch {
+		case err != nil && i > 0:
+			return nil, fmt.Errorf("its second address: %w", err)
+		case err != nil:
+			return nil, err
+		}
+		list[i] = address
+	}
+	if len(list) == 2 && strings.EqualFold(list[0], list[1]) {
+		return nil, errors.New("its two addresses are the same")
+	}
+	return list, nil
+}
 
 // controlAddress checks the HOST:PORT of a ruralz-control:// address: a
 // host name or IP address, an IPv6 one in brackets, and a port from 1 to
@@ -777,16 +862,17 @@ func (l *loader) place(setting, v string, form error) string {
 	return v
 }
 
-// bindLoopback parses RURALZ_BIND_LOOPBACK: true or false as pack section
-// 2 spells them; any other value, another case included, refuses start.
-func (l *loader) bindLoopback(v string) bool {
+// boolean parses RURALZ_BIND_LOOPBACK and RURALZ_TEST_MESSAGES: true or false
+// as pack section 2 spells them; any other value, another case included,
+// refuses start.
+func (l *loader) boolean(setting, v string) bool {
 	switch v {
 	case "true":
 		return true
 	case "false":
 		return false
 	}
-	l.fail(EnvBindLoopback, fmt.Errorf("%w, got %q", ErrBindLoopback, echo(v)))
+	l.fail(setting, fmt.Errorf("%w, got %q", ErrBool, echo(v)))
 	return false
 }
 

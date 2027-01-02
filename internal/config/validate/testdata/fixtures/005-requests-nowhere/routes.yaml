@@ -1,0 +1,13 @@
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: requests}
+spec:
+  match: {path: {prefix: /orders}}
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: messages}
+spec:
+  match: {topic: "devices/{device}"}
+  upstreams: [{name: orders}]

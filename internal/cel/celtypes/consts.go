@@ -76,7 +76,8 @@ func authMethodVal(m string) ref.Val {
 // other method's claims are the empty map (expr.Auth).
 const authMethodJWT = "jwt"
 
-// errorKindVal is error.kind: "connect", "timeout", "reset" or "tls".
+// errorKindVal is error.kind: "connect", "timeout", "reset", "tls" or
+// "refused".
 func errorKindVal(k string) ref.Val {
 	switch k {
 	case "connect":
@@ -87,6 +88,8 @@ func errorKindVal(k string) ref.Val {
 		return types.String("reset")
 	case "tls":
 		return types.String("tls")
+	case "refused":
+		return types.String("refused")
 	default:
 		return types.String(k)
 	}

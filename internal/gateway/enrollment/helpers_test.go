@@ -73,9 +73,10 @@ type rig struct {
 	enroller *Enroller
 	// token is the token file.
 	token string
-	// answer answers Enroll; pins and requests are the dials it saw.
+	// answer answers Enroll; pins, clusters and requests are the dials it saw.
 	answer   func(req *controlv1.EnrollRequest) (*controlv1.EnrollResponse, error)
 	pins     []string
+	clusters []string
 	requests []*controlv1.EnrollRequest
 	changes  []string
 }
@@ -126,8 +127,9 @@ func (r *rig) restart() {
 	r.store = s
 	r.enroller, err = NewEnroller(EnrollerConfig{
 		Store: s, Credentials: TokenFile{Path: r.token}, Version: testVersion, SchemaLevels: map[string]uint32{"ruralz/v1alpha1": 2}, Clock: r.clk, Logger: log,
-		Dial: func(serverCA string) (Caller, error) {
-			r.pins = append(r.pins, serverCA)
+		Dial: func(cred Credential) (Caller, error) {
+			r.pins = append(r.pins, cred.ServerCA)
+			r.clusters = append(r.clusters, cred.Cluster)
 			return callerFunc(func(req *controlv1.EnrollRequest) (*controlv1.EnrollResponse, error) {
 				r.requests = append(r.requests, req)
 				return r.answer(req)

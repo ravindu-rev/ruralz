@@ -1,0 +1,1 @@
+ruralz.yaml:28:27 error RZ-CFG-005 Upstream/events spec.messaging.credentials.oauth2.extensions.identityPoolId: must be a string, not an object

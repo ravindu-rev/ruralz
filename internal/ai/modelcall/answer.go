@@ -383,11 +383,10 @@ func (a *Answer) apply(ctx context.Context, x filter.Exchange, changes []change)
 	if err != nil || same(body, a.body) {
 		return err
 	}
-	if err := replace(ctx, x, body, held); err != nil {
-		return err
-	}
+	// What the old body reads as goes before the data plane gives its memory back.
 	a.call.dropAnswer(x)
-	return nil
+	a.body, a.document, a.items, a.runs = nil, nil, nil, nil
+	return replace(ctx, x, body, held)
 }
 
 // rewriteStream returns the body of a stream with the changes, of which held bytes

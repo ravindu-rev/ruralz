@@ -298,9 +298,9 @@ func (n *routedNode) complete(t testing.TB, model, more string, header ...[2]str
 
 // attempts returns the attempts of the one model call in the access record of
 // trace.
-func (n *routedNode) attempts(t testing.TB, trace string) []usage.Attempt {
+func (g *gateway) attempts(t testing.TB, trace string) []usage.Attempt {
 	t.Helper()
-	field, err := json.Marshal(n.record(t, trace)["ai"])
+	field, err := json.Marshal(g.record(t, trace)["ai"])
 	if err != nil {
 		t.Fatal(err)
 	}

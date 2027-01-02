@@ -1,0 +1,191 @@
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: accepted}
+spec:
+  protocol: kafka
+  endpoints: [{address: "kafka.shop.svc:9092"}]
+  tls: {}
+  messaging:
+    topic: t
+    credentials:
+      oauth2:
+        tokenUrl: https://auth.shop.example/oauth2/token
+        clientId: ruralz
+        clientSecret: {secretRef: {provider: env, name: RURALZ_SECRET_K1}}
+        extensions:
+          logicalCluster: lkc-1a2b3c
+          identityPoolId: "pool-a1,pool-b2"
+          Auth: another name than auth
+          breaks: "a\tb\r\nc"
+          longest: vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
+          signs: "a=b=~ !"
+          a: v
+          b: v
+          c: v
+          d: v
+          e: v
+          f: v
+          g: v
+          h: v
+          i: v
+          j: v
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: accepted-none}
+spec:
+  protocol: kafka
+  endpoints: [{address: "kafka.shop.svc:9092"}]
+  tls: {}
+  messaging:
+    topic: t
+    credentials:
+      oauth2:
+        tokenUrl: https://auth.shop.example/oauth2/token
+        clientId: ruralz
+        clientSecret: {secretRef: {provider: env, name: RURALZ_SECRET_K1}}
+        extensions: {}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: names}
+spec:
+  protocol: kafka
+  endpoints: [{address: "kafka.shop.svc:9092"}]
+  tls: {}
+  messaging:
+    topic: t
+    credentials:
+      oauth2:
+        tokenUrl: https://auth.shop.example/oauth2/token
+        clientId: ruralz
+        clientSecret: {secretRef: {provider: env, name: RURALZ_SECRET_K1}}
+        extensions:
+          auth: v
+          logical-cluster: v
+          cluster1: v
+          "": v
+          région: v
+          "a b": v
+          "a=b": v
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: seventeen}
+spec:
+  protocol: kafka
+  endpoints: [{address: "kafka.shop.svc:9092"}]
+  tls: {}
+  messaging:
+    topic: t
+    credentials:
+      oauth2:
+        tokenUrl: https://auth.shop.example/oauth2/token
+        clientId: ruralz
+        clientSecret: {secretRef: {provider: env, name: RURALZ_SECRET_K1}}
+        extensions:
+          a: v
+          b: v
+          c: v
+          d: v
+          e: v
+          f: v
+          g: v
+          h: v
+          i: v
+          j: v
+          k: v
+          l: v
+          m: v
+          n: v
+          o: v
+          p: v
+          q: v
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: seventeen-with-a-broken-one}
+spec:
+  protocol: kafka
+  endpoints: [{address: "kafka.shop.svc:9092"}]
+  tls: {}
+  messaging:
+    topic: t
+    credentials:
+      oauth2:
+        tokenUrl: https://auth.shop.example/oauth2/token
+        clientId: ruralz
+        clientSecret: {secretRef: {provider: env, name: RURALZ_SECRET_K1}}
+        extensions:
+          a: v
+          b: v
+          c: v
+          d: v
+          e: v
+          f: v
+          g: v
+          h: v
+          i: v
+          j: v
+          k: v
+          l: v
+          m: v
+          n: v
+          o: v
+          p: v
+          x1: v
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: values}
+spec:
+  protocol: kafka
+  endpoints: [{address: "kafka.shop.svc:9092"}]
+  tls: {}
+  messaging:
+    topic: t
+    credentials:
+      oauth2:
+        tokenUrl: https://auth.shop.example/oauth2/token
+        clientId: ruralz
+        clientSecret: {secretRef: {provider: env, name: RURALZ_SECRET_K1}}
+        extensions:
+          empty: ""
+          escape: "a\x01auth=b"
+          long: vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
+          nul: "\0"
+          other: é
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: mqtt-with-a-broken-one}
+spec:
+  protocol: mqtt
+  endpoints: [{address: "mqtt.shop.svc:8883"}]
+  tls: {}
+  messaging:
+    topic: t
+    credentials:
+      oauth2:
+        tokenUrl: https://auth.shop.example/oauth2/token
+        clientId: ruralz
+        clientSecret: {secretRef: {provider: env, name: RURALZ_SECRET_K1}}
+        extensions:
+          x1: ""
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: nats-with-a-broken-one}
+spec:
+  protocol: nats
+  endpoints: [{address: "nats.shop.svc:4222"}]
+  tls: {}
+  messaging:
+    topic: t
+    credentials:
+      oauth2:
+        tokenUrl: https://auth.shop.example/oauth2/token
+        clientId: ruralz
+        clientSecret: {secretRef: {provider: env, name: RURALZ_SECRET_K1}}
+        extensions:
+          x1: ""

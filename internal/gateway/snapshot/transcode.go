@@ -54,6 +54,11 @@ type Sent struct {
 	Header http.Header
 	// Body is whole (RequestBody.Buffered).
 	Body RequestBody
+	// Idempotency says whether the Upstream may get the request twice, for a hedge and
+	// for the default retryOn. The method that is called decides it on both sides: for
+	// a request made of a call it is set here, while the descriptors of a grpc Upstream
+	// say it of a call that a request became.
+	Idempotency Idempotency
 	// Unary tells that the leg is a unary call. Forms are then those of its
 	// messages, without Text, for the Policies of the Upstream and for CEL.
 	Unary bool

@@ -125,9 +125,10 @@ type Key string
 // lower-cased. Paths are keyed in the form the Router matches, so
 // spellings of one path share a key: an exact or prefix path as
 // [NormalizePath] gives it, and a template by its canonical text
-// ([Template.String]: normalized literals, parameter names kept). Every
-// other difference, such as a template parameter name, a regex spelling, a
-// method's case or a When source, gives a different key. MatchKey never
+// ([Template.String]: normalized literals, parameter names kept). A topic is
+// keyed without the names in its braces. Every other difference, such as a
+// template parameter name, a regex spelling, a method's case or a When
+// source, gives a different key. MatchKey never
 // fails: a host that does not parse is folded by case only, a path that
 // does not parse is keyed verbatim, and validation reports both
 // separately.
@@ -174,7 +175,7 @@ func MatchKey(c *Criteria) Key {
 		b = append(b, '-')
 	}
 	b = append(b, " topic="...)
-	b = strconv.AppendQuote(b, c.Topic)
+	b = strconv.AppendQuote(b, keyTopic(c.Topic))
 	b = append(b, " when="...)
 	b = strconv.AppendQuote(b, c.When)
 	return Key(b)

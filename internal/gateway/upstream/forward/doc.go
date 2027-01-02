@@ -20,9 +20,10 @@
 //
 // When that leg is refused before any attempt is sent, 503 RZ-UP-005 (the
 // breaker is open, or half-open with its probe in flight), RZ-UP-006 (the
-// bulkhead and its pending queue are full) or RZ-UP-008 (the Endpoint set
-// is empty), the request picks again by weight among the entries it has
-// not tried, under the same rule, so a weight-0 entry serves once every
+// bulkhead and its pending queue are full), RZ-UP-008 (the Endpoint set
+// is empty) or RZ-UP-012 (1,024 messages wait for the confirmation of the
+// message broker), the request picks again by weight among the entries it
+// has not tried, under the same rule, so a weight-0 entry serves once every
 // weighted entry was refused. Each entry is tried at most once, and when
 // none is left the request answers with the last refusal. A refused leg
 // sent nothing: no leg Phase ran and the request body was not opened, so
@@ -50,8 +51,9 @@
 // internal/adminapi (docs/architecture/03-data-plane.md "Admin
 // endpoints"): one entry per Upstream runtime a live snapshot holds, in
 // name order, with its Endpoint source, breaker, bulkhead, retry budget,
-// panic mode, balancer structures and Endpoints; times in RFC 3339 UTC,
-// null when unset; lists [] when empty. DebugHandler serves it; the
-// ruralzd wiring injects that handler into the admin server, which
-// authenticates, routes and refuses other methods first.
+// panic mode, balancer structures and Endpoints, or with its connection to
+// message brokers; times in RFC 3339 UTC, null when unset; lists [] when
+// empty. DebugHandler serves it; the ruralzd wiring injects that handler
+// into the admin server, which authenticates, routes and refuses other
+// methods first.
 package forward

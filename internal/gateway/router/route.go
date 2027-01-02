@@ -60,13 +60,11 @@ type operation struct {
 // compileRoute checks and compiles in's criteria.
 func compileRoute(in *Route) (*route, error) {
 	c := routematch.CriteriaOf(in.Match)
-	switch {
-	case c.Topic != "":
-		return nil, errcode.Errorf(codeUnserved, "match.topic matches event ingress, which the HTTP Router does not serve")
-	case c.When != "" && in.When == nil:
-		return nil, errors.New("match.when has no compiled program")
-	case c.When == "" && in.When != nil:
-		return nil, errors.New("a match.when program is set without match.when")
+	if c.Topic != "" {
+		return nil, errcode.Errorf(routematch.CodeInvalid, "match.topic takes messages, and the listener has requests")
+	}
+	if err := checkWhen(&c, in); err != nil {
+		return nil, err
 	}
 	rt := &route{index: in.Index, name: in.Name, key: routematch.MatchKey(&c), methods: c.Methods, when: in.When}
 	if err := rt.compilePath(c.Path); err != nil {
@@ -94,12 +92,8 @@ func compileRoute(in *Route) (*route, error) {
 	if len(rt.hosts) == 0 {
 		rt.hosts = []routematch.HostPattern{{}}
 	}
-	for _, h := range c.Headers {
-		m, err := routematch.CompileHeader(h)
-		if err != nil {
-			return nil, err
-		}
-		rt.headers = append(rt.headers, m)
+	if rt.headers, err = compileHeaders(c.Headers); err != nil {
+		return nil, err
 	}
 	if g := c.GRPC; g != nil {
 		switch {
@@ -117,6 +111,32 @@ func compileRoute(in *Route) (*route, error) {
 		}
 	}
 	return rt, nil
+}
+
+// checkWhen checks that in has a compiled program exactly where its criteria c have a
+// match.when.
+func checkWhen(c *routematch.Criteria, in *Route) error {
+	switch {
+	case c.When != "" && in.When == nil:
+		return errors.New("match.when has no compiled program")
+	case c.When == "" && in.When != nil:
+		return errors.New("a match.when program is set without match.when")
+	default:
+		return nil
+	}
+}
+
+// compileHeaders compiles the headers criteria.
+func compileHeaders(hs []routematch.HeaderCriteria) ([]routematch.HeaderMatcher, error) {
+	var out []routematch.HeaderMatcher
+	for _, h := range hs {
+		m, err := routematch.CompileHeader(h)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, nil
 }
 
 // compileOperation compiles a graphql criterion. One that sets nothing matches
@@ -271,11 +291,8 @@ func (m *matcher) try(rt *route) bool {
 	if !routematch.MethodMatch(rt.methods, q.Method) && (m.preflight == "" || !slices.Contains(rt.methods, m.preflight)) {
 		return false
 	}
-	for i := range rt.headers {
-		h := &rt.headers[i]
-		if !h.Match(fieldLines(q.Header, h)) {
-			return false
-		}
+	if len(rt.headers) > 0 && !m.headersHold(rt) {
+		return false
 	}
 	if rt.grpc != "" && !rt.grpcMatch(q.Path) {
 		return false
@@ -284,16 +301,8 @@ func (m *matcher) try(rt *route) bool {
 	if rt.tmpl != nil {
 		params = rt.tmpl.capture(q.Path, params)
 	}
-	if rt.when != nil {
-		m.setPathParams(params)
-		ok, err := rt.when.EvalBool(q.Vars)
-		if err != nil {
-			m.err = errcode.Wrap(codeWhen, fmt.Errorf("router: route %q: match.when: %w", rt.name, err))
-			return true
-		}
-		if !ok {
-			return false
-		}
+	if rt.when != nil && !m.whenHolds(rt, params) {
+		return m.err != nil
 	}
 	if rt.graphql != nil {
 		ok, known := rt.graphql.match(&q.Operation)
@@ -313,6 +322,42 @@ func (m *matcher) try(rt *route) bool {
 	}
 	m.route, m.won = rt.index, params
 	return true
+}
+
+// headersHold reports whether the request meets the headers criteria of rt.
+func (m *matcher) headersHold(rt *route) bool {
+	for i := range rt.headers {
+		if h := &rt.headers[i]; !h.Match(fieldLines(m.q.Header, h)) {
+			return false
+		}
+	}
+	return true
+}
+
+// whenHolds reports whether the match.when of rt is true for the request, with params
+// as what its path captures. One that fails sets err, which ends the matching.
+func (m *matcher) whenHolds(rt *route, params []expr.Param) bool {
+	m.setPathParams(params)
+	ok, err := rt.when.EvalBool(m.q.Vars)
+	if err != nil {
+		m.err = errcode.Wrap(codeWhen, fmt.Errorf("router: route %q: match.when: %w", rt.name, err))
+	}
+	return ok && err == nil
+}
+
+// result returns what the matching has found, and leaves the captures of the winner in
+// the activation, or none.
+func (m *matcher) result() snapshot.MatchResult {
+	if m.route < 0 {
+		m.setPathParams(m.params)
+		res := snapshot.MatchResult{Route: -1, Err: m.err}
+		if m.undecided != nil {
+			res.Undecided, res.Needs = true, m.undecided.needs
+		}
+		return res
+	}
+	m.setPathParams(m.won)
+	return snapshot.MatchResult{Route: m.route, Params: m.won}
 }
 
 // match reports whether op, what is known of the request's operation, is what

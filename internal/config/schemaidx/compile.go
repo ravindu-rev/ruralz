@@ -419,12 +419,23 @@ func (c *compiler) extension(r *raw, k string, v any, ptr string) error {
 			r.kw.Impact |= i
 		}
 	case "x-ruralz-since":
-		n, ok := v.(json.Number)
-		level, err := strconv.Atoi(string(n))
-		if !ok || err != nil || level < 0 {
+		level, ok := schemaLevel(v)
+		if !ok {
 			return schemaErr(ptr, "x-ruralz-since must be a non-negative integer")
 		}
 		r.kw.Since = level
+	case "x-ruralz-since-values":
+		levels, err := schemaLevels(v, ptr, k)
+		if err != nil {
+			return err
+		}
+		r.kw.SinceValues = levels
+	case "x-ruralz-since-variables":
+		levels, err := schemaLevels(v, ptr, k)
+		if err != nil {
+			return err
+		}
+		r.kw.SinceVariables = levels
 	case "x-ruralz-validations":
 		l, ok := v.([]any)
 		if !ok {
@@ -629,15 +640,19 @@ func effTypes(r *raw, memo map[*raw]TypeSet) TypeSet {
 // navFree rejects navigation inside anyOf and oneOf branches: the index
 // merges only conjunctive parts, and the generator uses the combinators for
 // scalar type unions and field combinations (exactlyOneOf, atLeastOneOf).
+// A branch may hold an enum, as in the authoring view, and with it the levels
+// of its values.
 func navFree(r *raw, seen map[*raw]bool) error {
 	if seen[r] {
 		return nil
 	}
 	seen[r] = true
+	kw := r.kw
+	kw.SinceValues = nil
 	if len(r.props) > 0 || r.items != nil || r.addl != nil || r.addlFalse || r.ifc != nil ||
-		r.hasDflt || !isZeroKeywords(r.kw) {
+		r.hasDflt || !isZeroKeywords(kw) {
 		return schemaErr(r.ptr, "anyOf and oneOf branches may not declare properties, items, "+
-			"additionalProperties, if, default or x-ruralz-* keywords")
+			"additionalProperties, if, default or an x-ruralz-* keyword other than x-ruralz-since-values")
 	}
 	for _, next := range slices.Concat([]*raw{r.ref}, r.allOf, r.anyOf, r.oneOf) {
 		if next == nil {
@@ -652,7 +667,32 @@ func navFree(r *raw, seen map[*raw]bool) error {
 
 func isZeroKeywords(k Keywords) bool {
 	return k.List == ListNone && k.ListKey == "" && k.Ref == "" && !k.Secret && k.CEL == nil &&
-		k.Impact == 0 && k.Since == 0 && len(k.Validations) == 0
+		k.Impact == 0 && k.Since == 0 && len(k.SinceValues) == 0 && len(k.SinceVariables) == 0 && len(k.Validations) == 0
+}
+
+// schemaLevel returns a schema level, a JSON integer of 0 or more.
+func schemaLevel(v any) (int, bool) {
+	n, ok := v.(json.Number)
+	level, err := strconv.Atoi(string(n))
+	return level, ok && err == nil && level >= 0
+}
+
+// schemaLevels returns the levels that the keyword k gives by name, of enum values or of
+// CEL variables.
+func schemaLevels(v any, ptr, k string) (map[string]int, error) {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil, schemaErr(ptr, "%s must be an object", k)
+	}
+	out := make(map[string]int, len(m))
+	for name, v := range m {
+		level, ok := schemaLevel(v)
+		if !ok {
+			return nil, schemaErr(ptr, "%s: the level of %q must be a non-negative integer", k, name)
+		}
+		out[name] = level
+	}
+	return out, nil
 }
 
 // resolve follows a local $ref ("#" plus a JSON pointer) and returns the

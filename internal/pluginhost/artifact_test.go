@@ -108,7 +108,7 @@ func TestCheckArtifact(t *testing.T) {
 			return m.Encode()
 		}(), spec: headersSpec(), code: CodeArtifact, msg: "imports its memory"},
 		{name: "no memory", bin: func() []byte { var m ht.Module; return m.Encode() }(), spec: headersSpec(), code: CodeArtifact, msg: "defines 0 memories"},
-		{name: "another abi", bin: continueGuest(), spec: &v1alpha1.PluginSpec{ABI: "proxy-wasm", Phases: []v1alpha1.Phase{v1alpha1.PhaseOnRequestHeaders}}, code: CodeArtifact},
+		{name: "another abi", bin: continueGuest(), spec: &v1alpha1.PluginSpec{ABI: "ruralz.plugin.v2", Phases: []v1alpha1.Phase{v1alpha1.PhaseOnRequestHeaders}}, code: CodeArtifact, msg: `abi "ruralz.plugin.v2" is neither ruralz.plugin.v1 nor proxy-wasm`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

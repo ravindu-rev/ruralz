@@ -1,0 +1,39 @@
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: ai}
+spec: {protocol: ai, messaging: {topic: orders}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: graphql}
+spec: {protocol: graphql, endpoints: [{address: "products.shop.svc:8080"}], messaging: {topic: orders}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: grpc}
+spec: {protocol: grpc, endpoints: [{address: "cart.shop.svc:9090"}], messaging: {topic: orders}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: http}
+spec: {protocol: http, endpoints: [{address: "stock.shop.svc:8080"}], messaging: {topic: "a b", credentials: {token: {secretRef: {provider: env, name: RURALZ_SECRET_TOKEN}}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: websocket}
+spec: {protocol: websocket, endpoints: [{address: "updates.shop.svc:8080"}], messaging: {}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: kafka}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}], messaging: {topic: orders}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: mqtt}
+spec: {protocol: mqtt, endpoints: [{address: "mqtt.shop.svc:1883"}], messaging: {topic: orders}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: nats}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], messaging: {topic: orders}}

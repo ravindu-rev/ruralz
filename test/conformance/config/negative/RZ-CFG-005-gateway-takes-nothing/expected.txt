@@ -1,0 +1,1 @@
+ruralz.yaml:6:3 error RZ-CFG-005 Gateway/edge spec: at least one of listeners, eventSources is required

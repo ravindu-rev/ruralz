@@ -1,0 +1,10 @@
+exit 0
+--- stdout ---
+ruralz.yaml:28:13 warning cleartext-hop Upstream/shop-kafka spec.protocol: Upstream "shop-kafka" connects to its Endpoints without TLS
+ruralz.yaml:37:13 warning cleartext-hop Upstream/warehouse spec.protocol: Upstream "warehouse" connects to its Endpoints without TLS
+--- stderr ---
+exit 0
+--- stdout ---
+ruralz.yaml:28:13 warning cleartext-hop Upstream/shop-kafka spec.protocol: Upstream "shop-kafka" connects to its Endpoints without TLS [environment=prod]
+ruralz.yaml:37:13 warning cleartext-hop Upstream/warehouse spec.protocol: Upstream "warehouse" connects to its Endpoints without TLS [environment=prod]
+--- stderr ---

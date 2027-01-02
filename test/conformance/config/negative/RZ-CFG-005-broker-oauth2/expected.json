@@ -1,0 +1,21 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 24,
+    "column": 9,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "messaging",
+      "credentials",
+      "oauth2",
+      "clientSecret"
+    ],
+    "message": "messaging.credentials.oauth2.clientSecret is required by grantType client-credentials"
+  }
+]

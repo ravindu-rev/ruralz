@@ -5,6 +5,7 @@ package controlstore
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 )
@@ -18,6 +19,25 @@ type txn struct {
 	undo      []func()
 	unrefd    []Digest
 	auditSeqs []uint64
+	// changes are the parts that the command changed, and reopened says that
+	// it opened a storeEpoch, which changes more than these.
+	changes  []Change
+	reopened bool
+	// clusterOf is the option ClusterOf of the machine, nil without it.
+	clusterOf func(bucket string, value []byte) string
+}
+
+// touch notes that the command changed a part.
+func (t *txn) touch(p Part) { t.changes = append(t.changes, Change{Part: p}) }
+
+// touchRecord notes that the command changed or deleted the record old, or
+// created one when that is nil.
+func (t *txn) touchRecord(bucket, key string, old *Record) {
+	c := Change{Part: Part{Kind: PartRecord, Scope: bucket, Key: key}}
+	if old != nil && t.clusterOf != nil {
+		c.Before = t.clusterOf(bucket, old.Value)
+	}
+	t.changes = append(t.changes, c)
 }
 
 // reject builds a rejection.
@@ -105,6 +125,8 @@ func (t *txn) apply(op Op) *Rejection {
 		return t.put(o)
 	case Delete:
 		return t.delete(o)
+	case Require:
+		return t.require(o)
 	case Assign:
 		return t.assign(o.Assignment)
 	case Promote:
@@ -128,7 +150,7 @@ func (t *txn) apply(op Op) *Rejection {
 	case AddPending:
 		return t.addPending(o.Member)
 	case RemovePending:
-		delMap(t, t.st.pending, o.ServerID)
+		t.removePending(o.ServerID)
 		return nil
 	case RevokePeer:
 		return t.revokePeer(o.ServerID)
@@ -223,6 +245,7 @@ func (t *txn) put(o Put) *Rejection {
 			t.unref(d)
 		}
 	}
+	t.touchRecord(o.Bucket, o.Key, cur)
 	return nil
 }
 
@@ -248,7 +271,16 @@ func (t *txn) delete(o Delete) *Rejection {
 	if len(b) == 0 {
 		delMap(t, t.st.buckets, o.Bucket)
 	}
+	t.touchRecord(o.Bucket, o.Key, cur)
 	return nil
+}
+
+// require checks the precondition of a record and changes nothing.
+func (t *txn) require(o Require) *Rejection {
+	if !validBucket(o.Bucket) || o.Key == "" || o.Cond == (Cond{}) {
+		return reject(RejectInvalid, "bucket %q, key %q or precondition is malformed", o.Bucket, o.Key)
+	}
+	return checkCond(o.Cond, t.st.buckets[o.Bucket][o.Key])
 }
 
 // fenceCheck applies the apply-time sequence check: the entry is at the
@@ -289,6 +321,7 @@ func (t *txn) assign(a Assignment) *Rejection {
 	nc.assignSeq = a.Fence.Seq
 	nc.assignments[a.Fence.Seq] = &a
 	setMap(t, t.st.clusters, a.Cluster, nc)
+	t.touch(Part{Kind: PartAssignment, Scope: a.Cluster, Seq: a.Fence.Seq})
 	return nil
 }
 
@@ -322,6 +355,7 @@ func (t *txn) promote(p Promotion) *Rejection {
 	nc.promoSeq = p.Fence.Seq
 	nc.promotion = &p
 	setMap(t, t.st.clusters, p.Cluster, nc)
+	t.touch(Part{Kind: PartPromotion, Scope: p.Cluster})
 	return nil
 }
 
@@ -338,6 +372,7 @@ func (t *txn) anchorSet(a AnchorSet) *Rejection {
 		oldEpoch, oldClusters := t.st.epoch, t.st.clusters
 		t.st.epoch = a.Version
 		t.st.clusters = map[string]*cluster{}
+		t.reopened = true
 		t.save(func() { t.st.epoch, t.st.clusters = oldEpoch, oldClusters })
 	} else if t.st.epoch == 0 || a.Epoch != t.st.epoch {
 		return reject(RejectAnchorSet, "storeEpoch %d is neither the current %d nor the set's version %d", a.Epoch, t.st.epoch, a.Version)
@@ -346,6 +381,7 @@ func (t *txn) anchorSet(a AnchorSet) *Rejection {
 	old := t.st.anchor
 	t.st.anchor = &a
 	t.save(func() { t.st.anchor = old })
+	t.touch(Part{Kind: PartAnchorSet})
 	return nil
 }
 
@@ -371,6 +407,7 @@ func (t *txn) recordRevision(r RevisionRecord) *Rejection {
 	for _, d := range r.objects() {
 		t.ref(d)
 	}
+	t.touch(Part{Kind: PartRevision, Scope: r.Environment, Digest: r.Digest})
 	return nil
 }
 
@@ -396,6 +433,7 @@ func (t *txn) deleteRevision(o DeleteRevision) *Rejection {
 	if len(env) == 0 {
 		delMap(t, t.st.envs, o.Environment)
 	}
+	t.touch(Part{Kind: PartRevision, Scope: o.Environment, Digest: o.Digest})
 	return nil
 }
 
@@ -408,9 +446,10 @@ func (t *txn) dropAssignments(o DropAssignments) *Rejection {
 		return reject(RejectInvalid, "below %d would drop the latest assignment %d", o.Below, c.assignSeq)
 	}
 	nc := c.clone()
-	for seq := range nc.assignments {
+	for _, seq := range slices.Sorted(maps.Keys(c.assignments)) {
 		if seq < o.Below {
 			delete(nc.assignments, seq)
+			t.touch(Part{Kind: PartAssignment, Scope: o.Cluster, Seq: seq})
 		}
 	}
 	setMap(t, t.st.clusters, o.Cluster, nc)
@@ -440,6 +479,7 @@ func (t *txn) appendAudit(o AppendAudit) *Rejection {
 		t.auditSeqs = append(t.auditSeqs, seq)
 	}
 	t.setAudit(a)
+	t.touch(Part{Kind: PartNewestAudit})
 	return nil
 }
 
@@ -525,7 +565,17 @@ func (t *txn) addPending(p PendingMember) *Rejection {
 	}
 	p.At = t.cmd.At
 	setMap(t, t.st.pending, p.ServerID, p)
+	t.touch(Part{Kind: PartMembers})
 	return nil
+}
+
+// removePending forgets a pending member, if id is one.
+func (t *txn) removePending(id ServerID) {
+	if _, ok := t.st.pending[id]; !ok {
+		return
+	}
+	delMap(t, t.st.pending, id)
+	t.touch(Part{Kind: PartMembers})
 }
 
 func (t *txn) revokePeer(id ServerID) *Rejection {
@@ -537,8 +587,9 @@ func (t *txn) revokePeer(id ServerID) *Rejection {
 	}
 	if _, ok := t.st.revoked[id]; !ok {
 		setMap(t, t.st.revoked, id, t.index)
+		t.touch(Part{Kind: PartRevoked, Key: string(id)})
 	}
-	delMap(t, t.st.pending, id)
+	t.removePending(id)
 	delMap(t, t.st.reports, id)
 	return nil
 }
@@ -591,6 +642,7 @@ func (t *txn) advanceVersion(o AdvanceVersion) *Rejection {
 	}
 	t.st.reports = reports
 	t.save(func() { t.st.version, t.st.advance, t.st.reports = oldV, oldA, oldR })
+	t.touch(Part{Kind: PartVersion})
 	return nil
 }
 
@@ -601,5 +653,6 @@ func (t *txn) initVersion(o InitVersion) *Rejection {
 	old := t.st.version
 	t.st.version, t.st.versionSet = o.Version, true
 	t.save(func() { t.st.version, t.st.versionSet = old, false })
+	t.touch(Part{Kind: PartVersion})
 	return nil
 }

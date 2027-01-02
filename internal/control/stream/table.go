@@ -4,6 +4,7 @@
 package stream
 
 import (
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -31,6 +32,11 @@ type known struct {
 	// rehashes counts the failed re-hashes the Node reported on earlier
 	// streams since it connected.
 	rehashes int
+	// said is the revocation sequence that the status last reported says the Node
+	// acknowledged, and proven the highest one that a replica vouched for, or that
+	// the Node's own signature showed through a regional relay. st has the lower of
+	// the two.
+	said, proven uint64
 }
 
 // alive reports whether the Node still uses its stream, as far as the
@@ -58,6 +64,9 @@ type source struct {
 	// ends are the replica's streams to end, told with its next report.
 	ends []uint64
 	lost bool
+	// clusters are those that a regional relay may serve, nil for a replica,
+	// which serves every one.
+	clusters []string
 }
 
 // table is the leader's half of fleet.Live: the statuses of every Node any
@@ -71,15 +80,19 @@ type table struct {
 	sources map[controlstore.ServerID]*source
 	// sorted caches the node.ids of a Cluster, or of every one under the
 	// empty name, in order.
-	sorted  map[string][]string
+	sorted map[string][]string
+	// steady is when the streams of a replica last moved, or when the term
+	// began, and moves when those of a regional relay did, by the Clusters that
+	// it may serve: no other Cluster's Nodes dial it.
 	steady  time.Time
+	moves   map[string]time.Time
 	changed chan struct{}
 }
 
 func newTable(clk clock.Clock) *table {
 	return &table{
 		clk: clk, nodes: map[string]*known{}, sources: map[controlstore.ServerID]*source{},
-		sorted: map[string][]string{}, steady: clk.Now(), changed: make(chan struct{}),
+		sorted: map[string][]string{}, steady: clk.Now(), moves: map[string]time.Time{}, changed: make(chan struct{}),
 	}
 }
 
@@ -104,20 +117,30 @@ type merged struct {
 	refused uint64
 }
 
+// told is what the leader takes of a report.
+type told struct {
+	report
+	nodes []nodeReport
+	beats []beatReport
+	// clusters are those that the regional relay may serve which sent it, nil for
+	// a replica's.
+	clusters []string
+}
+
 // merge applies a replica's report and returns its answer.
-func (t *table) merge(from controlstore.ServerID, r report, nodes []nodeReport, beats []beatReport) (reportAnswer, merged) {
+func (t *table) merge(from controlstore.ServerID, r told) (reportAnswer, merged) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := t.clk.Now()
 	src, seen := t.sources[from], merged{}
 	switch {
 	case src == nil:
-		src = &source{instance: r.Instance, fresh: r.Fresh, refused: r.Counted}
+		src = &source{instance: r.Instance, fresh: r.Fresh, refused: r.Counted, clusters: r.clusters}
 		t.sources[from] = src
-		t.moved(now, r.Streams)
+		t.moved(now, src, r.Streams)
 	case src.instance != r.Instance:
 		// The replica started again: the streams of its earlier start are gone.
-		t.moved(now, max(src.streams, r.Streams))
+		t.moved(now, src, max(src.streams, r.Streams))
 		*src = source{instance: r.Instance, fresh: r.Fresh, refused: r.Counted}
 		for _, k := range t.nodes {
 			if k.st.Replica == from && k.instance != r.Instance {
@@ -125,9 +148,12 @@ func (t *table) merge(from controlstore.ServerID, r report, nodes []nodeReport, 
 			}
 		}
 	case src.lost || src.fresh != r.Fresh:
-		t.moved(now, max(src.streams, r.Streams))
+		t.moved(now, src, max(src.streams, r.Streams))
 	}
-	src.heard, src.lost, src.streams, src.fresh = now, false, r.Streams, r.Fresh
+	if !slices.Equal(src.clusters, r.clusters) {
+		t.leave(from, r.clusters, now)
+	}
+	src.heard, src.lost, src.streams, src.fresh, src.clusters = now, false, r.Streams, r.Fresh, r.clusters
 	if r.Refused > src.refused {
 		seen.refused, src.refused = r.Refused-src.refused, r.Refused
 	}
@@ -139,21 +165,43 @@ func (t *table) merge(from controlstore.ServerID, r report, nodes []nodeReport, 
 	}
 	a := reportAnswer{Ends: src.ends}
 	src.ends = nil
-	for _, n := range nodes {
+	for _, n := range r.nodes {
+		if r.clusters == nil {
+			n.acked = n.Status.RevocationSeq
+		}
 		t.node(from, r.Instance, n, now, &a)
 	}
-	for _, b := range beats {
+	for _, b := range r.beats {
 		t.beat(from, r.Instance, b, now, &a)
 	}
 	t.signal()
 	return a, seen
 }
 
-// moved notes that a replica holding streams appeared, vanished or serves
-// again; t.mu is held.
-func (t *table) moved(now time.Time, streams int) {
-	if streams > 0 {
+// moved notes that a replica or a regional relay that holds streams appeared,
+// vanished or serves again; t.mu is held.
+func (t *table) moved(now time.Time, src *source, streams int) {
+	switch {
+	case streams <= 0:
+	case src.clusters == nil:
 		t.steady = now
+	default:
+		for _, c := range src.clusters {
+			t.moves[c] = now
+		}
+	}
+}
+
+// leave notes that the regional relay from may serve clusters and no other: it ends
+// the streams of the other Nodes that it had, which are on their way to another
+// address, and nothing that it says of them counts any more, not the end either; t.mu
+// is held.
+func (t *table) leave(from controlstore.ServerID, clusters []string, now time.Time) {
+	for _, k := range t.nodes {
+		if k.open && k.st.Replica == from && !slices.Contains(clusters, k.st.Cluster) {
+			k.open, k.st.Connected = false, false
+			t.moves[k.st.Cluster] = now
+		}
 	}
 }
 
@@ -167,8 +215,13 @@ func (t *table) node(from controlstore.ServerID, instance string, n nodeReport, 
 		k = &known{}
 		t.nodes[id] = k
 	}
+	// What the Node acknowledged counts whichever report shows it, also one that
+	// says nothing else anew.
+	k.proven = max(k.proven, n.acked)
+	k.st.RevocationSeq = min(k.said, k.proven)
 	st := n.Status
 	st.Replica, st.LastSeen, st.ConnectedAt = from, ago(now, n.Seen), ago(now, n.Connected)
+	st.RevocationSeq = min(n.Status.RevocationSeq, k.proven)
 	switch sameReplica := k.st.Replica == from && k.instance == instance; {
 	case k.stream == 0:
 	case sameReplica && (n.Stream < k.stream || n.Stream == k.stream && n.Rev <= k.rev):
@@ -222,7 +275,7 @@ func (t *table) node(from controlstore.ServerID, instance string, n nodeReport, 
 	if st.Cluster != k.st.Cluster {
 		clear(t.sorted)
 	}
-	k.st, k.instance, k.stream, k.rev = st, instance, n.Stream, n.Rev
+	k.st, k.instance, k.stream, k.rev, k.said = st, instance, n.Stream, n.Rev, n.Status.RevocationSeq
 	k.opened, k.interval, k.open = opened, time.Duration(n.Interval)*time.Millisecond, st.Connected
 }
 
@@ -264,7 +317,7 @@ func (t *table) tick(now time.Time) {
 	for _, src := range t.sources {
 		if !src.lost && now.Sub(src.heard) >= lostAfter {
 			src.lost, changed = true, true
-			t.moved(now, src.streams)
+			t.moved(now, src, src.streams)
 		}
 	}
 	for _, k := range t.nodes {
@@ -277,8 +330,8 @@ func (t *table) tick(now time.Time) {
 	}
 }
 
-// keep forgets the disconnected Nodes enrolled does not name, and the
-// replicas that are gone.
+// keep forgets the disconnected Nodes enrolled does not name, the replicas that
+// are gone, and when streams of a Cluster moved before those of every one did.
 func (t *table) keep(enrolled map[string]bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -293,6 +346,7 @@ func (t *table) keep(enrolled map[string]bool) {
 			delete(t.sources, id)
 		}
 	}
+	maps.DeleteFunc(t.moves, func(_ string, at time.Time) bool { return at.Before(t.steady) })
 }
 
 // status returns a Node's status.
@@ -330,11 +384,15 @@ func (t *table) list(cluster string) []fleet.NodeStatus {
 	return out
 }
 
-// steadySince returns when a replica that holds streams last was lost, came
-// back or became fresh again, or the term began.
-func (t *table) steadySince() time.Time {
+// steadySince returns when a replica that holds streams, or a regional relay that
+// may serve the Cluster and holds some, last was lost, came back or became fresh
+// again, or the term began.
+func (t *table) steadySince(cluster string) time.Time {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if at := t.moves[cluster]; at.After(t.steady) {
+		return at
+	}
 	return t.steady
 }
 

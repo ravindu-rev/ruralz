@@ -3,11 +3,13 @@
 
 import { useState } from "react";
 import type { Client } from "../../api/client";
-import type { JoinToken, Replicas as ReplicaList } from "../../api/schema.gen";
+import { limits, type JoinToken, type Replicas as ReplicaList } from "../../api/schema.gen";
 import { useAction } from "../../app/action";
 import { useRefusal, useServices } from "../../app/context";
 import { liveEvery, useAPI, useAPIs } from "../../app/resource";
+import { ClustersFor } from "../../control/choose";
 import { Led } from "../../control/Findings";
+import { isRelay } from "../../control/health";
 import { Health } from "../../control/Replicas";
 import { Button } from "../../ui/Button";
 import { Confirm } from "../../ui/Confirm";
@@ -15,12 +17,14 @@ import { Dialog } from "../../ui/Dialog";
 import { Digest } from "../../ui/Digest";
 import { Facts } from "../../ui/Facts";
 import { Failure } from "../../ui/Failure";
+import { Choices, Form, SelectField } from "../../ui/Form";
+import { listText } from "../../ui/list";
 import { Secret } from "../../ui/Secret";
 import { Time } from "../../ui/Time";
 
 type Replica = ReplicaList["replicas"][number];
 
-/** The replicas: their health for a viewer, and all there is to operate them for an admin. */
+/** The replicas and relays: their health for a viewer, and all there is to operate them for an admin. */
 export function Replicas() {
   return useRefusal("replicas.list") === undefined ? <OperatedReplicas /> : <ReplicaHealthOnly />;
 }
@@ -48,9 +52,8 @@ type Asked = { readonly kind: "transfer" | "remove"; readonly replica: Replica }
 function OperatedReplicas() {
   const live = useAPIs(readReplicas, liveEvery);
   const { notices } = useServices();
-  const [token, setToken] = useState<JoinToken>();
+  const [adding, setAdding] = useState(false);
   const [asked, setAsked] = useState<Asked>();
-  const mint = useAction("replicas.create", setToken);
   const close = () => {
     setAsked(undefined);
   };
@@ -64,17 +67,13 @@ function OperatedReplicas() {
       <div className="toolbar">
         <Button
           look="primary"
-          busy={mint.busy}
           onClick={() => {
-            mint.run({}, "Mint a join token");
+            setAdding(true);
           }}
         >
-          Add a replica
+          Add a replica or relay
         </Button>
       </div>
-      {mint.error !== undefined && (
-        <Failure error={mint.error} title="Minting a join token failed" />
-      )}
       <Led what="the replicas" live={live}>
         {({ health, members }, stale) => (
           <Health
@@ -106,16 +105,15 @@ function OperatedReplicas() {
         <RemoveReplica
           replica={asked.replica}
           onDone={() => {
-            done(`Removed replica ${asked.replica.serverId}.`);
+            done(`Removed ${nounOf(asked.replica)} ${asked.replica.serverId}.`);
           }}
           onClose={close}
         />
       )}
-      {token !== undefined && (
-        <Joining
-          token={token}
+      {adding && (
+        <Add
           onClose={() => {
-            setToken(undefined);
+            setAdding(false);
             live.settle();
           }}
         />
@@ -124,18 +122,24 @@ function OperatedReplicas() {
   );
 }
 
-/** What only an admin reads of a replica. */
+/** Returns what the texts call a replica or a relay. */
+function nounOf(replica: Replica): string {
+  return isRelay(replica) ? "regional relay" : "replica";
+}
+
+/** What only an admin reads of a replica or a relay. */
 function Member({ replica }: { replica: Replica | undefined }) {
   if (replica === undefined) {
-    return <p>This replica has just joined or left.</p>;
+    return <p>It has just joined or left.</p>;
   }
   const { address, appliedIndex, snapshotIndex, configDigest, lastReport } = replica;
+  const relay = isRelay(replica);
   return (
     <Facts
       facts={[
-        { name: "Peer address", value: <code>{address}</code> },
+        { name: relay ? "Address for its Nodes" : "Peer address", value: <code>{address}</code> },
         { name: "Applied index", value: appliedIndex ?? "Unknown" },
-        { name: "Snapshot index", value: snapshotIndex ?? "None" },
+        ...(relay ? [] : [{ name: "Snapshot index", value: snapshotIndex ?? "None" }]),
         {
           name: "Process configuration",
           value: configDigest !== undefined && (
@@ -218,45 +222,146 @@ function TransferLeadership({ replica: { serverId }, onDone, onClose }: AskProps
 
 function RemoveReplica({ replica, onDone, onClose }: AskProps) {
   const { serverId, address, membership } = replica;
+  const noun = nounOf(replica);
   const remove = useAction("replicas.delete", onDone);
   return (
     <Confirm
-      title="Remove a replica"
-      action="Remove replica"
+      title={`Remove a ${noun}`}
+      action={`Remove ${noun}`}
       phrase={serverId}
       danger
       busy={remove.busy}
       error={remove.error}
       onConfirm={() => {
-        remove.run({ path: { serverId } }, `Remove replica ${serverId}`);
+        remove.run({ path: { serverId } }, `Remove ${noun} ${serverId}`);
       }}
       onClose={onClose}
     >
-      <p>
-        The {membership === "voter" ? "voter" : "replica"} at <code>{address}</code> leaves the
-        Control Store and its peer certificates are revoked, so its volume can never join again. To
-        replace it, add a replica with an empty volume afterwards.
-      </p>
+      {isRelay(replica) ? (
+        <p>
+          The relay at <code>{address}</code> gets nothing more from this deployment, its peer
+          certificates are revoked, and its Nodes move to their other address. Its volume can never
+          join again. To replace it, add a relay with an empty volume afterwards.
+        </p>
+      ) : (
+        <p>
+          The {membership === "voter" ? "voter" : "replica"} at <code>{address}</code> leaves the
+          Control Store and its peer certificates are revoked, so its volume can never join again.
+          To replace it, add a replica with an empty volume afterwards.
+        </p>
+      )}
     </Confirm>
   );
 }
 
-/** Shows a join token, once, with how the new replica redeems it. */
-function Joining({ token, onClose }: { token: JoinToken; onClose: () => void }) {
+/** What a join token makes of who redeems it. */
+const roles: readonly { value: JoinToken["role"]; text: string }[] = [
+  { value: "replica", text: "Replica: votes in the Control Store" },
+  {
+    value: "relay",
+    text: "Regional relay, Planned (M4: Multi-region): serves Nodes of some Clusters, never votes",
+  },
+];
+
+/** Admits one replica or relay: which one, then the token that does it, shown once. */
+function Add({ onClose }: { onClose: () => void }) {
+  const [token, setToken] = useState<JoinToken>();
+  if (token !== undefined) {
+    return <Joining token={token} onClose={onClose} />;
+  }
   return (
-    <Dialog title="Add a replica" onClose={onClose} wide>
+    <Dialog title="Add a replica or relay" onClose={onClose}>
+      <p>A join token admits one of them, once.</p>
+      <Mint onMinted={setToken} onClose={onClose} />
+    </Dialog>
+  );
+}
+
+interface MintProps {
+  readonly onMinted: (token: JoinToken) => void;
+  readonly onClose: () => void;
+}
+
+function Mint({ onMinted, onClose }: MintProps) {
+  const [role, setRole] = useState<JoinToken["role"]>("replica");
+  const [clusters, setClusters] = useState<ReadonlySet<string>>(new Set());
+  const mint = useAction("replicas.create", onMinted);
+  const relay = role === "relay";
+  return (
+    <Form
+      errors={{ clusters: relay ? clustersError(clusters.size) : undefined }}
+      onSubmit={() => {
+        mint.run(
+          { body: relay ? { role, clusters: [...clusters] } : { role } },
+          `Mint a join token for a ${relay ? "regional relay" : "replica"}`,
+        );
+      }}
+    >
+      <SelectField name="role" label="Role" value={role} onChange={setRole} options={roles} />
+      {relay && (
+        <ClustersFor name="replicas.create">
+          {(names) => (
+            <Choices
+              name="clusters"
+              label="Clusters that it serves"
+              choices={names.map((name) => ({ value: name, text: name, refusal: undefined }))}
+              empty="No Cluster is defined."
+              chosen={clusters}
+              onChange={setClusters}
+            />
+          )}
+        </ClustersFor>
+      )}
+      {mint.error !== undefined && (
+        <Failure error={mint.error} title="Minting a join token failed" />
+      )}
+      <div className="buttons">
+        <Button onClick={onClose}>Cancel</Button>
+        <Button type="submit" look="primary" busy={mint.busy}>
+          Mint a token
+        </Button>
+      </div>
+    </Form>
+  );
+}
+
+/** Returns what is wrong with a number of Clusters for one relay. */
+function clustersError(count: number): string | undefined {
+  const { maxItems } = limits.JoinTokenRequest.clusters;
+  if (count === 0) {
+    return "Choose at least one Cluster.";
+  }
+  return count > maxItems ? `Choose at most ${maxItems} Clusters.` : undefined;
+}
+
+/** Shows a join token, once, with how the new replica or relay redeems it. */
+function Joining({ token, onClose }: { token: JoinToken; onClose: () => void }) {
+  const relay = token.role === "relay";
+  return (
+    <Dialog title={relay ? "Add a regional relay" : "Add a replica"} onClose={onClose} wide>
       <p>
-        This join token admits one replica, until <Time value={token.expires} />. It is shown only
-        now.
+        This join token admits one{" "}
+        {relay ? `regional relay of ${listText(token.clusters ?? [])}` : "replica"}, until{" "}
+        <Time value={token.expires} />. It is shown only now.
       </p>
       <Secret label="Join token" value={token.token} />
-      <p>
-        On the new replica&apos;s host, with an empty data directory, store the token in a file and
-        run these commands. <code>--advertise</code> is the address the other replicas reach it at.
-      </p>
+      {relay ? (
+        <p>
+          On the relay&apos;s host, with an empty data directory, store the token in a file and run
+          these commands. <code>--advertise</code> is the address that the Nodes of its Region dial.
+          Where the host does not reach <code>{token.peer}</code>, <code>--peer</code> is an address
+          that leads to port 8092 of any replica, such as that of a load balancer.
+        </p>
+      ) : (
+        <p>
+          On the new replica&apos;s host, with an empty data directory, store the token in a file
+          and run these commands. <code>--advertise</code> is the address the other replicas reach
+          it at.
+        </p>
+      )}
       <Secret
         label="Join"
-        value={`ruralz control join --peer ${token.peer} --advertise HOST:8092 --join-token-file FILE`}
+        value={`ruralz control join --peer ${token.peer} --advertise HOST:${relay ? 8091 : 8092} --join-token-file FILE`}
       />
       <Secret label="Serve" value="ruralz control serve" />
       <div className="buttons">

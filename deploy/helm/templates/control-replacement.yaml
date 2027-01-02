@@ -6,9 +6,17 @@ The replacement Job: every minute it looks for a ruralz-control pod that
 waits on an empty volume, removes the replica that held its address and
 gives it a join token, with the API token of the Secret
 <release>-control-replacement, which the operator creates and only this Job
-mounts.
+mounts. With the Control Store in PostgreSQL such a pod runs a new replica by
+itself, and the Job only removes the one that held its address.
+
+For relays it does the same at the home Region's REST API, which
+control.relay.home.api names and whose certificate authority is in the same
+Secret. Relays share one address, so the Job writes down which server ID each
+pod's volume holds. Without the value the operator does all of it.
 */ -}}
-{{- if .Values.control.enabled }}
+{{- $relay := include "ruralz.relay" . }}
+{{- $home := (include "ruralz.relayValues" . | fromJson).api }}
+{{- if and .Values.control.enabled (or (not $relay) $home) }}
 {{- $name := printf "%s-control-replacement" .Release.Name }}
 {{- $labels := dict "root" . "component" "control-replacement" }}
 apiVersion: v1
@@ -32,6 +40,11 @@ rules:
   - apiGroups: [""]
     resources: [pods]
     verbs: [list]
+  {{- if include "ruralz.onPostgres" . }}
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
+  {{- else }}
   - apiGroups: [""]
     resources: [secrets, configmaps]
     verbs: [create]
@@ -39,14 +52,17 @@ rules:
     resources: [secrets]
     resourceNames: [{{ .Release.Name }}-control-join]
     verbs: [get, update]
+  {{- end }}
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [{{ .Release.Name }}-enrollment-pins]
+    resourceNames: [{{ .Release.Name }}-enrollment-pins{{ if $relay }}, {{ .Release.Name }}-control-relay-ids{{ end }}]
     verbs: [get, update]
+  {{- if not $relay }}
   - apiGroups: [""]
     resources: [configmaps]
     resourceNames: [{{ .Release.Name }}-control-installed]
     verbs: [get]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -100,15 +116,26 @@ spec:
               {{- include "ruralz.helper" . | nindent 14 }}
               command: ["/usr/local/bin/ruralz-control-kube"]
               args:
+                {{- if $relay }}
+                - replace-relays
+                - {{ printf "--home=%s" $home | quote }}
+                - --ca-file=/etc/ruralz/replacement/ca.crt
+                - --clusters={{ (get .Values.control.config "relay" | default dict).clusters | default list | join "," }}
+                - {{ include "ruralz.streamAddress" . | printf "--advertise=%s" | quote }}
+                - --record={{ .Release.Name }}-control-relay-ids
+                {{- else }}
                 - replace
                 - --peers={{ .Release.Name }}-control-peers.$(POD_NAMESPACE).svc
+                {{- end }}
                 - --credential=/etc/ruralz/replacement/token
                 {{- include "ruralz.jobFlags" . | nindent 16 }}
               env:
+                {{- if not $relay }}
                 - name: POD_NAMESPACE
                   valueFrom:
                     fieldRef:
                       fieldPath: metadata.namespace
+                {{- end }}
                 {{- include "ruralz.logLevel" . | nindent 16 }}
               resources:
                 {{- include "ruralz.jobResources" . | nindent 16 }}

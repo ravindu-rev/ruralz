@@ -1,0 +1,2 @@
+ruralz.yaml:21:21 error RZ-CFG-005 Upstream/orders spec.retries.backoff.base: retries.backoff.base is 500ms, above retries.backoff.max, which is 400ms (raise max or lower base) (max set in ruralz.yaml:21:33)
+ruralz.yaml:34:20 error RZ-CFG-005 Upstream/stock spec.retries.backoff.max: retries.backoff.max is 10ms, below retries.backoff.base, which is 25ms by default (lower base as well)

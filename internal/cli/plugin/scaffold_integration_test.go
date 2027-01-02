@@ -23,10 +23,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/plugin/csharp"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/internal/testkit/ociregistry"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pluginbuild"
@@ -50,6 +52,7 @@ func TestScaffoldsPassUnchanged(t *testing.T) {
 		{language: LanguageGo, tool: "tinygo", serve: serveGoPDK},
 		{language: LanguageRust, tool: "cargo", serve: serveRustPDK},
 		{language: LanguageTypeScript, tool: "node", o: serving(3), serve: serveTypeScriptPDK},
+		{language: LanguageCSharp, tool: "dotnet", o: serving(4), serve: serveCSharpPDK},
 	} {
 		t.Run(tc.language, func(t *testing.T) {
 			if _, err := exec.LookPath(tc.tool); err != nil {
@@ -78,6 +81,93 @@ func TestScaffoldsPassUnchanged(t *testing.T) {
 				t.Errorf("inspect = %d\n%s%s", r.code, r.stdout, r.stderr)
 			}
 		})
+	}
+}
+
+// TestProjectTakesTheCompilerFromTheCopy: a C# project whose feed has lost the
+// compiler does not build, and the message names the guide to the copy. With the
+// line that the guide has for its nuget.config, and the packages of the copy in
+// the directory that the line names, it builds and passes its test
+// (docs/architecture/05-wasm-plugin-system.md "A copy of the compiler"). No
+// package is unpacked beforehand, and a directory stands in for nuget.org.
+func TestProjectTakesTheCompilerFromTheCopy(t *testing.T) {
+	if _, err := exec.LookPath("dotnet"); err != nil {
+		pluginbuild.Check(t, pluginbuild.ErrNoToolchain)
+	}
+	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guide, err := os.ReadFile(filepath.Join(root, "docs", "architecture", "05-wasm-plugin-system.md")) //nolint:gosec // G304: a document of the repository.
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := regexp.MustCompile("(?m)^ *(<add key=\"dotnet-experimental\" value=\"([^\"]+)\" />)$").FindStringSubmatch(string(guide))
+	if line == nil {
+		t.Fatal("the guide to the copy has no line for nuget.config")
+	}
+	dir := t.TempDir()
+	serveCSharpPDK(t, dir)
+	t.Setenv("NUGET_PACKAGES", filepath.Join(dir, "unpacked"))
+	pinned := filepath.Join(root, "bin", "nuget-packages")
+	collect := func(to string, files ...string) {
+		t.Helper()
+		if len(files) == 0 {
+			t.Fatalf("no packages for %s", to)
+		}
+		for _, file := range files {
+			b, err := os.ReadFile(file) //nolint:gosec // G304: a package of make pdk-dotnet.
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeUnder(t, to, filepath.Base(file), b)
+		}
+	}
+	matches := func(pattern string) []string {
+		t.Helper()
+		files, err := filepath.Glob(pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return files
+	}
+	nugetOrg, feed := filepath.Join(dir, "nuget.org"), filepath.Join(dir, "feed")
+	collect(nugetOrg, append(matches(filepath.Join(pinned, "*.illink.*.nupkg")), filepath.Join(root, "sdk", "dotnet", "bin", "package", csharp.PDK+"."+csharp.Version+".nupkg"))...)
+	if err := os.Mkdir(feed, 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Chdir(dir)
+	o := serving(4)
+	if r := execute(t, o, nil, "plugin", "init", "hello", "--language", LanguageCSharp); r.code != command.ExitOK {
+		t.Fatalf("init = %d %q", r.code, r.stderr)
+	}
+	// source puts line in the place of the one that a new project has for the
+	// source key.
+	source := func(key, line string) {
+		t.Helper()
+		file := filepath.Join("hello", "nuget.config")
+		b, err := os.ReadFile(file) //nolint:gosec // G304: a file of the test's project.
+		if err != nil {
+			t.Fatal(err)
+		}
+		of := regexp.MustCompile(`(?m)^ *<add key="` + regexp.QuoteMeta(key) + `" .*$`)
+		if n := len(of.FindAll(b, -1)); n != 1 {
+			t.Fatalf("nuget.config has %d lines of the source %s", n, key)
+		}
+		writeUnder(t, "hello", "nuget.config", of.ReplaceAllLiteral(b, []byte(line)))
+	}
+	source("nuget.org", `<add key="nuget.org" value="`+nugetOrg+`" />`)
+	source("dotnet-experimental", `<add key="dotnet-experimental" value="`+feed+`" />`)
+	r := execute(t, o, nil, "plugin", "build", "hello")
+	if r.code != command.ExitNegative || !strings.Contains(r.stderr, "NU1101") || !strings.Contains(r.stderr, "take its packages from the copy: "+csharp.CopyGuide+"\n") {
+		t.Fatalf("the build without the compiler = %d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+
+	source("dotnet-experimental", line[1])
+	collect(filepath.Join("hello", filepath.FromSlash(line[2])), matches(filepath.Join(pinned, "*.ilcompiler.llvm.*.nupkg"))...)
+	if r := execute(t, o, nil, "plugin", "test", "hello"); r.code != command.ExitOK || !strings.HasSuffix(r.stdout, "1/1 cases passed\n") {
+		t.Errorf("the test with the packages of the copy = %d\n%s%s", r.code, r.stdout, r.stderr)
 	}
 }
 
@@ -234,6 +324,34 @@ func serveTypeScriptPDK(t *testing.T, _ string) {
 	t.Setenv("npm_config_registry", url+"/")
 }
 
+// serveCSharpPDK makes the packages that make pdk-dotnet left the only ones that
+// the .NET SDK can build with, as no feed is in reach. The C# PDK among them is
+// the audited package of a release.
+func serveCSharpPDK(t *testing.T, _ string) {
+	t.Helper()
+	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := pluginbuild.CSharpPDK(root)
+	pluginbuild.Check(t, err)
+	file := csharp.PDK + "." + csharp.Version + ".nupkg"
+	audited, err := os.ReadFile(filepath.Join(packagePDKs(t, "-nuget", filepath.Join(root, "sdk", "dotnet", "bin", "package", file)), file)) //nolint:gosec // G304: a file this test made.
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := os.ReadFile(filepath.Join(env["NUGET_PACKAGES"], strings.ToLower(csharp.PDK), csharp.Version, strings.ToLower(file)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(restored, audited) {
+		t.Fatal("make pdk-dotnet restored another package than the one that it packed")
+	}
+	for name, value := range env {
+		t.Setenv(name, value)
+	}
+}
+
 // npmPackage packs the installed npm package in dir again.
 func npmPackage(t *testing.T, dir string) []byte {
 	t.Helper()
@@ -298,7 +416,7 @@ func readTarGz(t *testing.T, archive []byte) map[string][]byte {
 // packagePDKs runs the release's packaging and audit of the PDKs on this
 // checkout, as it is, and returns the directory of the packages: the Go
 // PDK's module proxy tree go/ and the audited file that flags give it of
-// another PDK, -crate or -npm.
+// another PDK, -crate, -npm or -nuget.
 func packagePDKs(t *testing.T, flags ...string) string {
 	t.Helper()
 	root := filepath.Join("..", "..", "..")
@@ -320,10 +438,10 @@ func packagePDKs(t *testing.T, flags ...string) string {
 func writeUnder(t *testing.T, dir, name string, data []byte) {
 	t.Helper()
 	path := filepath.Join(dir, filepath.FromSlash(name))
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil { //nolint:gosec // G703: below a folder of the test.
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	if err := os.WriteFile(path, data, 0o600); err != nil { //nolint:gosec // G703: below a folder of the test.
 		t.Fatal(err)
 	}
 }

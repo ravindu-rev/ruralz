@@ -64,6 +64,20 @@ func (v Version) Succeeds(w Version) bool {
 	return (v.Major == w.Major && v.Minor == w.Minor+1) || (v.Major == w.Major+1 && v.Minor == 0)
 }
 
+// CheckBinary returns a *HaltError for a binary that must not serve a state of
+// the Control Store version v: one below v, which may not know its formats, and
+// one more than one minor above it, which may have dropped them.
+func (v Version) CheckBinary(binary Version) error {
+	switch c := binary.Compare(v); {
+	case c < 0:
+		return &HaltError{Reason: HaltVersion, Err: fmt.Errorf("the Control Store version %s is above this binary's %s", v, binary)}
+	case c > 0 && !binary.Succeeds(v):
+		return &HaltError{Reason: HaltSkippedMinor, Err: fmt.Errorf("this binary's %s is more than one minor above the Control Store version %s", binary, v)}
+	default:
+		return nil
+	}
+}
+
 // FinalizeSoak is how long every replica must have reported N before a
 // finalize: 24 hours (target)
 // (docs/architecture/04-control-plane-and-gitops.md "Finalizing an
@@ -71,8 +85,8 @@ func (v Version) Succeeds(w Version) bool {
 const FinalizeSoak = 24 * time.Hour
 
 // ReplicaReport is the last committed status report of one replica, voter
-// or non-voter, as the leader recorded it. Times come from the leader's
-// clock when it committed the change.
+// or non-voter, or of one relay, as the leader recorded it. Times come from
+// the leader's clock when it committed the change.
 type ReplicaReport struct {
 	ServerID ServerID `json:"serverId"`
 	// BinaryVersion is the replica's product version.
@@ -80,7 +94,8 @@ type ReplicaReport struct {
 	// Since is when the replica first reported BinaryVersion, without a
 	// break.
 	Since time.Time `json:"since"`
-	// SnapshotIndex is the index of the replica's newest local snapshot.
+	// SnapshotIndex is the index of the replica's newest local snapshot, zero
+	// for a relay, which has none.
 	SnapshotIndex uint64 `json:"snapshotIndex"`
 	// SnapshotSince is when SnapshotIndex first reached the last
 	// version-advance entry; zero while it has not.
@@ -105,8 +120,10 @@ type FinalizeStatus struct {
 	Target      Version           `json:"target"`
 	LastAdvance *VersionAdvance   `json:"lastAdvance,omitempty"`
 	Replicas    []ReplicaFinalize `json:"replicas"`
-	// SoakStart is when the last replica began reporting N; zero until
-	// every replica does.
+	// Relays are the relays on record, empty without any.
+	Relays []RelayFinalize `json:"relays,omitempty"`
+	// SoakStart is when the last replica or relay began reporting N; zero
+	// until every one does.
 	SoakStart time.Time `json:"soakStart"`
 	// SoakEnds is SoakStart plus FinalizeSoak.
 	SoakEnds time.Time `json:"soakEnds"`
@@ -118,7 +135,7 @@ type FinalizeStatus struct {
 	FinalizesAt time.Time `json:"finalizesAt"`
 	// Ready reports whether a finalize at the evaluation time commits.
 	Ready bool `json:"ready"`
-	// Blockers say why not, in member order.
+	// Blockers say why not, the members' in their order and then the relays'.
 	Blockers []string `json:"blockers,omitempty"`
 }
 
@@ -131,13 +148,21 @@ type ReplicaFinalize struct {
 	Reported bool `json:"reported"`
 }
 
+// RelayFinalize is one relay's part of a FinalizeStatus.
+type RelayFinalize struct {
+	ServerID      ServerID `json:"serverId"`
+	BinaryVersion string   `json:"binaryVersion"`
+	// Reported is false for a relay with no committed report.
+	Reported bool `json:"reported"`
+}
+
 // EvaluateFinalize applies the finalize conditions of "Finalizing an
-// upgrade" to committed state: every member (voters and non-voters)
-// reports N, the release minor after version; the FinalizeSoak has
-// passed since the last began to; and every member reported a snapshot
-// at or past the last version-advance entry. healthyFor is the optional
+// upgrade" to committed state: every member (voters and non-voters) and every
+// relay reports N, the release minor after version that the members run; the
+// FinalizeSoak has passed since the last began to; and every member reported a
+// snapshot at or past the last version-advance entry. healthyFor is the optional
 // timed soak's healthy time, zero without one.
-func EvaluateFinalize(version Version, last *VersionAdvance, members []ServerID, reports map[ServerID]ReplicaReport,
+func EvaluateFinalize(version Version, last *VersionAdvance, members, relays []ServerID, reports map[ServerID]ReplicaReport,
 	now time.Time, healthyFor time.Duration,
 ) FinalizeStatus {
 	st := FinalizeStatus{Version: version, LastAdvance: last}
@@ -159,6 +184,11 @@ func EvaluateFinalize(version Version, last *VersionAdvance, members []ServerID,
 		}
 	}
 	st.Target = target
+	relays = slices.Sorted(slices.Values(relays))
+	for _, id := range relays {
+		r, ok := reports[id]
+		st.Relays = append(st.Relays, RelayFinalize{ServerID: id, BinaryVersion: r.BinaryVersion, Reported: ok})
+	}
 	if len(sorted) == 0 {
 		st.Blockers = append(st.Blockers, "no members")
 		return st
@@ -192,6 +222,19 @@ func EvaluateFinalize(version Version, last *VersionAdvance, members []ServerID,
 		}
 		if r.SnapshotSince.After(held) {
 			held = r.SnapshotSince
+		}
+	}
+	for _, id := range relays {
+		r, ok := reports[id]
+		switch v, err := ParseVersion(r.BinaryVersion); {
+		case !ok:
+			st.Blockers = append(st.Blockers, fmt.Sprintf("relay %s has not reported", id))
+			allN = false
+		case err != nil || v != target:
+			st.Blockers = append(st.Blockers, fmt.Sprintf("relay %s reports %s, not %s", id, r.BinaryVersion, target))
+			allN = false
+		case r.Since.After(st.SoakStart):
+			st.SoakStart = r.Since
 		}
 	}
 	if !allN {

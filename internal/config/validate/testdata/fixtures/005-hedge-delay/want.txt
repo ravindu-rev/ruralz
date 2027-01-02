@@ -1,0 +1,8 @@
+extra.yaml:7:25 error RZ-CFG-005 Upstream/zero spec.retries.hedgeDelay: retries.hedgeDelay is zero, which leaves the first attempt no time to answer (remove hedgeDelay for no hedge)
+extra.yaml:15:38 error RZ-CFG-005 Upstream/no-attempts spec.retries.hedgeDelay: a hedge is one of the retries that retries.attempts allows, which is 0 (raise attempts or remove hedgeDelay) (attempts set in extra.yaml:15:23)
+extra.yaml:23:38 error RZ-CFG-005 Upstream/zero-without-attempts spec.retries.hedgeDelay: a hedge is one of the retries that retries.attempts allows, which is 0 (raise attempts or remove hedgeDelay) (attempts set in extra.yaml:23:23)
+extra.yaml:23:38 error RZ-CFG-005 Upstream/zero-without-attempts spec.retries.hedgeDelay: retries.hedgeDelay is zero, which leaves the first attempt no time to answer (remove hedgeDelay for no hedge)
+extra.yaml:31:44 error RZ-CFG-005 Upstream/attempt-over spec.retries.hedgeDelay: retries.hedgeDelay is 1s, and retries.perTryTimeout ends the first attempt after 1s, so no hedge would go out (set a hedgeDelay below 1s)
+extra.yaml:40:57 error RZ-CFG-005 Upstream/leg-over spec.retries.hedgeDelay: retries.hedgeDelay is 3s, and timeout ends the first attempt after 3s, so no hedge would go out (set a hedgeDelay below 3s)
+extra.yaml:49:25 error RZ-CFG-005 Upstream/share-over spec.retries.hedgeDelay: retries.hedgeDelay is 1.5s, and timeout, 3s for 2 attempts, ends the first attempt after 1.5s, so no hedge would go out (set a hedgeDelay below 1.5s)
+extra.yaml:58:38 error RZ-CFG-005 Upstream/third-over spec.retries.hedgeDelay: retries.hedgeDelay is 1s, and timeout, 3s for 3 attempts, ends the first attempt after 1s, so no hedge would go out (set a hedgeDelay below 1s)

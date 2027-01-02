@@ -119,7 +119,7 @@ func (r *report) usage(a API, long bool) ai.Usage {
 		WebSearches: r.value[countSearches], WebFetches: r.value[countFetches],
 	}
 	u.CacheWrite, u.ExtendedCacheWrite = r.writes(long)
-	if a != APIMessages && a != APIConverse {
+	if !a.messages() && a != APIConverse {
 		// The others count what the Prompt Cache read and wrote as input too.
 		u.Input = max(u.Input-u.CacheRead-u.CacheWrite-u.ExtendedCacheWrite, 0)
 	}

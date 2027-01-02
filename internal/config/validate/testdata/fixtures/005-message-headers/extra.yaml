@@ -1,0 +1,34 @@
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: cased}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}], messaging: {topic: t, headers: {Partner: consumer.name, partner: consumer.name, PARTNER: consumer.name, region: consumer.name}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: longest}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], messaging: {topic: t, headers: {hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh: consumer.name}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: longer}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], messaging: {topic: t, headers: {hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh: consumer.name}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: most}
+spec: {protocol: mqtt, endpoints: [{address: "mqtt.shop.svc:1883"}], messaging: {topic: t, headers: {h0: consumer.name, h1: consumer.name, h2: consumer.name, h3: consumer.name, h4: consumer.name, h5: consumer.name, h6: consumer.name, h7: consumer.name, h8: consumer.name, h9: consumer.name, h10: consumer.name, h11: consumer.name, h12: consumer.name, h13: consumer.name, h14: consumer.name, h15: consumer.name, h16: consumer.name, h17: consumer.name, h18: consumer.name, h19: consumer.name, h20: consumer.name, h21: consumer.name, h22: consumer.name, h23: consumer.name, h24: consumer.name, h25: consumer.name, h26: consumer.name, h27: consumer.name, h28: consumer.name, h29: consumer.name, h30: consumer.name, h31: consumer.name, h32: consumer.name, h33: consumer.name, h34: consumer.name, h35: consumer.name, h36: consumer.name, h37: consumer.name, h38: consumer.name, h39: consumer.name, h40: consumer.name, h41: consumer.name, h42: consumer.name, h43: consumer.name, h44: consumer.name, h45: consumer.name, h46: consumer.name, h47: consumer.name, h48: consumer.name, h49: consumer.name, h50: consumer.name, h51: consumer.name, h52: consumer.name, h53: consumer.name, h54: consumer.name, h55: consumer.name, h56: consumer.name, h57: consumer.name, h58: consumer.name, h59: consumer.name, h60: consumer.name, h61: consumer.name, h62: consumer.name, h63: consumer.name}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: more}
+spec: {protocol: mqtt, endpoints: [{address: "mqtt.shop.svc:1883"}], messaging: {topic: t, headers: {h0: consumer.name, h1: consumer.name, h2: consumer.name, h3: consumer.name, h4: consumer.name, h5: consumer.name, h6: consumer.name, h7: consumer.name, h8: consumer.name, h9: consumer.name, h10: consumer.name, h11: consumer.name, h12: consumer.name, h13: consumer.name, h14: consumer.name, h15: consumer.name, h16: consumer.name, h17: consumer.name, h18: consumer.name, h19: consumer.name, h20: consumer.name, h21: consumer.name, h22: consumer.name, h23: consumer.name, h24: consumer.name, h25: consumer.name, h26: consumer.name, h27: consumer.name, h28: consumer.name, h29: consumer.name, h30: consumer.name, h31: consumer.name, h32: consumer.name, h33: consumer.name, h34: consumer.name, h35: consumer.name, h36: consumer.name, h37: consumer.name, h38: consumer.name, h39: consumer.name, h40: consumer.name, h41: consumer.name, h42: consumer.name, h43: consumer.name, h44: consumer.name, h45: consumer.name, h46: consumer.name, h47: consumer.name, h48: consumer.name, h49: consumer.name, h50: consumer.name, h51: consumer.name, h52: consumer.name, h53: consumer.name, h54: consumer.name, h55: consumer.name, h56: consumer.name, h57: consumer.name, h58: consumer.name, h59: consumer.name, h60: consumer.name, h61: consumer.name, h62: consumer.name, h63: consumer.name, h64: consumer.name}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: names}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}], messaging: {topic: t, headers: {"x partner": consumer.name, "": consumer.name, "x:y": consumer.name, "pärtner": consumer.name, content-type: consumer.name}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: written-by-the-node}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], messaging: {topic: t, headers: {TraceParent: consumer.name, tracestate: consumer.name, Ruralz-Message-Id: consumer.name, nats-msg-id: consumer.name, Nats-Expected-Stream: consumer.name, Nats-Expected-Last-Sequence: consumer.name}}}

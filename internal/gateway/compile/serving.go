@@ -19,6 +19,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/forward"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/internal/gateway/websocket"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
 	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -34,15 +35,15 @@ type serving struct {
 	transcoder snapshot.Transcoder
 	upgrade    snapshot.Server
 	calls      snapshot.Server
-	// gate is set when a composition gates the client request body, and mutates when
-	// every request runs a mutation of the Bundle.
+	// gate is set when a composition gates the client request body, or the Upstreams are
+	// message brokers, and mutates when every request runs a mutation of the Bundle.
 	gate, mutates bool
 }
 
 // gatesRequest reports whether what the Route serves with needs the client
-// request body whole: its composition does, its Decoder, which reads the
-// request before the first onRequestBody Policy, or its Transcoder, which makes a
-// message of it behind the last one.
+// request body whole: its composition does, a broker Upstream, whose message it is, its
+// Decoder, which reads the request before the first onRequestBody Policy, or its
+// Transcoder, which makes a message of it behind the last one.
 func (s serving) gatesRequest() bool { return s.gate || s.decoder != nil || s.transcoder != nil }
 
 // protocolOf returns the protocol of a Route's upstreams, which validation
@@ -111,9 +112,23 @@ func (b *build) servingOf(ctx context.Context, rt *v1alpha1.Route, res *hub.Reso
 		return b.modelServing(rt), nil
 	case v1alpha1.UpstreamProtocolGraphQL:
 		return b.graphQLServing(rt, res)
+	case v1alpha1.UpstreamProtocolKafka, v1alpha1.UpstreamProtocolNATS, v1alpha1.UpstreamProtocolMQTT:
+		return b.brokerServing(rt, res)
 	default:
 		return serving{}, nil
 	}
+}
+
+// brokerServing returns the serving of a Route to broker Upstreams: the forwarder of its
+// upstreams, whose legs publish one message each. The value of a message is the request
+// body, which the gate takes whole before the first leg
+// (docs/architecture/07-multi-protocol.md "Publishing from HTTP").
+func (b *build) brokerServing(rt *v1alpha1.Route, res *hub.Resource) (serving, *refusal) {
+	f, r := b.forwarderOf(rt, res)
+	if r != nil {
+		return serving{}, r
+	}
+	return serving{forward: f, gate: true}, nil
 }
 
 // webSocketServing returns the serving of a Route to websocket Upstreams: a
@@ -148,9 +163,10 @@ func (b *build) webSocketServing(rt *v1alpha1.Route, res *hub.Resource) (serving
 // many Routes than for one.
 type sharers []*websocket.Server
 
-// Close implements io.Closer.
+// Close implements io.Closer. A panic of one goes on here once all of them
+// ended.
 func (s sharers) Close() error {
-	var ended sync.WaitGroup
+	var ended goroutine.Group
 	for _, srv := range s {
 		ended.Go(func() { _ = srv.Close() })
 	}
@@ -346,6 +362,23 @@ func (b *build) descriptorsOf(name string) *transcode.Shared {
 	}
 	shared, _ := b.c.d.Descriptors(b.b, u.Spec.GRPC.Descriptors)
 	return shared
+}
+
+// repeatable returns what the descriptors of the grpc Upstream u, called name, say of
+// the calls that it may get twice, nil where there is nobody to ask.
+func (b *build) repeatable(u *v1alpha1.Upstream, name string) func(path string) bool {
+	if u.Spec.Protocol != v1alpha1.UpstreamProtocolGRPC {
+		return nil
+	}
+	shared := b.descriptorsOf(name)
+	if shared == nil {
+		return nil
+	}
+	set := shared.Set()
+	return func(path string) bool {
+		m := set.MethodAt(path)
+		return m != nil && m.Repeatable()
+	}
 }
 
 // wholeMessages reports whether a Policy or a CEL field reads or writes the

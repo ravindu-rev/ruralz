@@ -30,9 +30,13 @@ func routesText(more string, versions ...string) string {
 		`"spec":{"group":"ruralz.io","names":{"kind":"Route","plural":"routes"},"scope":"Namespaced","versions":[` + strings.Join(list, ",") + `]` + more + `}}`
 }
 
-// The files of a release with one version and of one with two.
+// The files of a release with one version, of one with two, and of the next
+// one, which stores the objects in the other version.
 func oneVersion() string  { return routesText(`,"conversion":{"strategy":"None"}`, "v1alpha1") }
 func twoVersions() string { return routesText("", "v1alpha1", "v1beta1") }
+func nextVersions() string {
+	return strings.NewReplacer(`"storage":true`, `"storage":false`, `"storage":false`, `"storage":true`).Replace(twoVersions())
+}
 
 // stanza is a spec.conversion that names a webhook.
 func stanza(t *testing.T, service string, ca []byte) map[string]any {
@@ -92,23 +96,27 @@ func TestInVersions(t *testing.T) {
 	old := func(text string) string {
 		return strings.Replace(text, `"name":"v1alpha1",`, `"name":"v1alpha1","deprecated":true,"deprecationWarning":"use v1beta1",`, 1)
 	}
+	both := []string{"v1alpha1", "v1beta1"}
 	for _, tc := range []struct {
-		name, definition string
-		versions         []string
-		want             string
+		name, definition, stored string
+		versions                 []string
+		want                     string
 	}{
-		{"one more version", oneVersion(), []string{"v1alpha1", "v1beta1"}, twoVersions()},
-		{"one version", twoVersions(), []string{"v1alpha1"}, oneVersion()},
-		{"another storage version", twoVersions(), []string{"v1beta1", "v1alpha1"}, routesText("", "v1beta1", "v1alpha1")},
-		{"a deprecated version", old(twoVersions()), []string{"v1alpha1", "v1beta1"}, old(twoVersions())},
-		{"a deprecated version that is no longer stored", old(twoVersions()), []string{"v1beta1", "v1alpha1"}, old(routesText("", "v1beta1", "v1alpha1"))},
-		{"a deprecated version alone", old(twoVersions()), []string{"v1alpha1"}, oneVersion()},
-		{"no version left", oneVersion(), nil, ""},
-		{"none to begin with", `{"spec":{}}`, []string{"v1alpha1"}, ""},
-		{"no definition", `[]`, []string{"v1alpha1"}, ""},
+		{"one more version", oneVersion(), "v1alpha1", both, twoVersions()},
+		{"one version", twoVersions(), "v1alpha1", []string{"v1alpha1"}, oneVersion()},
+		{"one version of a later release", nextVersions(), "v1alpha1", []string{"v1alpha1"}, oneVersion()},
+		{"another storage version", twoVersions(), "v1beta1", both, nextVersions()},
+		{"another order", nextVersions(), "v1beta1", []string{"v1beta1", "v1alpha1"}, routesText("", "v1beta1", "v1alpha1")},
+		{"a deprecated version", old(twoVersions()), "v1alpha1", both, old(twoVersions())},
+		{"a deprecated version that is no longer stored", old(twoVersions()), "v1beta1", both, old(nextVersions())},
+		{"a deprecated version alone", old(twoVersions()), "v1alpha1", []string{"v1alpha1"}, oneVersion()},
+		{"no version left", oneVersion(), "v1alpha1", nil, ""},
+		{"a storage version that is none of them", twoVersions(), "v1beta1", []string{"v1alpha1"}, ""},
+		{"none to begin with", `{"spec":{}}`, "v1alpha1", []string{"v1alpha1"}, ""},
+		{"no definition", `[]`, "v1alpha1", []string{"v1alpha1"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := InVersions(tc.definition, tc.versions...)
+			got, err := InVersions(tc.definition, tc.stored, tc.versions...)
 			if tc.want == "" {
 				if err == nil {
 					t.Errorf("InVersions = %s, want an error", got)
@@ -415,7 +423,7 @@ func TestDefinitionValidation(t *testing.T) {
 	// A version of which objects may be stored stays.
 	s := newServer(t)
 	define(t, s, ClientSide, twoVersions())
-	define(t, s, ClientSide, routesText("", "v1beta1", "v1alpha1"))
+	define(t, s, ClientSide, nextVersions())
 	if o, _ := s.Definition(routes); at(o, "status", "storedVersions") != `["v1alpha1","v1beta1"]` {
 		t.Errorf("storedVersions = %s", at(o, "status", "storedVersions"))
 	}

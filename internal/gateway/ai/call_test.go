@@ -6,7 +6,9 @@ package ai
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -42,9 +44,18 @@ type operation struct {
 	target, body string
 }
 
+// messages reports whether the answers of o are those of Anthropic Messages.
+func (o operation) messages() bool {
+	return o.dialect == v1alpha1.AIDialectAnthropic || o.invokes()
+}
+
+// invokes reports whether o is one of Bedrock InvokeModel.
+func (o operation) invokes() bool { return strings.Contains(o.target, "/invoke") }
+
 // operations are those that generate, streamed and not, of every native API.
 func operations() []operation {
 	version := http.Header{"Anthropic-Version": {"2023-06-01"}}
+	const ofBedrock = `"anthropic_version":"bedrock-2023-05-31"`
 	const chatPath, contents = "/v1/chat/completions", `"contents":[{"parts":[{"text":"Say hello."}]}]`
 	const messages, blocks = `"messages":[{"role":"user","content":"Say hello."}]`, `"messages":[{"role":"user","content":[{"text":"Say hello."}]}]`
 	return []operation{
@@ -108,12 +119,22 @@ func operations() []operation {
 		{
 			name: "converse", dialect: v1alpha1.AIDialectBedrock,
 			q:      request{path: "/model/chat/converse", body: `{` + blocks + `}`},
-			target: "/model/acme-model/converse", body: `{` + blocks + `,"inferenceConfig":{"maxTokens":40}}`,
+			target: "/model/anthropic.claude-acme/converse", body: `{` + blocks + `,"inferenceConfig":{"maxTokens":40}}`,
 		},
 		{
 			name: "converse-stream", dialect: v1alpha1.AIDialectBedrock, stream: true,
 			q:      request{path: "/model/chat/converse-stream", body: `{` + blocks + `}`},
-			target: "/model/acme-model/converse-stream", body: `{` + blocks + `,"inferenceConfig":{"maxTokens":40}}`,
+			target: "/model/anthropic.claude-acme/converse-stream", body: `{` + blocks + `,"inferenceConfig":{"maxTokens":40}}`,
+		},
+		{
+			name: "invoke", dialect: v1alpha1.AIDialectBedrock,
+			q:      request{path: "/model/chat/invoke", body: `{` + ofBedrock + `, "max_tokens":50,` + messages + ` }`},
+			target: "/model/anthropic.claude-acme/invoke", body: `{` + ofBedrock + `, "max_tokens":40,` + messages + ` }`,
+		},
+		{
+			name: "invoke-with-response-stream", dialect: v1alpha1.AIDialectBedrock, stream: true,
+			q:      request{path: "/model/chat/invoke-with-response-stream", body: `{` + ofBedrock + `,"max_tokens":50,` + messages + `}`},
+			target: "/model/anthropic.claude-acme/invoke-with-response-stream", body: `{` + ofBedrock + `,"max_tokens":40,` + messages + `}`,
 		},
 		{
 			name: "chat of mistral", dialect: v1alpha1.AIDialectMistral,
@@ -136,6 +157,12 @@ func operations() []operation {
 			target: "/api/chat", body: `{"model":"acme-model",` + messages + `,"options":{"num_predict":40}}`,
 		},
 	}
+}
+
+// named returns the operation called name.
+func named(name string) operation {
+	all := operations()
+	return all[slices.IndexFunc(all, func(o operation) bool { return o.name == name })]
 }
 
 // capped is the spec of a model that answers with 40 tokens at most.
@@ -278,7 +305,7 @@ func TestFacadeCalls(t *testing.T) {
 		v1alpha1.AIDialectOpenAI:    {"/v1/chat/completions", "/v1/chat/completions"},
 		v1alpha1.AIDialectAnthropic: {"/v1/messages", "/v1/messages"},
 		v1alpha1.AIDialectGemini:    {"/v1beta/models/acme-model:generateContent", "/v1beta/models/acme-model:streamGenerateContent?alt=sse"},
-		v1alpha1.AIDialectBedrock:   {"/model/acme-model/converse", "/model/acme-model/converse-stream"},
+		v1alpha1.AIDialectBedrock:   {"/model/anthropic.claude-acme/converse", "/model/anthropic.claude-acme/converse-stream"},
 		v1alpha1.AIDialectMistral:   {"/v1/chat/completions", "/v1/chat/completions"},
 		v1alpha1.AIDialectOllama:    {"/v1/chat/completions", "/v1/chat/completions"},
 	}
@@ -322,7 +349,7 @@ func TestFacadeCalls(t *testing.T) {
 				if want := targets[d][map[bool]int{false: 0, true: 1}[tc.stream]]; c.URI != want {
 					t.Errorf("the provider is called at %s, want %s", c.URI, want)
 				}
-				if c.Model != "acme-model" || c.Auth != mockai.AuthKey {
+				if c.Model != g.modelAt("acme") || c.Auth != mockai.AuthKey {
 					t.Errorf("the provider is asked for %q by %q, want its own model and the key of the account", c.Model, c.Auth)
 				}
 			})
@@ -378,8 +405,16 @@ func TestNothingOfTheClientReachesAProvider(t *testing.T) {
 			g.provider("acme", o.dialect, allow)
 			q := o.q
 			q.header = sent(q.header)
-			if o.dialect == v1alpha1.AIDialectBedrock {
-				q.body = strings.TrimSuffix(q.body, "}") + `,"additionalModelRequestFields":{"anthropic_beta":["secret-beta","allowed-beta"]}}`
+			// The betas of a model of Bedrock are in the body.
+			sentBetas, allowed := "", ""
+			switch {
+			case o.invokes():
+				sentBetas, allowed = `"anthropic_beta":["secret-beta","allowed-beta"]`, `"anthropic_beta":["allowed-beta"]`
+			case o.dialect == v1alpha1.AIDialectBedrock:
+				sentBetas, allowed = `"additionalModelRequestFields":{"anthropic_beta":["secret-beta","allowed-beta"]}`, `"additionalModelRequestFields":{"anthropic_beta":["allowed-beta"]}`
+			}
+			if sentBetas != "" {
+				q.body = strings.TrimSuffix(q.body, "}") + "," + sentBetas + "}"
 			}
 			r := g.route(setup{native: o.dialect, models: []*modelcall.Model{g.model("chat", capped(), "acme")}})
 			if s := g.send(r, q); s.status() != http.StatusOK {
@@ -389,8 +424,8 @@ func TestNothingOfTheClientReachesAProvider(t *testing.T) {
 			check(t, c)
 			beta := map[v1alpha1.AIDialect]string{v1alpha1.AIDialectOpenAI: "Openai-Beta", v1alpha1.AIDialectAnthropic: "Anthropic-Beta"}[o.dialect]
 			switch {
-			case o.dialect == v1alpha1.AIDialectBedrock:
-				if !strings.Contains(string(c.Body), `{"anthropic_beta":["allowed-beta"]}`) {
+			case allowed != "":
+				if !strings.Contains(string(c.Body), allowed) {
 					t.Errorf("the provider reads %s, want the beta that the operator allows", c.Body)
 				}
 			case beta != "":
@@ -404,15 +439,19 @@ func TestNothingOfTheClientReachesAProvider(t *testing.T) {
 		})
 	}
 	for _, d := range dialects() {
-		t.Run("façade "+string(d), func(t *testing.T) {
-			g := newRig(t)
-			g.provider("acme", d, allow)
-			r := g.route(setup{models: []*modelcall.Model{g.model("chat", capped(), "acme")}})
-			if s := g.send(r, request{header: sent(nil), body: chat("")}); s.status() != http.StatusOK {
-				t.Fatalf("answered %d %s: %s", s.status(), s.code(), s.got.String())
-			}
-			check(t, g.call("acme", 0))
-		})
+		for _, api := range facades() {
+			t.Run("façade "+string(d)+", "+api.name, func(t *testing.T) {
+				g := newRig(t)
+				g.provider("acme", d, allow)
+				r := g.route(setup{models: []*modelcall.Model{g.model("chat", capped(), "acme")}})
+				q := api.ask(false, "")
+				q.header = sent(nil)
+				if s := g.send(r, q); s.status() != http.StatusOK {
+					t.Fatalf("answered %d %s: %s", s.status(), s.code(), s.got.String())
+				}
+				check(t, g.call("acme", 0))
+			})
+		}
 	}
 	// What a client puts into the query beside the parameters of the operation never gets
 	// as far as a provider.
@@ -572,6 +611,7 @@ func TestPromptCacheMarkers(t *testing.T) {
 	disabled.Cache = &v1alpha1.AIModelCache{Prompt: &v1alpha1.PromptCache{Mode: ptr(v1alpha1.PromptCacheModeDisabled)}}
 	const anthropicBody = `{"model":"%m","max_tokens":%c,"system":[{"type":"text","text":"Be brief."%k}],"messages":[{"role":"user","content":[{"type":"text","text":"Say hello."%k}]}]}`
 	const bedrockBody = `{"system":[{"text":"Be brief."}%k],"messages":[{"role":"user","content":[{"text":"Say hello."}%k]}]%c}`
+	const invokeBody = `{"anthropic_version":"bedrock-2023-05-31","max_tokens":%c,"system":[{"type":"text","text":"Be brief."%k}],"messages":[{"role":"user","content":[{"type":"text","text":"Say hello."%k}]}]}`
 	fill := func(s, model, limit, marker string) string {
 		return strings.NewReplacer("%m", model, "%c", limit, "%k", marker).Replace(s)
 	}
@@ -603,6 +643,16 @@ func TestPromptCacheMarkers(t *testing.T) {
 			fill(bedrockBody, "", "", `,{"cachePoint":{"type":"default"}}`),
 			fill(bedrockBody, "", `,"inferenceConfig":{"maxTokens":40}`, ""),
 		},
+		{
+			"bedrock, InvokeModel", v1alpha1.AIDialectBedrock, "/model/chat/invoke", capped(),
+			fill(invokeBody, "", "50", `, "cache_control": {"ttl":"1h","type":"ephemeral"}`),
+			fill(invokeBody, "", "40", `, "cache_control": {"ttl":"1h","type":"ephemeral"}`),
+		},
+		{
+			"bedrock, InvokeModel, disabled", v1alpha1.AIDialectBedrock, "/model/chat/invoke", disabled,
+			fill(invokeBody, "", "50", `, "cache_control": {"ttl":"1h","type":"ephemeral"}`),
+			fill(invokeBody, "", "40", ""),
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newRig(t)
@@ -633,37 +683,44 @@ func member(t *testing.T, b []byte, name string) string {
 // and one that nobody knows shares its own with no other request
 // (docs/architecture/06-ai-llm-gateway.md "Shared provider accounts").
 func TestPromptCacheKey(t *testing.T) {
-	key := func(t *testing.T, native v1alpha1.AIDialect, isolated bool, d v1alpha1.AIDialect, principal, more string) string {
-		t.Helper()
-		g := newRig(t)
-		g.provider("acme", d)
-		r := g.route(setup{native: native, options: Options{Isolated: isolated}, models: []*modelcall.Model{g.model("chat", capped(), "acme")}})
-		if s := g.send(r, request{principal: principal, body: chat(more)}); s.status() != http.StatusOK {
-			t.Fatalf("answered %d %s: %s", s.status(), s.code(), s.got.String())
-		}
-		return member(t, g.call("acme", 0).Body, "prompt_cache_key")
-	}
 	const own = `"prompt_cache_key":"mine"`
-	for _, d := range []v1alpha1.AIDialect{v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectMistral} {
-		for _, native := range []v1alpha1.AIDialect{"", d} {
-			alice, again := key(t, native, true, d, "alice", ""), key(t, native, true, d, "alice", "")
-			mine, bob := key(t, native, true, d, "alice", own), key(t, native, true, d, "bob", own)
-			nobody := key(t, native, true, d, "", own)
-			if alice == "" || alice != again {
-				t.Errorf("%s: alice gets the keys %q and %q, want the same twice", d, alice, again)
+	for _, api := range facades() {
+		key := func(t *testing.T, native v1alpha1.AIDialect, isolated bool, d v1alpha1.AIDialect, principal, more string) string {
+			t.Helper()
+			g := newRig(t)
+			g.provider("acme", d)
+			r := g.route(setup{native: native, options: Options{Isolated: isolated}, models: []*modelcall.Model{g.model("chat", capped(), "acme")}})
+			q := api.ask(false, more)
+			q.principal = principal
+			if s := g.send(r, q); s.status() != http.StatusOK {
+				t.Fatalf("answered %d %s: %s", s.status(), s.code(), s.got.String())
 			}
-			if all := []string{alice, mine, bob, nobody}; len(slices.Compact(slices.Sorted(slices.Values(all)))) != 4 || slices.Contains(all, "mine") {
-				t.Errorf("%s: the keys %q are not four, or one is that of a client", d, all)
-			}
-			if got := key(t, native, false, d, "", own); got != "mine" {
-				t.Errorf("%s: without an auth-class Policy the key is %q, want that of the client", d, got)
+			return member(t, g.call("acme", 0).Body, "prompt_cache_key")
+		}
+		for _, d := range []v1alpha1.AIDialect{v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectMistral} {
+			for _, native := range []v1alpha1.AIDialect{"", d} {
+				if native == v1alpha1.AIDialectMistral && api.name == "responses" {
+					continue // it has no such API
+				}
+				alice, again := key(t, native, true, d, "alice", ""), key(t, native, true, d, "alice", "")
+				mine, bob := key(t, native, true, d, "alice", own), key(t, native, true, d, "bob", own)
+				nobody := key(t, native, true, d, "", own)
+				if alice == "" || alice != again {
+					t.Errorf("%s, %s: alice gets the keys %q and %q, want the same twice", api.name, d, alice, again)
+				}
+				if all := []string{alice, mine, bob, nobody}; len(slices.Compact(slices.Sorted(slices.Values(all)))) != 4 || slices.Contains(all, "mine") {
+					t.Errorf("%s, %s: the keys %q are not four, or one is that of a client", api.name, d, all)
+				}
+				if got := key(t, native, false, d, "", own); got != "mine" {
+					t.Errorf("%s, %s: without an auth-class Policy the key is %q, want that of the client", api.name, d, got)
+				}
 			}
 		}
-	}
-	// No other dialect takes one.
-	for _, d := range []v1alpha1.AIDialect{v1alpha1.AIDialectAnthropic, v1alpha1.AIDialectGemini, v1alpha1.AIDialectBedrock, v1alpha1.AIDialectOllama} {
-		if got := key(t, "", true, d, "alice", own); got != "" {
-			t.Errorf("%s: the provider gets the key %q", d, got)
+		// No other dialect takes one.
+		for _, d := range []v1alpha1.AIDialect{v1alpha1.AIDialectAnthropic, v1alpha1.AIDialectGemini, v1alpha1.AIDialectBedrock, v1alpha1.AIDialectOllama} {
+			if got := key(t, "", true, d, "alice", own); got != "" {
+				t.Errorf("%s, %s: the provider gets the key %q", api.name, d, got)
+			}
 		}
 	}
 	// A request without a principal gets another key every time.
@@ -712,49 +769,76 @@ func TestStoredState(t *testing.T) {
 		}
 		return ""
 	}
-	for _, stream := range []bool{false, true} {
-		for _, isolated := range []bool{true, false} {
-			g := newRig(t)
-			g.provider("acme", v1alpha1.AIDialectOpenAI)
-			g.provider("second", v1alpha1.AIDialectOpenAI)
-			model := func(providers ...string) *Route {
-				return g.route(setup{native: v1alpha1.AIDialectOpenAI, options: Options{Isolated: isolated}, models: []*modelcall.Model{g.model("chat", capped(), providers...)}})
-			}
-			s := g.send(model("acme"), first(stream))
-			if s.status() != http.StatusOK || s.code() != "" {
-				t.Fatalf("answered %d %s: %s", s.status(), s.code(), s.got.String())
-			}
-			got := id(t, s.got.String(), stream)
-			own := strings.HasPrefix(got, "resp_") && len(got) == len("resp_000000000000000000000001")
-			if own == isolated {
-				t.Errorf("streamed %v, isolated %v: the client gets the ID %q", stream, isolated, got)
-			}
-			// The candidate that is asked first has not stored the response.
-			order := []string{"acme", "second"}
-			if isolated {
-				order = []string{"second", "acme"}
-			}
-			next := first(false)
-			next.body = `{"model":"chat","previous_response_id":"` + got + `","input":"Go on."}`
-			if s := g.send(model(order...), next); s.status() != http.StatusOK {
-				t.Fatalf("streamed %v, isolated %v: the next turn is answered %d %s: %s", stream, isolated, s.status(), s.code(), s.got.String())
-			}
-			c := g.call("acme", 1)
-			if stored := member(t, c.Body, "previous_response_id"); !strings.HasPrefix(stored, "resp_") || len(stored) != len("resp_000000000000000000000001") {
-				t.Errorf("the provider reads the ID %q, want its own", stored)
-			}
-			if n := len(g.mocks["second"].Calls()); n != 0 {
-				t.Errorf("a provider that does not have the state has got %d calls", n)
+	for _, native := range []v1alpha1.AIDialect{v1alpha1.AIDialectOpenAI, ""} {
+		for _, stream := range []bool{false, true} {
+			for _, isolated := range []bool{true, false} {
+				t.Run(fmt.Sprintf("surface %q, streamed %v, isolated %v", native, stream, isolated), func(t *testing.T) {
+					g := newRig(t)
+					g.provider("acme", v1alpha1.AIDialectOpenAI)
+					g.provider("second", v1alpha1.AIDialectOpenAI)
+					model := func(providers ...string) *Route {
+						return g.route(setup{native: native, options: Options{Isolated: isolated}, models: []*modelcall.Model{g.model("chat", capped(), providers...)}})
+					}
+					s := g.send(model("acme"), first(stream))
+					if s.status() != http.StatusOK || s.code() != "" {
+						t.Fatalf("answered %d %s: %s", s.status(), s.code(), s.got.String())
+					}
+					got := id(t, s.got.String(), stream)
+					own := strings.HasPrefix(got, "resp_") && len(got) == len("resp_000000000000000000000001")
+					if own == isolated {
+						t.Errorf("the client gets the ID %q", got)
+					}
+					// The candidate that is asked first has not stored the response.
+					order := []string{"acme", "second"}
+					if isolated {
+						order = []string{"second", "acme"}
+					}
+					next := first(false)
+					next.body = `{"model":"chat","previous_response_id":"` + got + `","input":"Go on."}`
+					if s := g.send(model(order...), next); s.status() != http.StatusOK {
+						t.Fatalf("the next turn is answered %d %s: %s", s.status(), s.code(), s.got.String())
+					}
+					c := g.call("acme", 1)
+					if stored := member(t, c.Body, "previous_response_id"); !strings.HasPrefix(stored, "resp_") || len(stored) != len("resp_000000000000000000000001") {
+						t.Errorf("the provider reads the ID %q, want its own", stored)
+					}
+					if n := len(g.mocks["second"].Calls()); n != 0 {
+						t.Errorf("a provider that does not have the state has got %d calls", n)
+					}
+				})
 			}
 		}
 	}
 }
 
 // TestSignedCall: a call of bedrock is signed as the last thing that is done to it,
-// over the body that the provider gets.
+// over the path, the header fields and the body that the provider gets.
 func TestSignedCall(t *testing.T) {
+	const model, inPath = "eu.anthropic.claude-sonnet-4-5-20250929-v1:0", "/model/eu.anthropic.claude-sonnet-4-5-20250929-v1:0/"
 	keys := awssig.Keys{AccessKeyID: "AKIDEXAMPLE", SecretAccessKey: "secret-of-the-account"}
-	for _, native := range []v1alpha1.AIDialect{"", v1alpha1.AIDialectBedrock} {
+	for _, tc := range []struct {
+		name   string
+		native v1alpha1.AIDialect
+		q      request
+		target string
+		signed []string
+	}{
+		{"façade", "", request{body: chat("")}, inPath + "converse", nil},
+		{
+			"converse", v1alpha1.AIDialectBedrock,
+			request{path: "/model/chat/converse", body: `{"messages":[{"role":"user","content":[{"text":"Say hello."}]}]}`},
+			inPath + "converse", nil,
+		},
+		{
+			"invoke", v1alpha1.AIDialectBedrock,
+			request{
+				path: "/model/chat/invoke", header: http.Header{"X-Amzn-Bedrock-Guardrailidentifier": {"abc"}, "X-Amzn-Bedrock-Guardrailversion": {"1"}},
+				body: `{"anthropic_version":"bedrock-2023-05-31","max_tokens":50,"messages":[{"role":"user","content":"Say hello."}]}`,
+			},
+			inPath + "invoke",
+			[]string{"x-amzn-bedrock-guardrailidentifier", "x-amzn-bedrock-guardrailversion"},
+		},
+	} {
 		g := newRig(t)
 		g.secrets[secret.RefOf(secretOf("AWS").SecretRef)] = secret.NewValue([]byte(keys.SecretAccessKey))
 		m := g.provider("acme", v1alpha1.AIDialectBedrock, func(s *v1alpha1.AIProviderSpec) {
@@ -765,16 +849,28 @@ func TestSignedCall(t *testing.T) {
 		if err := m.SetCredentials(mockai.Credentials{AWS: keys, Region: "eu-west-1"}); err != nil {
 			t.Fatal(err)
 		}
-		q := request{body: chat(""), header: http.Header{"Authorization": {"AWS4-HMAC-SHA256 of the client"}, "X-Amz-Date": {"20260101T000000Z"}}}
-		if native != "" {
-			q.path, q.body = "/model/chat/converse", `{"messages":[{"role":"user","content":[{"text":"Say hello."}]}]}`
+		q := tc.q
+		if q.header == nil {
+			q.header = http.Header{}
 		}
-		s := g.send(g.route(setup{native: native, models: []*modelcall.Model{g.model("chat", capped(), "acme")}}), q)
+		q.header["Authorization"], q.header["X-Amz-Date"] = []string{"AWS4-HMAC-SHA256 of the client"}, []string{"20260101T000000Z"}
+		spec := capped()
+		spec.Candidates = []v1alpha1.AIModelCandidate{{Name: "acme", Provider: "acme", Model: model}}
+		s := g.send(g.route(setup{native: tc.native, models: []*modelcall.Model{g.model("chat", spec)}}), q)
 		if s.status() != http.StatusOK {
-			t.Fatalf("answered %d %s: %s", s.status(), s.code(), s.got.String())
+			t.Fatalf("%s: answered %d %s: %s", tc.name, s.status(), s.code(), s.got.String())
 		}
-		if c := g.call("acme", 0); c.Auth != mockai.AuthSignature || c.Signature.Time != "20261001T120000Z" {
-			t.Errorf("the call is authenticated by %q of %s, want a signature of the Node's time", c.Auth, c.Signature.Time)
+		c := g.call("acme", 0)
+		if c.Auth != mockai.AuthSignature || c.Signature.Time != "20261001T120000Z" {
+			t.Errorf("%s: the call is authenticated by %q of %s, want a signature of the Node's time", tc.name, c.Auth, c.Signature.Time)
+		}
+		if uri, err := url.PathUnescape(c.URI); err != nil || uri != tc.target {
+			t.Errorf("%s: the provider is called at %s (%v), want %s", tc.name, c.URI, err, tc.target)
+		}
+		for _, field := range tc.signed {
+			if !slices.Contains(c.Signature.Headers, field) {
+				t.Errorf("%s: the signature is over the fields %q, want %s among them", tc.name, c.Signature.Headers, field)
+			}
 		}
 	}
 }

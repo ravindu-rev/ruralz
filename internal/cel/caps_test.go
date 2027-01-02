@@ -5,6 +5,7 @@ package cel
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -60,6 +61,10 @@ func TestTrackingFollowsTheCaps(t *testing.T) {
 	added.AddedHeaderBytes = 16 << 20
 	moreAdded := exampleCaps()
 	moreAdded.AddedHeaderBytes = 128 << 20
+	message := exampleCaps()
+	message.MessageBodyBytes = 1 << 20
+	largeMessage := exampleCaps()
+	largeMessage.MessageBodyBytes = 10 << 20
 	rule := routeSite(expr.PlaceAuthzCELRule)
 	tests := []struct {
 		name    string
@@ -100,6 +105,20 @@ func TestTrackingFollowsTheCaps(t *testing.T) {
 		{"when first evaluated in onUpstreamRequest", expr.Site{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnUpstreamRequest}, headerLiteral, caps, true},
 		{"when first evaluated in onRequestHeaders", expr.Site{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnRequestHeaders}, headerLiteral, caps, false},
 		{"retryOn, over the attempt's request", at(expr.PlaceRetryOn), headerLiteral, caps, true},
+		{"accessLog.when, over a request of any size", at(expr.PlaceAccessLogWhen), headerLiteral, caps, true},
+		{"accessLog.when, over the response alone", at(expr.PlaceAccessLogWhen), `response.status >= 400 || response.code != ""`, caps, false},
+		// A Region has at most 63 bytes, so it needs no cap of the snapshot.
+		{"the Region of the Node, inputs unbounded", at(expr.PlaceCandidateWhen), `region.startsWith("eu-")`, expr.InputCaps{}, false},
+		// An equality reads no more than its shorter side.
+		{"the Region of the Node and a claim, inputs unbounded", rule, `region == auth.claims.region`, expr.InputCaps{}, false},
+		{"the Region of the Node within a claim, at the claims cap", rule, `auth.claims.regions.contains(region)`, caps, false},
+		{"the Region of the Node within a claim, inputs unbounded", rule, `auth.claims.regions.contains(region)`, expr.InputCaps{}, true},
+		// string copies its argument, at 0.1 units for each byte: about 105,000
+		// units for a body of 1 MiB, and 1,049,000 for one of 10 MiB.
+		{"a member of a message, at a body of 1 MiB", at(expr.PlaceMessagingKey), `string(request.body.orderId)`, message, false},
+		{"a member of a message, at a body of 10 MiB", at(expr.PlaceMessagingKey), `string(request.body.orderId)`, largeMessage, true},
+		{"a member of a message, no body cap", at(expr.PlaceMessagingKey), `string(request.body.orderId)`, caps, true},
+		{"a member of a body in a transform", routeSite(expr.PlaceTransformRequestValue), `string(request.body.orderId)`, message, true},
 	}
 	c := newCompiler(t)
 	for _, tt := range tests {
@@ -127,7 +146,7 @@ func TestTrackingFollowsTheCaps(t *testing.T) {
 // other variable.
 func TestCapOf(t *testing.T) {
 	caps := expr.InputCaps{
-		RequestHeaderBytes: 1000, AddedHeaderBytes: 24, ClaimsBytes: 4096,
+		RequestHeaderBytes: 1000, AddedHeaderBytes: 24, MessageBodyBytes: 2048, ClaimsBytes: 4096,
 		Routes: expr.RouteCaps{Known: true, NameBytes: 10, Labels: 11, LabelBytes: 12},
 		Consumers: expr.ConsumerCaps{
 			Known: true, NameBytes: 5, TierBytes: 6, Tags: 3, TagBytes: 7,
@@ -135,11 +154,11 @@ func TestCapOf(t *testing.T) {
 		},
 	}
 	tests := []struct {
-		path   string
-		client bool
-		caps   expr.InputCaps
-		want   uint64
-		capped bool
+		path    string
+		bounded bool
+		caps    expr.InputCaps
+		want    uint64
+		capped  bool
 	}{
 		{"request.method", true, caps, 1024, true},
 		{"request.scheme", true, caps, 1024, true},
@@ -180,6 +199,9 @@ func TestCapOf(t *testing.T) {
 		{"response.headers", true, caps, 0, false},
 		{"steps.order.body", true, caps, 0, false},
 		{"@items", true, caps, 0, false},
+		{"region", true, expr.InputCaps{}, 63, true},
+		{"region", false, caps, 63, true},
+		{"now", true, caps, 0, false},
 		{"request.headers", true, expr.InputCaps{AddedHeaderBytes: 24}, 0, false},
 		{"request.headers", true, expr.InputCaps{RequestHeaderBytes: 1000, AddedHeaderBytes: -1}, 0, false},
 		{"auth.claims", true, expr.InputCaps{}, 0, false},
@@ -188,19 +210,54 @@ func TestCapOf(t *testing.T) {
 		{"consumer.tags", true, expr.InputCaps{Consumers: expr.ConsumerCaps{Known: true, Tags: -1}}, 0, false},
 	}
 	for _, tt := range tests {
-		e := cappedEstimator{caps: tt.caps, clientRequest: tt.client}
+		e := cappedEstimator{caps: tt.caps, boundedRequest: tt.bounded}
 		got, ok := e.capOf(strings.Split(tt.path, "."))
 		if got != tt.want || ok != tt.capped {
-			t.Errorf("capOf(%s, client %v) = %d, %v; want %d, %v", tt.path, tt.client, got, ok, tt.want, tt.capped)
+			t.Errorf("capOf(%s, bounded %v) = %d, %v; want %d, %v", tt.path, tt.bounded, got, ok, tt.want, tt.capped)
 		}
 	}
 }
 
-// TestClientRequestSites checks which sites read the client request, whose
-// header block the caps bound: the client-leg places, and not the
-// outgoing request of an Upstream-scope Policy, an upstream-leg
-// Policy.spec.when or an Upstream field.
-func TestClientRequestSites(t *testing.T) {
+// TestCapOfTheBodyOfAMessage checks that the caps bound request.body, whole
+// and in every part, for the expressions of a message alone.
+func TestCapOfTheBodyOfAMessage(t *testing.T) {
+	caps := expr.InputCaps{RequestHeaderBytes: 1000, MessageBodyBytes: 2048}
+	for _, tt := range []struct {
+		path    string
+		bounded bool
+		caps    expr.InputCaps
+		want    uint64
+		capped  bool
+	}{
+		{"request.body", true, caps, 2048, true},
+		{"request.body.orderId", true, caps, 2048, true},
+		{"request.body.lines.@items.sku", true, caps, 2048, true},
+		{"request.body.@keys", true, caps, 2048, true},
+		{"request.body", true, expr.InputCaps{}, 0, false},
+		{"request.body", false, caps, 0, false},
+		{"request.headers", true, caps, 0, false},
+		{"response.body", true, caps, 0, false},
+	} {
+		e := cappedEstimator{caps: tt.caps, boundedBody: tt.bounded}
+		if got, ok := e.capOf(strings.Split(tt.path, ".")); got != tt.want || ok != tt.capped {
+			t.Errorf("capOf(%s, bounded %v) = %d, %v; want %d, %v", tt.path, tt.bounded, got, ok, tt.want, tt.capped)
+		}
+	}
+	messaging := []expr.PlaceID{expr.PlaceMessagingKey, expr.PlaceMessagingTopic, expr.PlaceMessagingHeaders, expr.PlaceMessagingID}
+	for _, p := range expr.Places() {
+		se, ok := resolve(at(p.ID))
+		if want := slices.Contains(messaging, p.ID); !ok || se.boundedBody != want {
+			t.Errorf("%s reads the body of a message: %v, want %v", p.ID, se.boundedBody, want)
+		}
+	}
+}
+
+// TestBoundedRequestSites checks at which sites the caps bound the request: at the
+// client-leg places, whose request is within the header limit, and not at those
+// that read the outgoing request, an Upstream-scope Policy, an upstream-leg
+// Policy.spec.when or an Upstream field, nor in accessLog.when, which judges a
+// request that was refused for its size too.
+func TestBoundedRequestSites(t *testing.T) {
 	tests := []struct {
 		site expr.Site
 		want bool
@@ -209,7 +266,7 @@ func TestClientRequestSites(t *testing.T) {
 		{at(expr.PlaceRouteMatchWhen), true},
 		{expr.Site{Place: expr.PlaceRateLimitKey, Scope: phase.ScopeGateway}, true},
 		{routeSite(expr.PlaceHeadersResponseValue), true},
-		{at(expr.PlaceAccessLogWhen), true},
+		{at(expr.PlaceAccessLogWhen), false},
 		{sequential(expr.PlaceStepPathExpression), true},
 		{expr.Site{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnRequestBody}, true},
 		{expr.Site{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnResponse}, true},
@@ -224,14 +281,17 @@ func TestClientRequestSites(t *testing.T) {
 		{at(expr.PlaceRetryOn), false},
 		{at(expr.PlaceFailureWhen), false},
 		{at(expr.PlaceMessagingKey), false},
+		{at(expr.PlaceMessagingTopic), false},
+		{at(expr.PlaceMessagingHeaders), false},
+		{at(expr.PlaceMessagingID), false},
 	}
 	for _, tt := range tests {
 		se, ok := resolve(tt.site)
 		if !ok {
 			t.Fatalf("resolve(%+v) failed", tt.site)
 		}
-		if se.clientRequest != tt.want {
-			t.Errorf("site %+v reads the client request: %v, want %v", tt.site, se.clientRequest, tt.want)
+		if se.boundedRequest != tt.want {
+			t.Errorf("site %+v reads a bounded request: %v, want %v", tt.site, se.boundedRequest, tt.want)
 		}
 	}
 }

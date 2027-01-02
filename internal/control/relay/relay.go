@@ -30,13 +30,15 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/relayref"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
 // Prefix is the path prefix of the API on 8091.
-const Prefix = "/v2/"
+const Prefix = relayref.Base
 
 // Limits (target values of docs/architecture/04-control-plane-and-gitops.md
 // "Plugin pull relay"); an object is bounded as a Node's own pull bounds
@@ -68,6 +70,8 @@ var (
 	errNotAllowed = errors.New("relay: the registry is not usable")
 	// errStopped reports a relay that stopped.
 	errStopped = errors.New("relay: stopped")
+	// errPanicked reports a fetch that panicked.
+	errPanicked = errors.New("relay: the fetch panicked")
 )
 
 // Store is what the relay reads of the Control Store.
@@ -92,6 +96,11 @@ type Options struct {
 	// names, or why it is refused: the Control Stream's own check.
 	// Required.
 	Admit func(v controlstore.View, p controlstream.Peer) (fleet.Node, error)
+	// Serving says why the replica would not keep a Control Stream of a Node
+	// now, nil while it would. The base path answers with it, so a Node asks
+	// there before it leaves the address it uses for this one. nil is a
+	// replica that always would.
+	Serving func() error
 	// Registry opens a repository of the registries[] allowlist with the
 	// credentials bound to its host, and fails for every other host.
 	// Required.
@@ -123,7 +132,8 @@ type Relay struct {
 	artifacts map[string]*artifact
 	flights   map[string]*flight
 	stopped   bool
-	wg        sync.WaitGroup
+	// fetches are the goroutines of the flights.
+	fetches goroutine.Group
 }
 
 // New opens the cache in o.Dir and returns the relay.
@@ -153,7 +163,8 @@ func New(o Options) (*Relay, error) {
 
 // Run evicts what the recorded Revisions no longer name, after each change
 // of them and every SweepInterval, until ctx ends; it then ends the
-// fetches in flight and returns once they did.
+// fetches in flight and returns once they did. A panic where the result of a
+// fetch is recorded goes on in Run.
 func (r *Relay) Run(ctx context.Context) {
 	defer r.stop()
 	t := r.clk.NewTimer(SweepInterval)
@@ -172,6 +183,8 @@ func (r *Relay) Run(ctx context.Context) {
 		}
 		select {
 		case <-ctx.Done():
+			return
+		case <-r.fetches.Faulted():
 			return
 		case <-changed:
 		case <-t.C():
@@ -238,5 +251,5 @@ func (r *Relay) stop() {
 		f.cancel()
 	}
 	r.mu.Unlock()
-	r.wg.Wait()
+	r.fetches.Wait()
 }

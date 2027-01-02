@@ -52,6 +52,7 @@ func apiCalls() []apiCall {
 		message  = `"messages":[{"role":"user","content":"Say hello."}]`
 		blocks   = `{"messages":[{"role":"user","content":[{"text":"Say hello."}]}]}`
 		contents = `{"contents":[{"parts":[{"text":"Say hello."}]}]}`
+		invoking = `{"anthropic_version":"bedrock-2023-05-31","max_tokens":50,` + message + `}`
 	)
 	version := [][2]string{{"Anthropic-Version", "2023-06-01"}}
 	calls := []apiCall{
@@ -70,6 +71,8 @@ func apiCalls() []apiCall {
 		{name: "gemini-events", dialect: v1alpha1.AIDialectGemini, target: "/v1beta/models/gemini:streamGenerateContent?alt=sse", body: contents},
 		{name: "converse", dialect: v1alpha1.AIDialectBedrock, target: "/model/bedrock/converse", body: blocks},
 		{name: "converse-stream", dialect: v1alpha1.AIDialectBedrock, target: "/model/bedrock/converse-stream", body: blocks},
+		{name: "invoke", dialect: v1alpha1.AIDialectBedrock, target: "/model/bedrock/invoke", body: invoking},
+		{name: "invoke-stream", dialect: v1alpha1.AIDialectBedrock, target: "/model/bedrock/invoke-with-response-stream", body: invoking},
 		{name: "mistral", dialect: v1alpha1.AIDialectMistral, target: chat, body: `{"model":"mistral",` + message + `}`},
 		{name: "mistral-stream", dialect: v1alpha1.AIDialectMistral, target: chat, body: `{"model":"mistral",` + message + streamed + `}`},
 		{name: "ollama", dialect: v1alpha1.AIDialectOllama, target: "/api/chat", body: `{"model":"ollama",` + message + `,"stream":false}`},
@@ -78,10 +81,17 @@ func apiCalls() []apiCall {
 	}
 	// The façade answers in the words of OpenAI, whatever the dialect behind it.
 	for _, d := range dialects() {
-		body := `{"model":"` + string(d) + `",` + message
-		calls = append(calls,
-			apiCall{name: "facade-" + string(d), dialect: d, facade: true, target: chat, body: body + `}`},
-			apiCall{name: "facade-" + string(d) + "-stream", dialect: d, facade: true, target: chat, body: body + streamed + `}`})
+		model := `{"model":"` + string(d) + `",`
+		for _, call := range []apiCall{
+			{name: "facade-" + string(d), target: chat, body: model + message},
+			{name: "facade-responses-" + string(d), target: "/v1/responses", body: model + `"input":"Say hello."`},
+		} {
+			call.dialect, call.facade = d, true
+			stream := call
+			call.body += `}`
+			stream.name, stream.body = stream.name+"-stream", stream.body+streamed+`}`
+			calls = append(calls, call, stream)
+		}
 	}
 	return calls
 }
@@ -213,10 +223,15 @@ func startBudgeted(t *testing.T, store string, policies [][2]string) *budgetedNo
   baseUrl: `+mock.URL()+`
   credentials:
     apiKey: {secretRef: {provider: file, name: `+file+`}}`)
+		model := name + "-model"
+		if d == v1alpha1.AIDialectBedrock {
+			// InvokeModel takes the models of Anthropic alone.
+			model = "anthropic.claude-model"
+		}
 		doc("AIModel", name, `
   strategy: fallback
   candidates:
-    - {name: only, provider: `+name+`, model: `+name+`-model}
+    - {name: only, provider: `+name+`, model: `+model+`}
   limits: {maxOutputTokens: 100}`)
 		names = append(names, "{name: "+name+"}")
 	}

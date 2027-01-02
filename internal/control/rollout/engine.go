@@ -16,6 +16,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -162,7 +164,7 @@ func (silent) Node(string) (fleet.NodeStatus, bool) { return fleet.NodeStatus{},
 func (silent) Nodes(string) []fleet.NodeStatus { return nil }
 
 // Steady returns the zero time: nothing was ever disturbed.
-func (silent) Steady() time.Time { return time.Time{} }
+func (silent) Steady(string) time.Time { return time.Time{} }
 
 // Changed returns a channel nothing closes.
 func (silent) Changed() <-chan struct{} { return nil }
@@ -192,13 +194,12 @@ func (e *Engine) wake() {
 // ends: a pass after every change of committed state or of what Nodes
 // report, at most one in passEvery, and one when time alone may change an
 // answer. Every pass works from committed state, so a new leader goes on
-// where the last one stopped, and a pass that failed is only repeated.
+// where the last one stopped, and a pass that failed is only repeated. A
+// panic of a pass or of a background job goes on in Lead once both ended.
 func (e *Engine) Lead(ctx context.Context) {
-	var wg sync.WaitGroup
-	defer wg.Wait()
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	t := e.begin(func(work func(context.Context)) { wg.Go(func() { work(ctx) }) })
+	beside, ctx := goroutine.NewGroup(ctx)
+	defer beside.Stop()
+	t := e.begin(func(work func(context.Context)) { beside.Go(func() { work(ctx) }) })
 	defer t.End()
 	for {
 		stored, reported := e.o.Store.Changed(), e.live.Changed()
@@ -499,6 +500,21 @@ func (e *Engine) look(ctx context.Context, fn func(context.Context, *Term) error
 		return err
 	}
 	return fn(ctx, t)
+}
+
+// errPanicked is what a background job gives that panicked.
+var errPanicked = errors.New("rollout: the check panicked")
+
+// attempt runs what a background job finds out. A panic of it is logged
+// without its value, which may hold a credential, and is a failure like
+// another, after which the job runs again.
+func (e *Engine) attempt(ctx context.Context, fn func() error) error {
+	err := goroutine.Try(fn)
+	if fault := faultlog.Of(err); fault != nil {
+		e.log.ErrorContext(ctx, "rollout check panic recovered", fault...)
+		return errPanicked
+	}
+	return err
 }
 
 // jobs runs the slow work of a term beside its passes: compiling a

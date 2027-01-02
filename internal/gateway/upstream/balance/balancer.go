@@ -321,17 +321,10 @@ func (b *Balancer) Rebuild(ctx context.Context, gate *BuildGate, now time.Time) 
 		}
 		defer gate.Release()
 	}
-	b.mu.Lock()
-	if !b.dueLocked(now) {
-		b.mu.Unlock()
+	alg, eps, v, seed, due := b.begin(now)
+	if !due {
 		return false, nil
 	}
-	b.building = true
-	eps := b.cur
-	alg, v := b.effectiveLocked()
-	seed := b.rnd.Uint64()
-	b.mu.Unlock()
-
 	p := build(alg, eps, v, seed)
 
 	b.mu.Lock()
@@ -341,6 +334,19 @@ func (b *Balancer) Rebuild(ctx context.Context, gate *BuildGate, now time.Time) 
 	b.seeded = b.seeded || len(eps) > 0
 	b.publishLocked(p)
 	return true, nil
+}
+
+// begin starts a build that is due at now, and returns what it builds from.
+func (b *Balancer) begin(now time.Time) (alg Algorithm, eps []Endpoint, v int, seed uint64, due bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.dueLocked(now) {
+		return 0, nil, 0, 0, false
+	}
+	seed = b.rnd.Uint64()
+	alg, v = b.effectiveLocked()
+	b.building = true
+	return alg, b.cur, v, seed, true
 }
 
 // Select chooses an Endpoint of the Set for one attempt: ErrNoEndpoints for

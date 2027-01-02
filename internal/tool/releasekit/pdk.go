@@ -50,6 +50,13 @@ const (
 	engineLock      = "sdk/Cargo.lock"
 )
 
+// The C# PDK, a package that nuget.org publishes.
+const (
+	csharpPDKDir        = "sdk/dotnet"
+	csharpPDKPackage    = "Ruralz.Pdk"
+	csharpPDKProperties = csharpPDKDir + "/Directory.Build.props"
+)
+
 // pdkLegalFiles are the legal files every published PDK package carries
 // (ADR-0002).
 func pdkLegalFiles() []string {
@@ -111,6 +118,21 @@ func typeScriptPDK() pdk {
 		Name: "TypeScript PDK", Package: typeScriptPDKPackage, VersionFile: typeScriptPDKManifest,
 		declared: typeScriptPDKVersion, private: typeScriptPDKPrivate, packed: packedManifest,
 		Files: append(files, engineWorkspace, engineLock, rustPDKManifest, rustPDKDir+"/src"),
+	}
+}
+
+// csharpPDK is the C# PDK. Its package holds what the compiler of the .NET
+// SDK that global.json pins makes of the sources, with the settings of both
+// Directory.Build files, and the nuspec, the readme, the build files and the
+// legal files as they are.
+func csharpPDK() pdk {
+	files := []string{csharpPDKProperties}
+	for _, name := range append([]string{"Directory.Build.targets", "global.json", nugetNuspec, "README.md", "build", "src"}, pdkLegalFiles()...) {
+		files = append(files, path.Join(csharpPDKDir, name))
+	}
+	return pdk{
+		Name: "C# PDK", Package: csharpPDKPackage, VersionFile: csharpPDKProperties,
+		declared: csharpPDKVersion, private: csharpPDKPrivate, Files: files,
 	}
 }
 
@@ -392,11 +414,11 @@ func planGoPDK(ctx context.Context, git gitRunner, dir, commit string) (d pdkDec
 }
 
 // planRegistryPDK decides, from the repository alone, whether the release of
-// a commit publishes a new version of a PDK that a registry publishes, the
-// Rust PDK or the TypeScript PDK. The release before it published the version
-// its commit declares, unless that was private, so a changed package needs a
-// higher one; the registry itself says whether a version is published, which
-// publish-crate and publish-npm ask before the release tags anything.
+// a commit publishes a new version of a PDK that a registry publishes: every
+// one but the Go PDK. The release before it published the version its commit
+// declares, unless that was private, so a changed package needs a higher one;
+// the registry itself says whether a version is published, which publish-crate,
+// publish-npm and publish-nuget ask before the release tags anything.
 func planRegistryPDK(ctx context.Context, git gitRunner, dir, commit string, p pdk) (d pdkDecision, findings []string, err error) {
 	v, problem, err := p.versionAt(ctx, git, dir, commit)
 	switch {
@@ -460,7 +482,7 @@ type pdkNextOptions struct {
 
 // pdkNextResult is what the release of a commit publishes of the PDKs.
 type pdkNextResult struct {
-	Go, Rust, TypeScript pdkDecision
+	Go, Rust, TypeScript, CSharp pdkDecision
 }
 
 // goTag is the Go PDK tag the release pushes; empty when none is due.
@@ -486,7 +508,9 @@ func (r pdkNextResult) String() string {
 		}
 		return fmt.Sprintf("%s %s: %s", p.Name, d.Version, d.Reason)
 	}
-	return line(goPDK(), r.Go) + "\n" + line(rustPDK(), r.Rust) + "\n" + line(typeScriptPDK(), r.TypeScript)
+	return strings.Join([]string{
+		line(goPDK(), r.Go), line(rustPDK(), r.Rust), line(typeScriptPDK(), r.TypeScript), line(csharpPDK(), r.CSharp),
+	}, "\n")
 }
 
 // runPDKNext decides which PDKs the release of the commit o.to publishes,
@@ -509,7 +533,7 @@ func runPDKNext(ctx context.Context, o pdkNextOptions, git gitRunner) (pdkNextRe
 	for _, x := range []struct {
 		p pdk
 		d *pdkDecision
-	}{{rustPDK(), &r.Rust}, {typeScriptPDK(), &r.TypeScript}} {
+	}{{rustPDK(), &r.Rust}, {typeScriptPDK(), &r.TypeScript}, {csharpPDK(), &r.CSharp}} {
 		d, more, err := planRegistryPDK(ctx, git, o.root, commit, x.p)
 		if err != nil {
 			return pdkNextResult{}, err
@@ -539,6 +563,7 @@ func pdkNotes(ctx context.Context, git gitRunner, dir, commit string) ([]string,
 		{goPDK(), "Go `" + goPDKModule + "` v%s"},
 		{rustPDK(), "Rust `" + rustPDKCrate + "` %s"},
 		{typeScriptPDK(), "TypeScript `" + typeScriptPDKPackage + "` %s"},
+		{csharpPDK(), "C# `" + csharpPDKPackage + "` %s"},
 	} {
 		data, ok, err := fileAt(ctx, git, dir, commit, p.VersionFile)
 		if err != nil {

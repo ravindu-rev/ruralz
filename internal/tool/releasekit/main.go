@@ -4,7 +4,9 @@
 // Command releasekit decides, packages, audits and publishes a release
 // (docs/engineering/04-release-versioning-and-compatibility.md, "Release
 // pipeline", "Release artifacts" and "Packaging and audit"), run by
-// release.yml, release-build.yml, `make release-dry-run` and `make release`:
+// release.yml, release-build.yml, `make release-dry-run` and `make release`,
+// and writes the copy of the compiler of C# Plugins for `make
+// dotnet-compiler-copy`:
 //
 //	releasekit next          [-C DIR] [-to REF] [-outputs FILE]
 //	releasekit tested        [-C DIR] [-to REF] [-outputs FILE] [-api URL] [-repo OWNER/NAME]
@@ -20,9 +22,12 @@
 //	releasekit latest        -version V [-api URL] [-repo OWNER/NAME]
 //	releasekit tag-image     -manifest FILE [-check] [-registry URL] [-api URL] [-repo OWNER/NAME]
 //	releasekit pdk-next      [-C DIR] [-to REF] [-outputs FILE]
-//	releasekit pdk-package   [-C DIR] -version V -commit C [-crate FILE] [-npm FILE] -out DIR
+//	releasekit pack-nuget    [-C DIR] -out DIR
+//	releasekit pdk-package   [-C DIR] -version V -commit C [-crate FILE] [-npm FILE] [-nuget FILE] -out DIR
 //	releasekit publish-crate [-C DIR] -crate FILE [-check]
 //	releasekit publish-npm   -package FILE [-check]
+//	releasekit publish-nuget [-C DIR] -package FILE [-check]
+//	releasekit compiler-copy [-C DIR] -packages DIR -out DIR
 //
 // next decides what a push of the commit -to to main releases, from the
 // Conventional Commits titles and footers of the non-merge commits since
@@ -103,9 +108,10 @@
 // as next reads it, or root without one): artifacts with the image digests
 // of -manifest and the versions of the Plugin PDKs, features, fixes,
 // performance, dependency updates,
-// deprecations (Deprecated: footers), upgrade notes (breaking titles and
-// BREAKING CHANGE: footers), schema, Plugin ABI and Control Stream changes,
-// the OpenSSF Scorecard result beside -manifest, and verification steps.
+// deprecations (Deprecated: footers), upgrade notes (breaking titles, and
+// BREAKING CHANGE: and Upgrade: footers), schema, Plugin ABI and Control
+// Stream changes, the OpenSSF Scorecard result beside -manifest, and
+// verification steps.
 //
 // checksums writes SHA256SUMS (`sha256sum` format) over every other file
 // of the release directory (the archives and their SBOMs, the image SBOMs,
@@ -142,25 +148,34 @@
 // pdk-next decides which Plugin PDKs the release of the commit -to
 // publishes, from the repository alone, so make supply-chain runs it on
 // every change. Each PDK has its own version: the constant Version of
-// sdk/go/pdk/version.go, the package version of sdk/rust/Cargo.toml and that
-// of sdk/typescript/package.json. A Go PDK version is due while no tag
-// sdk/go/vX.Y.Z names it, a Rust or TypeScript one once the previous release
-// did not publish it, a private one never. A PDK that differs from what its
+// sdk/go/pdk/version.go, the package version of sdk/rust/Cargo.toml, that of
+// sdk/typescript/package.json and the property Version of
+// sdk/dotnet/Directory.Build.props. A Go PDK version is due while no tag
+// sdk/go/vX.Y.Z names it, another one once the previous release did not
+// publish it, a private one never. A PDK that differs from what its
 // version published, a version below a published one, one that is no X.Y.Z
 // and a Go module path of another major are findings. It writes go-tag, the
 // Go PDK tag to push or empty, like next writes its outputs.
 //
+// pack-nuget writes the package of the C# PDK into an absent or empty -out,
+// which NuGet then reads as a feed: the files of sdk/dotnet that the package
+// keeps, the nuspec with the version, and the assemblies that make pdk-dotnet
+// compiled there, always in the same bytes, since the lock file of a project
+// that ruralz plugin init makes names their digest. Another digest than the
+// one that command pins is a finding.
+//
 // pdk-package packages the PDKs into an absent or empty -out without
 // publishing them: the Go PDK, the files Git holds below sdk/go, as the
 // module proxy tree -out/go, which GOPROXY=file://... serves, the crate that
-// cargo package wrote of the Rust PDK and the package that npm pack wrote of
-// the TypeScript PDK. It audits each: members and bytes equal to the
-// repository's, the versions, the LICENSE, NOTICE and THIRD_PARTY_LICENSES
-// of each, no nested, vendored or replaced Go module, no crate dependency
-// outside crates.io, the commit cargo recorded, no dependency and no install
-// script of the npm package, and an engine that a script links into; a
-// release takes only what its commit holds. It prints the checksums that
-// go.sum, crates.io and npm list.
+// cargo package wrote of the Rust PDK, the package that npm pack wrote of
+// the TypeScript PDK and the one that pack-nuget wrote of the C# PDK. It
+// audits each: members and bytes equal to the repository's, the versions, the
+// LICENSE, NOTICE and THIRD_PARTY_LICENSES of each, no nested, vendored or
+// replaced Go module, no crate dependency outside crates.io, the commit cargo
+// recorded, no dependency and no install script of the npm package, an engine
+// that a script links into, and the digest of the C# PDK that ruralz plugin
+// init pins; a release takes only what its commit holds. It prints the
+// checksums that go.sum, crates.io, npm and a lock file of NuGet list.
 //
 // publish-crate publishes the audited -crate on crates.io unless it holds
 // that version already with the same content: it proves that cargo
@@ -177,6 +192,24 @@
 // bytes, npm publish, which exchanges the job's identity for a token of the
 // package itself (trusted publishing) and signs its provenance; then it
 // waits until npm lists the version with the package's integrity.
+//
+// publish-nuget publishes the audited -package on nuget.org as publish-crate
+// does the crate: nothing for a version nuget.org holds in the same bytes or
+// while sdk/dotnet/Directory.Build.props keeps the package private, else it
+// exchanges the job's identity for a short-lived key of the nuget.org user
+// NUGET_USER (trusted publishing), uploads the package and waits until
+// nuget.org, which scans and signs it first, serves the version with the
+// package's content hash.
+//
+// compiler-copy writes into an absent or empty -out the copy of the compiler of
+// C# Plugins, whose release scripts/install-tools.sh asks for a package that
+// its feed does not give: each package that the script pins, as it installed it
+// in -packages; README.md, which says what they are, where they come from and
+// under which licenses, with the license texts that they lack; and SHA256SUMS
+// over these files. It uploads nothing and prints the tag that an owner gives
+// the release. A package that is not the pinned one, one under another license
+// than MIT and one that nobody has reviewed for the software it holds are
+// findings.
 //
 // The GitHub API root and repository come from GITHUB_API_URL and
 // GITHUB_REPOSITORY (-api and -repo override them), the token from GH_TOKEN
@@ -195,13 +228,18 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/cli/plugin/csharp"
 )
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr, environ{getenv: os.Getenv, client: &http.Client{Timeout: 2 * time.Minute}})
+	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr, environ{
+		getenv: os.Getenv, client: &http.Client{Timeout: 2 * time.Minute}, csharpPDK: csharp.ContentHash,
+	})
 	stop()
 	os.Exit(code)
 }
@@ -210,8 +248,12 @@ func main() {
 // replace it.
 type environ struct {
 	getenv func(string) string
-	// client reaches the GitHub API, the image registry, crates.io and npm.
+	// client reaches the GitHub API, the image registry, crates.io, npm and
+	// nuget.org.
 	client *http.Client
+	// csharpPDK is the content hash by which ruralz plugin init pins the C#
+	// PDK.
+	csharpPDK string
 }
 
 // token is the GitHub token of the environment.
@@ -236,7 +278,7 @@ func (e environ) github(api, repo string) (*github, error) {
 	return newGitHub(api, repo, e.token(), e.client)
 }
 
-const usage = "usage: releasekit next|tested|image|chart|push-chart|scorecard|package|sbom|notes|checksums|verify|latest|tag-image|pdk-next|pdk-package|publish-crate|publish-npm [flags]"
+const usage = "usage: releasekit next|tested|image|chart|push-chart|scorecard|package|sbom|notes|checksums|verify|latest|tag-image|pdk-next|pack-nuget|pdk-package|publish-crate|publish-npm|publish-nuget|compiler-copy [flags]"
 
 // run dispatches a subcommand and returns the exit status.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, env environ) int {
@@ -262,6 +304,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 	var ppo pdkPackageOptions
 	var pco publishCrateOptions
 	var pnp publishNPMOptions
+	var pkn packNuGetOptions
+	var pnu publishNuGetOptions
+	var cco compilerCopyOptions
 	var dir, version, api, repo, helm, result string
 	// required flags, in the order a missing one is reported.
 	type flagRef struct {
@@ -343,6 +388,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 		fs.StringVar(&root, "C", ".", "repository root: a clone with its whole history and tags")
 		fs.StringVar(&pno.to, "to", "HEAD", "the commit to release")
 		fs.StringVar(&pno.outputs, "outputs", "", "append go-tag to this file ($GITHUB_OUTPUT); empty prints it")
+	case "pack-nuget":
+		fs.StringVar(&root, "C", ".", "repository root, in which make pdk-dotnet compiled the C# PDK")
+		need(flagRef{"out", "directory to create for the package; absent or empty", &pkn.out})
 	case "pdk-package":
 		fs.StringVar(&root, "C", ".", "repository root")
 		need(flagRef{"version", "product version without the leading v", &ppo.version},
@@ -350,6 +398,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 			flagRef{"out", "directory to create for the packages; absent or empty", &ppo.out})
 		fs.StringVar(&ppo.crate, "crate", "", "crate file that cargo package wrote of the Rust PDK; empty packages none, which only a development build may")
 		fs.StringVar(&ppo.npm, "npm", "", "package file that npm pack wrote of the TypeScript PDK; empty packages none, which only a development build may")
+		fs.StringVar(&ppo.nuget, "nuget", "", "package file that pack-nuget wrote of the C# PDK; empty packages none, which only a development build may")
 	case "publish-crate":
 		fs.StringVar(&root, "C", ".", "repository root: a clean checkout of the crate's commit")
 		need(flagRef{"crate", "audited crate file of pdk-package", &pco.crate})
@@ -357,6 +406,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 	case "publish-npm":
 		need(flagRef{"package", "audited package file of pdk-package", &pnp.file})
 		fs.BoolVar(&pnp.check, "check", false, "only check what npm holds; publish nothing")
+	case "publish-nuget":
+		fs.StringVar(&root, "C", ".", "repository root: a checkout of the package's commit")
+		need(flagRef{"package", "audited package file of pdk-package", &pnu.file})
+		fs.BoolVar(&pnu.check, "check", false, "only check what nuget.org holds; publish nothing")
+	case "compiler-copy":
+		fs.StringVar(&root, "C", ".", "repository root")
+		need(flagRef{"packages", "directory into which scripts/install-tools.sh installed the packages it pins", &cco.packages},
+			flagRef{"out", "directory to create for the copy; absent or empty", &cco.out})
 	default:
 		_, _ = fmt.Fprintf(stderr, "releasekit: unknown command %q\n%s\n", cmd, usage)
 		return 2
@@ -497,8 +554,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 			}
 		}
 		asFindings()
+	case "pack-nuget":
+		pkn.root, pkn.pinned = root, env.csharpPDK
+		var file string
+		if file, findings, err = runPackNuGet(ctx, pkn, runGit); err == nil {
+			_, _ = fmt.Fprintf(stdout, "releasekit: wrote %s\n", filepath.ToSlash(file))
+		}
 	case "pdk-package":
-		ppo.root = root
+		ppo.root, ppo.nugetPinned = root, env.csharpPDK
 		var p pdkPackages
 		if p, err = runPDKPackage(ctx, ppo, runGit); err == nil {
 			_, _ = fmt.Fprintf(stdout, "releasekit: packaged %s %s, %s, go.mod %s\n", p.Module, p.ModuleVersion, p.Sum, p.ModSum)
@@ -508,6 +571,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 			if p.NPM != "" {
 				_, _ = fmt.Fprintf(stdout, "releasekit: packaged %s, %s\n", p.NPM, p.NPMIntegrity)
 			}
+			if p.NuGet != "" {
+				_, _ = fmt.Fprintf(stdout, "releasekit: packaged %s, sha512 %s\n", p.NuGet, p.NuGetHash)
+			}
 		}
 		asFindings()
 	case "publish-crate":
@@ -515,6 +581,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 		findings, err = runPublishCrate(ctx, pco, crateDeps{getenv: env.getenv, client: env.client, cargo: runCargoCommand, wait: waitFor}, stdout)
 	case "publish-npm":
 		findings, err = runPublishNPM(ctx, pnp, npmDeps{getenv: env.getenv, client: env.client, npm: runNPMCommand, wait: waitFor}, stdout)
+	case "publish-nuget":
+		pnu.root = root
+		findings, err = runPublishNuGet(ctx, pnu, nugetDeps{getenv: env.getenv, client: env.client, wait: waitFor}, stdout)
+	case "compiler-copy":
+		cco.root = root
+		var tag string
+		if tag, findings, err = runCompilerCopy(cco, compilerReviews()); err == nil && len(findings) == 0 {
+			_, _ = fmt.Fprintf(stdout, "releasekit: wrote the copy of the compiler into %s and uploaded nothing: the release %s of it is an owner's to make\n", filepath.ToSlash(cco.out), tag)
+		}
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "releasekit %s: %v\n", cmd, err)

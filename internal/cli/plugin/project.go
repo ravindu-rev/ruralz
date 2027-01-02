@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/plugin/csharp"
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
@@ -35,13 +36,16 @@ const (
 	LanguageGo         = "go"
 	LanguageRust       = "rust"
 	LanguageTypeScript = "typescript"
+	LanguageCSharp     = "csharp"
 )
 
 // language is a PDK language, with the item that delivers it: the zero Item
-// for one that every build serves.
+// for one that every build serves. A notice is what the commands say of a
+// language whose PDK is experimental.
 type language struct {
 	name    string
 	planned milestone.Item
+	notice  string
 }
 
 // languages returns the PDK languages, in the order messages list them.
@@ -50,7 +54,7 @@ func languages() []language {
 		{name: LanguageRust},
 		{name: LanguageGo},
 		{name: LanguageTypeScript, planned: milestone.Item{Milestone: 3}},
-		{name: "csharp", planned: milestone.Item{Milestone: 4}},
+		{name: LanguageCSharp, planned: milestone.Item{Milestone: 4, Track: milestone.TrafficPlugins}, notice: csharp.Notice},
 	}
 }
 
@@ -81,18 +85,31 @@ func (o Options) served() string {
 	return strings.Join(names[:last], ", ") + " or " + names[last]
 }
 
+// noteExperiment says on the standard error that the PDK of a language is
+// experimental, where it is.
+func noteExperiment(sio command.IO, name string) {
+	for _, l := range languages() {
+		if l.name == name && l.notice != "" {
+			_, _ = fmt.Fprintf(sio.Stderr, "ruralz plugin: %s\n", l.notice)
+		}
+	}
+}
+
 // Project is a Plugin project: its directory, name, language and the
 // Plugin spec it builds, all but the image.
 type Project struct {
 	Dir      string
 	Name     string
 	Language string
-	Spec     v1alpha1.PluginSpec
+	// Module is the path in Dir of a filter that is built already, which a project of the
+	// proxy-wasm ABI may have in place of a Language.
+	Module string
+	Spec   v1alpha1.PluginSpec
 }
 
 // ModulePath is where build writes the project's module:
 // build/<name>.wasm under its directory.
-func (p *Project) ModulePath() string { return filepath.Join(p.Dir, "build", p.Name+".wasm") }
+func (p *Project) ModulePath() string { return p.outputPath(p.Name + ".wasm") }
 
 // nameRE is an RFC 1123 label, the form a Plugin's metadata.name and the
 // project's module and crate names share.
@@ -156,11 +173,12 @@ func (o Options) loadProject(ctx context.Context, sio command.IO, dir string) (*
 			}
 		case "language":
 			p.Language = d.language(m)
+		case "module":
+			p.Module = d.module(m)
 		case "abi":
-			if v := d.str(m); v != "" && v != string(v1alpha1.PluginABIV1) {
-				d.fail(m.Value.Pos, "abi must be %s", v1alpha1.PluginABIV1)
-			}
-			p.Spec.ABI = v1alpha1.PluginABI(m.Value.Text)
+			p.Spec.ABI = d.abi(m)
+		case "rootId":
+			p.Spec.RootID = d.rootID(m)
 		case "phases":
 			p.Spec.Phases = d.phases(m.Value)
 		case "capabilities":
@@ -179,11 +197,12 @@ func (o Options) loadProject(ctx context.Context, sio command.IO, dir string) (*
 			d.fail(m.KeyPos, "unknown field %q", m.Key)
 		}
 	}
-	for _, name := range []string{"format", "name", "language", "abi", "phases"} {
+	for _, name := range []string{"format", "name", "abi", "phases"} {
 		if _, ok := root.Get(name); !ok {
 			d.fail(root.Pos, "%s is required", name)
 		}
 	}
+	d.checkABI(root, p)
 	if n, ok := spec["limits"].(*tree.Node); ok {
 		p.Spec.Limits = d.limits(n)
 	}

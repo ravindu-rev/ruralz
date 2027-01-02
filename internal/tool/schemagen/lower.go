@@ -27,6 +27,13 @@ type lowering struct {
 	inside []string
 	// spent is the estimated cost of the rules written so far.
 	spent uint64
+	// levels is the apiVersion whose schema levels go to checks, "" for
+	// none: a Revision has those of the hub, whichever version its objects
+	// were written in.
+	levels string
+	// level is the highest schema level of the field being lowered and of
+	// those around it: what stands in it needs no level below that.
+	level int
 	// checks collects what the API server cannot check.
 	checks *checks
 }
@@ -91,9 +98,8 @@ func (l *lowering) value(n map[string]any, at string, count uint64) (map[string]
 		case "x-ruralz-cel":
 			l.checks.add("The CEL expression compiles to its result type", at,
 				"It reads variables only Ruralz has, such as `request` and `consumer`")
-		case "x-ruralz-since":
-			l.checks.add(fmt.Sprintf("Every Node of a target Cluster serves schema level %v, which added the field", v), at,
-				"The API server does not know the schema level of the Nodes")
+		case "x-ruralz-since", "x-ruralz-since-values", "x-ruralz-since-variables":
+			// Below, the level of the field before those of its values and variables.
 		case "x-ruralz-validations":
 			rules, _ = v.([]any)
 		case "properties", "items", "additionalProperties", "allOf", "anyOf", "x-ruralz-list":
@@ -101,6 +107,11 @@ func (l *lowering) value(n map[string]any, at string, count uint64) (map[string]
 		default:
 			return nil, fmt.Errorf("%s: the keyword %s has no form in a CustomResourceDefinition", at, k)
 		}
+	}
+	around := l.level
+	defer func() { l.level = around }()
+	if err := l.since(n, at); err != nil {
+		return nil, fmt.Errorf("%s: %w", at, err)
 	}
 	if d, ok := n["default"]; ok {
 		out["description"] = describeDefault(out["description"], d)
@@ -141,6 +152,42 @@ func (l *lowering) value(n map[string]any, at string, count uint64) (map[string]
 		}
 	}
 	return out, nil
+}
+
+// since adds the schema levels of the field n, of its enum values and of the
+// variables of its expression to the checks, each only where it is above the
+// level of what stands around it.
+func (l *lowering) since(n map[string]any, at string) error {
+	need := func(v any, what string) (int, error) {
+		level, err := strconv.Atoi(fmt.Sprint(v))
+		if err != nil {
+			return 0, fmt.Errorf("the schema level %v is no number", v)
+		}
+		if level > l.level && l.levels != "" {
+			l.checks.add(fmt.Sprintf("Every Node of a target Cluster serves schema level %d of `%s`, which added the %s", level, l.levels, what), at,
+				"The API server does not know the schema level of the Nodes")
+		}
+		return level, nil
+	}
+	if v, ok := n["x-ruralz-since"]; ok {
+		level, err := need(v, "field")
+		if err != nil {
+			return err
+		}
+		l.level = max(l.level, level)
+	}
+	for _, of := range [...]struct{ keyword, what string }{
+		{"x-ruralz-since-values", "value"},
+		{"x-ruralz-since-variables", "variable"},
+	} {
+		levels, _ := n[of.keyword].(map[string]any)
+		for _, name := range sortedKeys(levels) {
+			if _, err := need(levels[name], of.what+" `"+name+"`"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // inline replaces the $ref of n by the definition it names. A keyword
@@ -411,6 +458,12 @@ func ifMember(v any) (member string, value any, ok bool) {
 	return member, value, ok
 }
 
+// What the message of a rule begins with that requires one field of several.
+const (
+	oneOfThese  = "exactly one of "
+	someOfThese = "at least one of "
+)
+
 // presence returns the validation rule of an allOf entry that says which
 // fields go together, one of the forms fieldCombination and requiredIf
 // write, and a message in the words of Ruralz's own schema validation.
@@ -432,7 +485,7 @@ func presence(entry map[string]any) (rule, message string, err error) {
 	switch {
 	case entry["oneOf"] != nil:
 		fields := requiredFields(asList(entry["oneOf"]), 1)
-		message = "exactly one of " + strings.Join(fields, ", ") + " is required"
+		message = oneOfThese + strings.Join(fields, ", ") + " is required"
 		if len(fields) == 2 {
 			rule = has(fields[0]) + " != " + has(fields[1])
 		} else {
@@ -443,7 +496,7 @@ func presence(entry map[string]any) (rule, message string, err error) {
 		}
 	case entry["anyOf"] != nil:
 		fields := requiredFields(asList(entry["anyOf"]), 1)
-		message = "at least one of " + strings.Join(fields, ", ") + " is required"
+		message = someOfThese + strings.Join(fields, ", ") + " is required"
 		terms := make([]string, len(fields))
 		for i, f := range fields {
 			terms[i] = has(f)

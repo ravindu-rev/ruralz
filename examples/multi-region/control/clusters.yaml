@@ -1,0 +1,15 @@
+apiVersion: ruralz/v1beta1
+kind: Cluster
+metadata:
+  name: prod-eu-west
+spec:
+  environment: prod-eu
+  region: eu-west-1
+---
+apiVersion: ruralz/v1beta1
+kind: Cluster
+metadata:
+  name: prod-us-east
+spec:
+  environment: prod-us
+  region: us-east-1

@@ -57,9 +57,12 @@ func TestProviderFallback(t *testing.T) {
 		name string
 		// dialect is that of the first candidate, openai by default.
 		dialect v1alpha1.AIDialect
-		native  bool
-		spec    v1alpha1.AIModelSpec
-		more    string
+		// native makes the surface that of the dialect, which the second candidate then has
+		// too. q is the request, the chat completions of the façade with more by default.
+		native bool
+		q      request
+		spec   v1alpha1.AIModelSpec
+		more   string
 		// answer is what the first candidate always does; nil is one that cannot be
 		// reached.
 		answer *mockai.Answer
@@ -96,6 +99,16 @@ func TestProviderFallback(t *testing.T) {
 		{
 			name: "a rate limit of bedrock", dialect: v1alpha1.AIDialectBedrock, answer: &mockai.Answer{Failure: mockai.RateLimited}, falls: true,
 			settled: usage.SettlementFailed, class: "rate_limit", status: 503, code: "RZ-AI-005",
+		},
+		{
+			name: "a rate limit of InvokeModel", dialect: v1alpha1.AIDialectBedrock, native: true, q: invocation(false).q,
+			answer: &mockai.Answer{Failure: mockai.RateLimited}, falls: true,
+			settled: usage.SettlementFailed, class: "rate_limit", status: 503, code: "RZ-AI-005",
+		},
+		{
+			name: "a stream of InvokeModel without capacity", dialect: v1alpha1.AIDialectBedrock, native: true, q: invocation(true).q,
+			answer: &mockai.Answer{Failure: mockai.Overloaded}, retried: true, falls: true,
+			settled: usage.SettlementFailed, class: "server_error", status: 502, code: "RZ-AI-005",
 		},
 		{
 			name: "a spend cap", dialect: v1alpha1.AIDialectAnthropic, answer: &mockai.Answer{Failure: mockai.SpendCapped}, falls: true,
@@ -146,6 +159,21 @@ func TestProviderFallback(t *testing.T) {
 			settled: usage.SettlementInterrupted, status: 502, code: "RZ-AI-005",
 		},
 		{
+			name: "an exception in the place of the first content of InvokeModel", dialect: v1alpha1.AIDialectBedrock, native: true, q: invocation(true).q,
+			answer: &mockai.Answer{Text: []string{"Hi"}, Fault: &mockai.Fault{At: mockai.BeforeContent(), Kind: mockai.Report, Failure: mockai.TimedOut}}, falls: true,
+			settled: usage.SettlementInterrupted, status: 502, code: "RZ-AI-005",
+		},
+		{
+			name: "an error in a chunk before any content", dialect: v1alpha1.AIDialectBedrock, native: true, q: invocation(true).q,
+			answer: ptr(raw(chunksOf(t, invokeStart, `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`))), falls: true,
+			settled: usage.SettlementInterrupted, status: 502, code: "RZ-AI-005",
+		},
+		{
+			name: "a stream of InvokeModel without a chunk", dialect: v1alpha1.AIDialectBedrock, native: true, q: invocation(true).q,
+			answer: ptr(raw("")), falls: true,
+			settled: usage.SettlementInterrupted, status: 502, code: "RZ-AI-005",
+		},
+		{
 			name: "a stream that breaks off before any content", more: `"stream":true`,
 			answer: &mockai.Answer{Text: []string{"Hi"}, Fault: &mockai.Fault{At: mockai.BeforeContent(), Kind: mockai.Cut}}, falls: true,
 			settled: usage.SettlementInterrupted, status: 502, code: "RZ-AI-005",
@@ -176,11 +204,26 @@ func TestProviderFallback(t *testing.T) {
 			settled: usage.SettlementAbandoned, alone: usage.SettlementInterrupted, status: 502, code: "RZ-AI-005",
 		},
 		{
+			name: "a chunk that is no base64", dialect: v1alpha1.AIDialectBedrock, native: true, q: invocation(true).q,
+			answer: ptr(raw(payloadsOf(t, `{"bytes":"{\"type\":\"ping\"}"}`))), falls: true,
+			settled: usage.SettlementAbandoned, alone: usage.SettlementInterrupted, status: 502, code: "RZ-AI-005",
+		},
+		{
+			name: "a chunk that holds no event", dialect: v1alpha1.AIDialectBedrock, native: true, q: invocation(true).q,
+			answer: ptr(raw(chunksOf(t, "<html>"))), falls: true,
+			settled: usage.SettlementAbandoned, alone: usage.SettlementInterrupted, status: 502, code: "RZ-AI-005",
+		},
+		{
 			name: "an answer in a coding that nobody has asked for", answer: ptr(raw("{}", "Content-Encoding", "gzip")), falls: true,
 			settled: usage.SettlementAbandoned, alone: usage.SettlementInterrupted, status: 502, code: "RZ-AI-005",
 		},
 		{
 			name: "a frame over the cap before any content", more: `"stream":true`, answer: ptr(raw("data: " + strings.Repeat(" ", wide) + "{}\n\n")), falls: true,
+			settled: usage.SettlementAbandoned, alone: usage.SettlementInterrupted, status: 502, code: "RZ-RT-013",
+		},
+		{
+			name: "a chunk over the cap before any content", dialect: v1alpha1.AIDialectBedrock, native: true, q: invocation(true).q,
+			answer: ptr(raw(chunksOf(t, `{"type":"ping","x":"`+strings.Repeat("a", wide)+`"}`))), falls: true,
 			settled: usage.SettlementAbandoned, alone: usage.SettlementInterrupted, status: 502, code: "RZ-RT-013",
 		},
 		{
@@ -204,18 +247,22 @@ func TestProviderFallback(t *testing.T) {
 				} else if err := first.SetAnswer(mockai.Generate, *tc.answer); err != nil {
 					t.Fatal(err)
 				}
-				if second {
-					g.provider("second", v1alpha1.AIDialectOpenAI)
-					names = append(names, "second")
-				}
-				spec, native := tc.spec, v1alpha1.AIDialect("")
+				spec, native, other := tc.spec, v1alpha1.AIDialect(""), v1alpha1.AIDialectOpenAI
 				spec.Limits = &v1alpha1.AIModelLimits{MaxOutputTokens: ptr(int64(40))}
 				if tc.native {
-					native = d
+					native, other = d, d
+				}
+				if second {
+					g.provider("second", other)
+					names = append(names, "second")
 				}
 				m := g.model("chat", spec, names...)
 				r := g.route(setup{native: native, models: []*modelcall.Model{m}, retryOn: anyFailure})
-				s := g.send(r, request{body: chat(tc.more)})
+				q := tc.q
+				if q.body == "" {
+					q.body = chat(tc.more)
+				}
+				s := g.send(r, q)
 
 				want := []string{"acme " + string(tc.settled)}
 				if tc.retried {
@@ -223,7 +270,7 @@ func TestProviderFallback(t *testing.T) {
 				}
 				if second && tc.falls {
 					want = append(want, "second reported")
-					if s.status() != http.StatusOK || !strings.Contains(s.got.String(), "Hello") {
+					if s.status() != http.StatusOK || !strings.Contains(readable(s.got.String()), "Hello") {
 						t.Errorf("answered %d %s: %s, want the answer of the second candidate", s.status(), s.code(), s.got.String())
 					}
 				} else {
@@ -617,8 +664,26 @@ func TestCredentialWait(t *testing.T) {
 func TestDeclinedAnswer(t *testing.T) {
 	fallback := capped()
 	fallback.ContentPolicyFallback = ptr(true)
+	surfaces := []struct {
+		name string
+		// native says that the surface is that of the dialect of whole and streamed.
+		native          bool
+		whole, streamed operation
+	}{
+		{
+			"the façade", false,
+			operation{dialect: v1alpha1.AIDialectAnthropic, q: request{body: chat("")}},
+			operation{dialect: v1alpha1.AIDialectAnthropic, q: request{body: chat(`"stream":true`)}},
+		},
+		{"Anthropic Messages", true, named("messages"), named("messages, streamed")},
+		{"InvokeModel", true, invocation(false), invocation(true)},
+	}
 	for _, stream := range []bool{false, true} {
-		for _, native := range []bool{false, true} {
+		for _, surface := range surfaces {
+			ask := surface.whole
+			if stream {
+				ask = surface.streamed
+			}
 			for _, tc := range []struct {
 				name string
 				spec v1alpha1.AIModelSpec
@@ -633,38 +698,31 @@ func TestDeclinedAnswer(t *testing.T) {
 				{"no other candidate", fallback, nil, []string{"acme reported"}, false},
 				{"the next candidate fails", fallback, &mockai.Answer{Failure: mockai.Broken}, []string{"acme reported", "second failed"}, false},
 			} {
-				t.Run(fmt.Sprintf("%s, streamed %v, native %v", tc.name, stream, native), func(t *testing.T) {
+				t.Run(fmt.Sprintf("%s, streamed %v, %s", tc.name, stream, surface.name), func(t *testing.T) {
 					g := newRig(t)
 					names := []string{"acme"}
-					if err := g.provider("acme", v1alpha1.AIDialectAnthropic).SetAnswer(mockai.Generate, declined()); err != nil {
+					if err := g.provider("acme", ask.dialect).SetAnswer(mockai.Generate, declined()); err != nil {
 						t.Fatal(err)
 					}
 					if tc.second != nil {
-						if err := g.provider("second", v1alpha1.AIDialectAnthropic).SetAnswer(mockai.Generate, *tc.second); err != nil {
+						if err := g.provider("second", ask.dialect).SetAnswer(mockai.Generate, *tc.second); err != nil {
 							t.Fatal(err)
 						}
 						names = append(names, "second")
 					}
-					more := ""
-					if stream {
-						more = `"stream":true`
-					}
 					o := setup{models: []*modelcall.Model{g.model("chat", tc.spec, names...)}}
-					q := request{body: chat(more)}
-					if native {
-						o.native = v1alpha1.AIDialectAnthropic
-						q.path, q.header = "/v1/messages", http.Header{"Anthropic-Version": {"2023-06-01"}}
-						q.body = strings.TrimSuffix(q.body, "}") + `,"max_tokens":40}`
+					if surface.native {
+						o.native = ask.dialect
 					}
-					s := g.send(g.route(o), q)
+					s := g.send(g.route(o), ask.q)
 					if s.status() != http.StatusOK || s.code() != "" {
 						t.Fatalf("answered %d %s: %s", s.status(), s.code(), s.got.String())
 					}
 					if got := s.attempts(); !slices.Equal(got, tc.want) {
 						t.Errorf("the attempts are %v, want %v", got, tc.want)
 					}
-					got := s.got.String()
-					refusal := map[bool]string{false: `"finish_reason":"content_filter"`, true: `"stop_reason":"refusal"`}[native]
+					got := readable(s.got.String())
+					refusal := map[bool]string{false: `"finish_reason":"content_filter"`, true: `"stop_reason":"refusal"`}[surface.native]
 					if strings.Contains(got, hello) != tc.answered || strings.Contains(got, refusal) == tc.answered {
 						t.Errorf("the client reads %s, want the answer of the second: %v", got, tc.answered)
 					}

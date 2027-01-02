@@ -132,7 +132,7 @@ func TestFollowerFetchesMarks(t *testing.T) {
 	var asked []string
 	follower.o.SendStatus = func(ctx context.Context, kind string, payload json.RawMessage) (json.RawMessage, error) {
 		asked = append(asked, kind)
-		return c.Marks(ctx, controlstore.PeerIdentity{}, payload)
+		return c.Marks(ctx, anotherReplica(), payload)
 	}
 	if err := follower.sync(t.Context()); err != nil {
 		t.Fatal(err)
@@ -181,7 +181,7 @@ func TestFollowerFetchesMarks(t *testing.T) {
 		t.Errorf("the follower's mark is %+v once it caught up, want %+v", got, want)
 	}
 	// An older answer changes nothing.
-	old, err := c.Marks(t.Context(), controlstore.PeerIdentity{}, json.RawMessage(`{}`))
+	old, err := c.Marks(t.Context(), anotherReplica(), json.RawMessage(`{}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +236,7 @@ func TestFetchLoopFollowsLeadership(t *testing.T) {
 		if fetched++; failing {
 			return nil, errors.New("no leader")
 		}
-		return c.Marks(ctx, controlstore.PeerIdentity{}, payload)
+		return c.Marks(ctx, anotherReplica(), payload)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	var wg sync.WaitGroup
@@ -289,7 +289,7 @@ func TestMarksArePaged(t *testing.T) {
 	answers := 0
 	follower := c.replica(c.store)
 	follower.o.SendStatus = func(ctx context.Context, _ string, payload json.RawMessage) (json.RawMessage, error) {
-		b, err := c.Marks(ctx, controlstore.PeerIdentity{}, payload)
+		b, err := c.Marks(ctx, anotherReplica(), payload)
 		if len(b) > 60<<10 {
 			t.Errorf("an answer holds %d bytes", len(b))
 		}
@@ -315,10 +315,86 @@ func TestMarksArePaged(t *testing.T) {
 	}
 }
 
+// anotherReplica is the identity of a follower.
+func anotherReplica() controlstore.PeerIdentity {
+	return controlstore.PeerIdentity{Role: controlstore.RoleReplica, ServerID: "control-2"}
+}
+
+// marksOf returns the Clusters whose marks the leader gives from, in order, and how
+// many answers they took.
+func (c *control) marksOf(from controlstore.PeerIdentity) (clusters []string, answers int) {
+	c.t.Helper()
+	asker := c.replica(c.store)
+	asker.o.SendStatus = func(ctx context.Context, _ string, payload json.RawMessage) (json.RawMessage, error) {
+		b, err := c.Marks(ctx, from, payload)
+		if err != nil {
+			return nil, err
+		}
+		var a marksAnswer
+		if err := json.Unmarshal(b, &a); err != nil {
+			return nil, err
+		}
+		for _, env := range a.Marks {
+			m, err := readMark(env)
+			if err != nil {
+				return nil, err
+			}
+			clusters = append(clusters, m.Cluster)
+		}
+		answers++
+		return b, nil
+	}
+	if err := asker.fetchMarks(c.t.Context()); err != nil {
+		c.t.Fatal(err)
+	}
+	return clusters, answers
+}
+
+// setRelay puts the record of a regional relay, or takes it away without Clusters.
+func (c *control) setRelay(id controlstore.ServerID, clusters ...string) {
+	c.t.Helper()
+	if len(clusters) == 0 {
+		c.commit(controlstore.Delete{Bucket: controlstore.BucketRelays, Key: string(id)})
+		return
+	}
+	c.put(controlstore.BucketRelays, string(id), controlstore.Relay{ServerID: id, Address: "relay.eu.example:8091", Clusters: clusters, JoinedAt: t0()})
+}
+
+// TestMarksOfARegionalRelay: the leader gives a relay the marks of the Clusters of
+// its record, as the record is when it asks, and no name of another one.
+func TestMarksOfARegionalRelay(t *testing.T) {
+	c := newControl(t)
+	for i := range 130 {
+		c.addCluster(fmt.Sprintf("cluster-%03d.with-a-long-name.that-makes-the-answer-larger.example", i), env)
+	}
+	c.addCluster("prod-us", env)
+	c.work()
+	relay := controlstore.PeerIdentity{Role: controlstore.RoleRelay, ServerID: "relay-1"}
+	holds := func(what string, want ...string) {
+		t.Helper()
+		// The Clusters of others take no room either: everything comes at once.
+		if got, answers := c.marksOf(relay); !slices.Equal(got, want) || answers != 1 {
+			t.Errorf("%s: %d answers held the marks of %q, want those of %q in one", what, answers, got, want)
+		}
+	}
+	holds("a relay without a record")
+	c.setRelay(relay.ServerID, prod, "prod-us")
+	holds("a relay of two Clusters", prod, "prod-us")
+	c.setRelay(relay.ServerID, "prod-us")
+	holds("a relay whose record changed", "prod-us")
+	c.setRelay("relay-2", prod)
+	holds("a relay beside another one", "prod-us")
+	c.setRelay(relay.ServerID)
+	holds("a relay that was removed")
+	if got, _ := c.marksOf(controlstore.PeerIdentity{ServerID: "relay-2"}); len(got) != 0 {
+		t.Errorf("a peer without a role was given the marks of %q", got)
+	}
+}
+
 func TestMarksRequestAndAnswer(t *testing.T) {
 	c := newControl(t)
 	c.work()
-	if _, err := c.Marks(t.Context(), controlstore.PeerIdentity{}, json.RawMessage(`[]`)); err == nil {
+	if _, err := c.Marks(t.Context(), anotherReplica(), json.RawMessage(`[]`)); err == nil {
 		t.Error("a malformed request was answered")
 	}
 	for name, answer := range map[string]string{

@@ -1,0 +1,24 @@
+<!-- Copyright 2027 Revington -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+<!--
+  The source generator of the package, which writes the exports of Plugin ABI
+  v1 for the class of a Plugin. It compiles against the compiler of the pinned
+  .NET SDK, the one that loads it, so it needs no package.
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Ruralz.Pdk.Generators</RootNamespace>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="ExportsGenerator.cs" />
+    <Compile Include="Phases.cs" />
+    <Compile Include="PluginClass.cs" />
+    <Compile Include="Problems.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="Microsoft.CodeAnalysis" HintPath="$(RoslynTargetsPath)/bincore/Microsoft.CodeAnalysis.dll" Private="false" />
+    <Reference Include="Microsoft.CodeAnalysis.CSharp" HintPath="$(RoslynTargetsPath)/bincore/Microsoft.CodeAnalysis.CSharp.dll" Private="false" />
+  </ItemGroup>
+</Project>

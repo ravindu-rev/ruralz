@@ -311,6 +311,16 @@ func (d *Directory) HasBootstrap() (bool, error) {
 	return ok, err
 }
 
+// IsStoredBootstrap reports whether a bootstrap credential was stored, and
+// whether it is credential, valid or not any more.
+func (d *Directory) IsStoredBootstrap(credential string) (stored, same bool, err error) {
+	rec, _, ok, err := read[bootstrapRecord](d, bucketBootstrap, keyBootstrap)
+	if err != nil || !ok {
+		return false, false, err
+	}
+	return true, subtle.ConstantTimeCompare([]byte(rec.Hash), []byte(digest(credential))) == 1, nil
+}
+
 // bootstrapValid reports whether credential is the stored bootstrap
 // credential and still valid: before its expiry, and until a global admin
 // and a global security-admin exist and every join token it minted was

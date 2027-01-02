@@ -54,11 +54,12 @@
 // that of each chunk and which lets go of an event once the client has it. What the
 // Policies have read whole goes out with Replayed as the value of each chunk.
 //
-// Call.Unfit takes a candidate whose dialect cannot express the request, which gets
-// no attempt, Call.PolicyRefusal says which refusal of a provider the client gets in
-// the end, and Routing.Cooldown when a client without an answer may come back. The
-// Report of the Query hears of each candidate whose condition fails or whose dialect
-// cannot express the request, of each failed attempt and of each Provider Fallback.
+// Call.Unfit takes a candidate that cannot take the request, which gets no attempt: its
+// dialect cannot express that, or the API of the request does not go with its model.
+// Call.PolicyRefusal says which refusal of a provider the client gets in the end, and
+// Routing.Cooldown when a client without an answer may come back. The Report of the Query
+// hears of each candidate whose condition fails or that cannot take the request, of each
+// failed attempt and of each Provider Fallback.
 //
 // CEL reads Call.Vars as the variable ai. The request handler puts Calls.Records,
 // those of the calls that Policies have made included, into the access record once

@@ -4,13 +4,13 @@
 package v1alpha1
 
 // GatewaySpec is the spec of a Gateway.
+// +ruralz:atLeastOneOf=listeners,eventSources
 type GatewaySpec struct {
-	// Listeners are the client listeners; at least one.
-	// +ruralz:required
+	// Listeners are the client listeners. A Gateway has at least one, unless it has eventSources.
 	// +ruralz:minItems=1
 	// +ruralz:list=map,key=name
 	// +ruralz:impact=routing
-	Listeners []Listener `json:"listeners"`
+	Listeners []Listener `json:"listeners,omitempty"`
 	// TrustedProxies are CIDRs whose forwarding headers set source.ip; default empty.
 	// +ruralz:list=set
 	// +ruralz:impact=security
@@ -30,6 +30,12 @@ type GatewaySpec struct {
 	// Policies attaches Gateway-scoped Policies in authored order.
 	// +ruralz:list=orderedMap,key=name
 	Policies []PolicyRef `json:"policies,omitempty"`
+	// EventSources are the topics whose messages start requests, on the Routes that name the source. Planned (M4: Event ingress).
+	// +ruralz:list=map,key=name
+	// +ruralz:impact=routing
+	// +ruralz:since=4
+	// +ruralz:planned=M4:event-ingress
+	EventSources []EventSource `json:"eventSources,omitempty"`
 }
 
 // ListenerProtocol is the protocol a Gateway listener terminates.
@@ -41,14 +47,24 @@ const (
 	ListenerProtocolHTTP ListenerProtocol = "http"
 	// ListenerProtocolHTTPS serves HTTP/1.1 and HTTP/2 over TLS.
 	ListenerProtocolHTTPS ListenerProtocol = "https"
+	// ListenerProtocolMQTT takes the messages that clients publish by MQTT 5 or 3.1.1. Planned (M4: Event ingress).
+	// +ruralz:since=4
+	// +ruralz:planned=M4:event-ingress
+	ListenerProtocolMQTT ListenerProtocol = "mqtt"
+	// ListenerProtocolMQTTS does so over TLS. Planned (M4: Event ingress).
+	// +ruralz:since=4
+	// +ruralz:planned=M4:event-ingress
+	ListenerProtocolMQTTS ListenerProtocol = "mqtts"
 )
 
 // Listener is one client listener.
+// +ruralz:requiredIf=mqtt,protocol=mqtt
+// +ruralz:requiredIf=mqtt,protocol=mqtts
 type Listener struct {
 	// Name identifies the listener; Routes select listeners by name.
 	// +ruralz:required
 	Name string `json:"name"`
-	// Protocol is http or https.
+	// Protocol is http, https, mqtt or mqtts.
 	// +ruralz:required
 	Protocol ListenerProtocol `json:"protocol"`
 	// Port is the TCP port.
@@ -67,12 +83,148 @@ type Listener struct {
 	// +ruralz:default=false
 	// +ruralz:impact=security
 	ProxyProtocol *bool `json:"proxyProtocol,omitempty"`
-	// Hostnames limits the listener to these host names.
+	// Hostnames limits the listener to these host names; http and https only.
 	// +ruralz:list=set
 	Hostnames []string `json:"hostnames,omitempty"`
-	// TLS configures TLS termination; required for https.
+	// TLS configures TLS termination; required for https and mqtts.
 	// +ruralz:impact=security
 	TLS *ListenerTLS `json:"tls,omitempty"`
+	// MQTT configures an mqtt or mqtts listener, and is required there. Planned (M4: Event ingress).
+	// +ruralz:impact=security,traffic
+	// +ruralz:since=4
+	// +ruralz:planned=M4:event-ingress
+	MQTT *ListenerMQTT `json:"mqtt,omitempty"`
+}
+
+// ListenerMQTT configures the connections of an mqtt or mqtts listener.
+// Clients publish, and each message is a request on the match.topic Route
+// that takes its topic; the Node refuses subscriptions and keeps no message
+// and no session.
+type ListenerMQTT struct {
+	// Authentication names the Policy that decides on a connection: auth.jwt and auth.api-key read their credential from its password, auth.basic reads user name and password, and auth.mtls the client certificate of an mqtts listener. The requests of the connection have the Consumer it finds.
+	// +ruralz:required
+	// +ruralz:ref=Policy
+	// +ruralz:impact=security
+	// +ruralz:since=4
+	Authentication string `json:"authentication"`
+	// MaxConnections bounds the connections of the listener on each Node; one past it is closed.
+	// +ruralz:default=10000
+	// +ruralz:minimum=1
+	// +ruralz:impact=traffic
+	// +ruralz:since=4
+	MaxConnections *int32 `json:"maxConnections,omitempty"`
+	// MaxKeepAlive is the longest keep alive of a client, at most 65,535 s: one that asks for more, or for none, is held to it. A connection is closed once it was silent for one and a half times its keep alive.
+	// +ruralz:default=30m
+	// +ruralz:impact=traffic
+	// +ruralz:since=4
+	MaxKeepAlive *Duration `json:"maxKeepAlive,omitempty"`
+	// ReceiveMaximum is how many messages of QoS 1 a connection may have waiting for their acknowledgment.
+	// +ruralz:default=16
+	// +ruralz:minimum=1
+	// +ruralz:maximum=65535
+	// +ruralz:impact=traffic
+	// +ruralz:since=4
+	ReceiveMaximum *int32 `json:"receiveMaximum,omitempty"`
+}
+
+// EventStart is where a group without a position begins to read.
+type EventStart string
+
+// Start positions.
+const (
+	// EventStartEarliest is the oldest message that the broker still has.
+	EventStartEarliest EventStart = "earliest"
+	// EventStartLatest is the first message after the group began.
+	EventStartLatest EventStart = "latest"
+)
+
+// EventSource reads topics of a kafka, nats or mqtt Upstream, whose
+// addresses, TLS and credentials it uses. Each message becomes a request
+// POST /<topic> on the Route that names the source and matches the topic,
+// and is confirmed to the broker once that request has succeeded. The Nodes
+// of a Cluster share the messages. A field that the protocol has no use for
+// is RZ-CFG-005.
+type EventSource struct {
+	// Name identifies the source; Routes name it in eventSources.
+	// +ruralz:required
+	// +ruralz:minLength=1
+	// +ruralz:since=4
+	Name string `json:"name"`
+	// Upstream is the metadata.name of a kafka, nats or mqtt Upstream.
+	// +ruralz:required
+	// +ruralz:ref=Upstream
+	// +ruralz:since=4
+	Upstream string `json:"upstream"`
+	// Topics are the topics of Kafka, the subjects of NATS, * and > included, or the topic filters of MQTT, + and # included.
+	// +ruralz:required
+	// +ruralz:minItems=1
+	// +ruralz:list=set
+	// +ruralz:since=4
+	Topics []string `json:"topics"`
+	// Group is what the Nodes share the messages by: a consumer group of Kafka, a durable consumer of JetStream or a shared subscription of MQTT 5.
+	// +ruralz:required
+	// +ruralz:minLength=1
+	// +ruralz:maxLength=255
+	// +ruralz:since=4
+	Group string `json:"group"`
+	// Stream is the JetStream stream that holds the subjects; nats only, and required there.
+	// +ruralz:since=4
+	Stream string `json:"stream,omitempty"`
+	// Start is where a group without a position begins: earliest or latest; kafka and nats only.
+	// +ruralz:default=latest
+	// +ruralz:since=4
+	Start *EventStart `json:"start,omitempty"`
+	// MaxInFlight is how many messages each Node works on at a time; nats and mqtt only. Of Kafka a Node works on one message of each partition.
+	// +ruralz:default=1
+	// +ruralz:minimum=1
+	// +ruralz:maximum=1000
+	// +ruralz:impact=traffic
+	// +ruralz:since=4
+	MaxInFlight *int32 `json:"maxInFlight,omitempty"`
+	// MaxFetchBytes bounds what all records of the source take on a Node, at work and before that, as they came and decompressed; kafka only.
+	// +ruralz:default=16Mi
+	// +ruralz:impact=traffic
+	// +ruralz:since=4
+	MaxFetchBytes *ByteSize `json:"maxFetchBytes,omitempty"`
+	// Attempts is how often a message is tried before it is poison.
+	// +ruralz:default=5
+	// +ruralz:minimum=1
+	// +ruralz:impact=traffic
+	// +ruralz:since=4
+	Attempts *int32 `json:"attempts,omitempty"`
+	// OnPoison says what becomes of a message that can never succeed; default the action pause.
+	// +ruralz:impact=routing
+	// +ruralz:since=4
+	OnPoison *EventPoison `json:"onPoison,omitempty"`
+}
+
+// EventPoisonAction is what becomes of a message that no Route takes, that a
+// Policy or the Upstream refuses for good, or that failed on every attempt.
+type EventPoisonAction string
+
+// Poison actions.
+const (
+	// EventPoisonActionPause stops the partition or the consumer at the message, and tries it again every 60 s and with each new Revision.
+	EventPoisonActionPause EventPoisonAction = "pause"
+	// EventPoisonActionDeadLetter publishes the message to upstream and goes on.
+	EventPoisonActionDeadLetter EventPoisonAction = "dead-letter"
+	// EventPoisonActionSkip counts the message and goes on.
+	EventPoisonActionSkip EventPoisonAction = "skip"
+)
+
+// EventPoison says what becomes of a message that can never succeed.
+// +ruralz:requiredIf=upstream,action=dead-letter
+type EventPoison struct {
+	// Action is pause, dead-letter or skip.
+	// +ruralz:required
+	// +ruralz:impact=routing
+	// +ruralz:since=4
+	Action EventPoisonAction `json:"action"`
+	// Upstream is the metadata.name of the kafka, nats or mqtt Upstream that takes dead letters, with the reason in their headers; with action dead-letter only, and required there.
+	// +ruralz:ref=Upstream
+	// +ruralz:impact=routing
+	// +ruralz:since=4
+	Upstream string `json:"upstream,omitempty"`
 }
 
 // TLSVersion is a minimum TLS protocol version.
@@ -171,7 +323,8 @@ type OTLPTLS struct {
 // AccessLog configures the access log.
 type AccessLog struct {
 	// When writes an entry only when the expression is true.
-	// +ruralz:cel=request,source,route,consumer,auth,now,response,upstream,duration:bool
+	// +ruralz:cel=request,source,route,consumer,auth,now,response,upstream,duration,region:bool
+	// +ruralz:celSince=region:4
 	When string `json:"when,omitempty"`
 }
 

@@ -292,38 +292,6 @@ func TestInject(t *testing.T) {
 	})
 }
 
-// mapCarrier is a Carrier for the M3 extension point.
-type mapCarrier map[string]string
-
-func (m mapCarrier) Get(k string) string { return m[k] }
-func (m mapCarrier) Set(k, v string)     { m[k] = v }
-func (m mapCarrier) Delete(k string)     { delete(m, k) }
-
-// TestInjectCarrier covers injection through the Carrier extension point
-// (Get, Set, Delete).
-func TestInjectCarrier(t *testing.T) {
-	tr := newTracer(t, Options{})
-	var d emit.Decision
-	tr.Decide(header(HeaderTraceparent, tpSampled, HeaderTracestate, "a=1"), 0, &d)
-	c := mapCarrier{KeyTraceparent: "client", KeyTracestate: "client"}
-	tr.InjectCarrier(context.Background(), &d, c)
-	var cr Carrier = c
-	if cr.Get(KeyTraceparent) != string(AppendTraceparent(nil, d.TraceID, d.ServerSpanID, true)) || cr.Get(KeyTracestate) != "a=1" {
-		t.Fatalf("carrier = %v", c)
-	}
-	tr.InjectCarrier(context.Background(), &d, nil) // a nil carrier is left alone
-	tr.InjectCarrier(context.Background(), nil, c)
-	if len(c) != 0 {
-		t.Fatalf("nil decision left %v", c)
-	}
-	var root emit.Decision
-	tr.Decide(nil, 0, &root)
-	tr.InjectCarrier(context.Background(), &root, c)
-	if _, ok := c[KeyTracestate]; ok || !strings.HasSuffix(c[KeyTraceparent], "-00") {
-		t.Fatalf("root carrier = %v", c)
-	}
-}
-
 // attrs indexes a span's attributes.
 func attrs(s tracetest.SpanStub) map[attribute.Key]attribute.Value {
 	m := map[attribute.Key]attribute.Value{}
@@ -443,6 +411,51 @@ func TestSpanModel(t *testing.T) {
 		if s.SpanContext.TraceID() != d.TraceID || s.InstrumentationScope.Name != ScopeName {
 			t.Fatalf("span %s: trace %s scope %q", s.Name, s.SpanContext.TraceID(), s.InstrumentationScope.Name)
 		}
+	}
+}
+
+// TestProducerSpan: the span of an attempt that sends a message to a broker is of kind
+// PRODUCER and has the attributes of the messaging conventions instead of those for HTTP,
+// and the message names it as its parent.
+func TestProducerSpan(t *testing.T) {
+	tr, mem := newMemTracer(t, Options{})
+	var d emit.Decision
+	tr.Decide(header(HeaderTraceparent, tpSampled), 0, &d)
+	ctx, server := tr.StartServer(t.Context(), &d, http.MethodPost, emit.ServerAttrs{})
+	name := catalog.UpstreamSpanName("orders")
+	sctx, s := tr.StartUpstream(ctx, name, emit.UpstreamAttrs{Attempt: 2, Messaging: "kafka"})
+	s.SetAttr(catalog.AttrMessagingDestination, slog.StringValue("orders.created"))
+	s.SetAttr(catalog.AttrMessagingMessageID, slog.StringValue("m-1"))
+	s.SetAttr(catalog.AttrMessagingPartition, slog.StringValue("3"))
+	s.SetAttr(catalog.AttrMessagingOffset, slog.Int64Value(42))
+	out := http.Header{}
+	tr.Inject(sctx, &d, out)
+	s.End(0, "", "")
+	_, failed := tr.StartUpstream(ctx, name+"-failed", emit.UpstreamAttrs{Attempt: 1, Messaging: "mqtt"})
+	failed.End(0, "", "refused")
+	server.End(http.StatusAccepted, "", "")
+	spans := flushed(t.Context(), t, tr, mem)
+	got, _ := byName(spans, name)
+	if got.SpanKind != trace.SpanKindProducer || got.Parent.SpanID() != d.ServerSpanID || got.Status.Code != codes.Unset {
+		t.Errorf("kind %v, parent %v, status %v", got.SpanKind, got.Parent, got.Status)
+	}
+	if want := (map[attribute.Key]attribute.Value{
+		catalog.AttrAttempt:                        attribute.IntValue(2),
+		semconv.MessagingSystemKey:                 attribute.StringValue("kafka"),
+		semconv.MessagingOperationNameKey:          attribute.StringValue("send"),
+		semconv.MessagingOperationTypeKey:          attribute.StringValue("send"),
+		semconv.MessagingDestinationNameKey:        attribute.StringValue("orders.created"),
+		semconv.MessagingMessageIDKey:              attribute.StringValue("m-1"),
+		semconv.MessagingDestinationPartitionIDKey: attribute.StringValue("3"),
+		semconv.MessagingKafkaOffsetKey:            attribute.Int64Value(42),
+	}); !equalAttrs(attrs(got), want) {
+		t.Errorf("attributes\n got %v\nwant %v", attrs(got), want)
+	}
+	if want := string(AppendTraceparent(nil, d.TraceID, got.SpanContext.SpanID(), true)); out.Get(HeaderTraceparent) != want {
+		t.Errorf("the message has the traceparent %q, want %q", out.Get(HeaderTraceparent), want)
+	}
+	if f, _ := byName(spans, name+"-failed"); f.Status.Code != codes.Error || attrs(f)[semconv.ErrorTypeKey] != attribute.StringValue("refused") {
+		t.Errorf("the span of a refused message has status %v and attributes %v", f.Status, attrs(f))
 	}
 }
 
@@ -845,6 +858,50 @@ func TestChunkSpan(t *testing.T) {
 	if ev := cs.Events; len(ev) != 2 || ev[0].Name != "ruralz.stream.ended" || len(ev[0].Attributes) != 1 ||
 		ev[0].Attributes[0] != attribute.String("ruralz.code", "RZ-PLG-001") || ev[1].Name != "bare" || len(ev[1].Attributes) != 0 {
 		t.Errorf("events %+v", ev)
+	}
+}
+
+// TestUpstreamSpanOfAHedge: the span of a hedge carries the mark of one beside
+// what every attempt has, and no other attempt carries it, not even with the
+// value false. Both are children of the server span, and every attribute of a
+// hedged call fits into the span's buffer.
+func TestUpstreamSpanOfAHedge(t *testing.T) {
+	tr, mem := newMemTracer(t, Options{})
+	nm := newOrdersNames()
+	ctx := context.Background()
+	var d emit.Decision
+	tr.Decide(header(HeaderTraceparent, tpSampled), 0, &d)
+	sctx, server := tr.StartServer(ctx, &d, http.MethodGet, emit.ServerAttrs{})
+	_, first := tr.StartUpstream(sctx, nm.orders, emit.UpstreamAttrs{Attempt: 1, Endpoint: "10.0.0.1:8080"})
+	_, hedge := tr.StartUpstream(sctx, nm.inventory, emit.UpstreamAttrs{Attempt: 2, Endpoint: "10.0.0.2:8080", Step: "orders", Hedge: true})
+	if got := cap(hedge.(*span).attrs); got != upstreamAttrs {
+		t.Errorf("the buffer of an upstream span holds %d attributes, want %d", got, upstreamAttrs)
+	}
+	hedge.SetAttr(catalog.AttrRPCSystem, slog.StringValue(catalog.RPCSystemGRPC))
+	hedge.SetAttr(catalog.AttrRPCMethod, slog.StringValue("shop.Orders/Get"))
+	hedge.SetAttr(catalog.AttrRPCStatus, slog.StringValue("UNAVAILABLE"))
+	hedge.End(http.StatusOK, "", "reset")
+	first.End(http.StatusOK, "", "")
+	server.End(http.StatusOK, "", "")
+	spans := flushed(ctx, t, tr, mem)
+	orders, _ := byName(spans, nm.orders)
+	if got, ok := attrs(orders)[catalog.AttrHedge]; ok {
+		t.Errorf("the span of the first attempt says %s = %v", catalog.AttrHedge, got)
+	}
+	inventory, _ := byName(spans, nm.inventory)
+	if inventory.Parent.SpanID() != d.ServerSpanID || !equalAttrs(attrs(inventory), map[attribute.Key]attribute.Value{
+		catalog.AttrAttempt:               attribute.IntValue(2),
+		catalog.AttrHedge:                 attribute.BoolValue(true),
+		semconv.ServerAddressKey:          attribute.StringValue("10.0.0.2"),
+		semconv.ServerPortKey:             attribute.IntValue(8080),
+		catalog.AttrCompStep:              attribute.StringValue("orders"),
+		catalog.AttrRPCSystem:             attribute.StringValue(catalog.RPCSystemGRPC),
+		catalog.AttrRPCMethod:             attribute.StringValue("shop.Orders/Get"),
+		catalog.AttrRPCStatus:             attribute.StringValue("UNAVAILABLE"),
+		semconv.HTTPResponseStatusCodeKey: attribute.IntValue(200),
+		semconv.ErrorTypeKey:              attribute.StringValue("reset"),
+	}) {
+		t.Errorf("the span of the hedge: parent %v attributes %v", inventory.Parent, attrs(inventory))
 	}
 }
 

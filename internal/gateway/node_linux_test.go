@@ -31,6 +31,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/admin"
 	"github.com/ravindu-rev/ruralz/internal/gateway/drain"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
+	"github.com/ravindu-rev/ruralz/internal/gateway/source"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockidp"
@@ -123,8 +125,11 @@ type testNode struct {
 	exited chan struct{}
 	code   int
 	once   sync.Once
-	// signaled is what the clock said at the stop signal, nil before it.
-	signaled atomic.Pointer[time.Time]
+	// drainer drains the Node, nil before it serves and for one of RunWith.
+	drainer atomic.Pointer[drain.Drainer]
+	// before is what the process clock said at the last look at a Drain that had not started,
+	// and since what it said at the first look at one that had, zero until then.
+	before, since time.Time
 }
 
 // startNode runs a Node with env, its process as adjust leaves it, in the
@@ -136,14 +141,17 @@ func startNode(t *testing.T, env map[string]string, adjust ...func(*process)) *t
 	for _, f := range adjust {
 		f(&p)
 	}
-	return launch(t.Context(), t, clk, func(ctx context.Context, n *testNode) int { return run(ctx, nil, n.logs, n.stderr, p) })
+	return launch(t.Context(), t, clk, func(ctx context.Context, n *testNode) int {
+		p.signals = func(d *drain.Drainer, _ source.Reloader, _ func(goroutine.Fault)) { n.drainer.Store(d) }
+		return run(ctx, nil, n.logs, n.stderr, p)
+	})
 }
 
 // launch runs the Node that serve is on clk, in the background; the test's cleanup
 // stops it, and shows its log when the test failed.
 func launch(ctx context.Context, t *testing.T, clk *clocktest.Fake, serve func(ctx context.Context, n *testNode) int) *testNode {
 	t.Helper()
-	n := &testNode{t: t, clk: clk, logs: &syncBuffer{}, stderr: &syncBuffer{}, exited: make(chan struct{})}
+	n := &testNode{t: t, clk: clk, logs: &syncBuffer{}, stderr: &syncBuffer{}, exited: make(chan struct{}), before: clk.Now()}
 	ctx, n.end = context.WithCancel(context.WithoutCancel(ctx))
 	go func() {
 		defer close(n.exited)
@@ -188,7 +196,7 @@ func (n *testNode) poll(what string, step time.Duration, cond func() bool) {
 			n.t.Fatalf("%s: the Node exited %d\nlogs:\n%s\nstderr:\n%s", what, n.code, n.logs.String(), n.stderr.String())
 		case <-time.After(10 * time.Millisecond):
 		}
-		n.clk.Advance(step)
+		n.move(step)
 	}
 }
 
@@ -202,44 +210,106 @@ func (n *testNode) boundFrom(from string) {
 	}
 }
 
-// wait moves the process clock until Run returns, and returns its code. The clock runs
-// far ahead of real time, but not from the deadline of a Drain on: what the Node does
-// then, such as writing the rest of its process log, has a bound on that clock and
-// takes real time.
+// wait moves the process clock, as pace says, until Run returns, and returns its code.
 func (n *testNode) wait() int {
-	deadline := time.Now().Add(realBound)
+	giveUp := time.Now().Add(realBound)
 	for {
-		pause := 5 * time.Millisecond
-		if n.ending() {
-			pause = 100 * time.Millisecond
-		}
+		step, pause := n.pace()
 		select {
 		case <-n.exited:
 			return n.code
 		case <-time.After(pause):
 		}
-		if time.Now().After(deadline) {
+		if time.Now().After(giveUp) {
 			n.t.Errorf("the Node did not exit within %v\nlogs:\n%s", realBound, n.logs.String())
 			return -1
 		}
-		n.clk.Advance(250 * time.Millisecond)
+		n.move(step)
 	}
 }
 
-// ending reports whether the Drain of n reached its deadline: by the clock after a stop
-// signal, by the log after anything else that started it.
-func (n *testNode) ending() bool {
-	if at := n.signaled.Load(); at != nil && !n.clk.Now().Before(at.Add(drain.AcceptWindow+drain.Deadline)) {
-		return true
+// pace returns how far wait moves the process clock next, and the real time before that. The
+// clock runs far ahead of real time where the Node only waits for it. It stands still while a
+// Drain begins, and at the deadline of a Drain until the Node has come so far: on a busy
+// machine that takes a while, and the Drain bounds by the clock what it does from its deadline
+// on. That work, such as ending the requests left or writing the rest of the process log, takes
+// real time too, so the clock is as fast as a real one from there.
+func (n *testNode) pace() (step, pause time.Duration) {
+	const fast = 5 * time.Millisecond
+	step = 250 * time.Millisecond
+	if !n.draining() {
+		return step, fast
 	}
-	return strings.Contains(n.logs.String(), `"msg":"drain deadline reached"`)
+	logs, now := n.logs.String(), n.clk.Now()
+	if strings.Contains(logs, `"msg":"drain deadline reached"`) {
+		return step, step
+	}
+	_, started, logged := strings.Cut(logs, drainStarted)
+	if !logged {
+		return 0, fast
+	}
+	deadline := n.since.Add(drain.Deadline)
+	if started, _, _ = strings.Cut(started, "\n"); !strings.Contains(started, `"reason":"handover"`) {
+		// A Node that was never ready does not wait for the end of this window.
+		accepts := n.since.Add(drain.AcceptWindow)
+		if now.Before(accepts) && !n.clk.Awaited(n.before.Add(drain.AcceptWindow), accepts) {
+			return 0, fast
+		}
+		deadline = accepts.Add(drain.Deadline)
+	}
+	return min(step, max(0, deadline.Sub(now))), fast
 }
 
-// cancel ends Run's context, a stop signal.
+// drainStarted is in the process log of a Node once its Drain has started.
+const drainStarted = `"msg":"drain started"`
+
+// draining reports whether the Drain of n has started, and keeps what the process clock says
+// meanwhile.
+func (n *testNode) draining() bool {
+	started := false
+	if d := n.drainer.Load(); d != nil {
+		select {
+		case <-d.Started():
+			started = true
+		default:
+		}
+	} else {
+		started = strings.Contains(n.logs.String(), drainStarted)
+	}
+	switch now := n.clk.Now(); {
+	case !started:
+		n.before = now
+	case n.since.IsZero():
+		n.since = now
+	}
+	return started
+}
+
+// move moves the process clock by step. It looks at the Drain first, so that the clock tells
+// the start of a Drain to one step.
+func (n *testNode) move(step time.Duration) {
+	n.draining()
+	n.clk.Advance(step)
+}
+
+// cancel ends Run's context, a stop signal, and waits until the Drain has started or the Node
+// has exited. The process clock stands still meanwhile, so the Drain counts from the signal.
+// It waits for no Drain of a Node in a handover, which can put that off until the clock moves.
 func (n *testNode) cancel() {
-	now := n.clk.Now()
-	n.signaled.CompareAndSwap(nil, &now)
+	n.t.Helper()
+	n.draining()
 	n.end()
+	for giveUp := time.Now().Add(realBound); !n.draining() && !strings.Contains(n.logs.String(), `"msg":"handover accepted"`); {
+		select {
+		case <-n.exited:
+			return
+		case <-time.After(5 * time.Millisecond):
+		}
+		if time.Now().After(giveUp) {
+			n.t.Errorf("no Drain within %v after the stop signal\nlogs:\n%s", realBound, n.logs.String())
+			return
+		}
+	}
 }
 
 // stop ends Run's context, a stop signal, moves the clock through the
@@ -573,7 +643,7 @@ func TestRunServesReloadsAndDrains(t *testing.T) {
 	if code, version, body := get(ctx, adminURL+admin.PathConfigDump, true); code != http.StatusOK || version != buildinfo.Get().Version {
 		t.Errorf("GET /config/dump = %d, version %q, want 200 and %q\n%s", code, version, buildinfo.Get().Version, body)
 	}
-	for _, path := range []string{admin.PathSnapshots, admin.PathUpstreams, admin.PathMetrics} {
+	for _, path := range []string{admin.PathSnapshots, admin.PathUpstreams, admin.PathEventSources, admin.PathMetrics} {
 		if code, version, body := get(ctx, adminURL+path, true); code != http.StatusOK || version == "" {
 			t.Errorf("GET %s = %d, version %q\n%s", path, code, version, body)
 		}
@@ -751,13 +821,15 @@ func TestRunWithoutAnAdminRecord(t *testing.T) {
 	}
 }
 
-// handOver moves both process clocks until the holder exits, having handed
-// over to succ, a second process on its locked data directory: once succ
-// booted the holder's candidate it takes the lock and the holder drains
-// with exit 0. The successor exiting first, or no handover within
-// realBound, fails the test.
+// handOver waits until succ, a second process on the holder's locked data
+// directory, has booted the holder's candidate, and moves both process clocks
+// until the holder exits: succ takes the lock then, and the holder drains with
+// exit 0. The clocks stand still during the boot, which compiles and starts the
+// Plugins of the candidate within limits on them. The successor exiting first,
+// or no handover within realBound, fails the test.
 func handOver(t *testing.T, holder, succ *testNode) {
 	t.Helper()
+	succ.still("the successor to boot", func() bool { return strings.Contains(succ.logs.String(), "handover gate started") })
 	deadline := time.Now().Add(realBound)
 	for done := false; !done; {
 		select {

@@ -216,6 +216,10 @@ func (m *Method) Unary() bool { return m.kind == Unary }
 // Idempotency returns the idempotency_level option.
 func (m *Method) Idempotency() Idempotency { return m.idempotency }
 
+// Repeatable reports whether a server may get the same call of the method twice, even at
+// the same time: that of a unary method that declares an idempotency level.
+func (m *Method) Repeatable() bool { return m.Unary() && m.idempotency != IdempotencyUnknown }
+
 // Input returns the type of the request message.
 func (m *Method) Input() *Message { return m.input }
 

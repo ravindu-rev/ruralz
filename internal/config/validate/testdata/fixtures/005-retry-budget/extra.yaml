@@ -1,0 +1,56 @@
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: none}
+spec:
+  protocol: http
+  endpoints: [{address: "a.shop.svc:8080"}]
+  retries: {attempts: 2, budget: {percent: 0, min: 0}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: none-by-default}
+spec:
+  protocol: mqtt
+  endpoints: [{address: "a.shop.svc:8080"}]
+  messaging: {topic: orders}
+  retries: {budget: {percent: 0, min: 0}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: percent-alone}
+spec:
+  protocol: http
+  endpoints: [{address: "a.shop.svc:8080"}]
+  retries: {budget: {percent: 1, min: 0}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: min-alone}
+spec:
+  protocol: http
+  endpoints: [{address: "a.shop.svc:8080"}]
+  retries: {budget: {percent: 0, min: 1}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: no-percent}
+spec:
+  protocol: http
+  endpoints: [{address: "a.shop.svc:8080"}]
+  retries: {budget: {percent: 0}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: no-min}
+spec:
+  protocol: http
+  endpoints: [{address: "a.shop.svc:8080"}]
+  retries: {budget: {min: 0}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: no-attempts}
+spec:
+  protocol: http
+  endpoints: [{address: "a.shop.svc:8080"}]
+  retries: {attempts: 0, budget: {percent: 0, min: 0}}

@@ -1,0 +1,3 @@
+ruralz.yaml:25:32 error RZ-CFG-009 Gateway/edge spec.eventSources[name=orders].upstream: Upstream "order-event" not found (did you mean "orders-events"?)
+ruralz.yaml:26:124 error RZ-CFG-009 Gateway/edge spec.eventSources[name=returns].onPoison.upstream: Upstream "hook" not found (did you mean "hooks"?)
+ruralz.yaml:27:31 error RZ-CFG-009 Gateway/edge spec.eventSources[name=stock].upstream: Upstream "jwt" not found ("jwt" is a Policy, not an Upstream) (declared in policies.yaml:1:1)

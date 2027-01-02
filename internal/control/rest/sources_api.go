@@ -101,8 +101,8 @@ type definitionState struct {
 // customResource is how a CustomResourceDefinition stands.
 type customResource struct {
 	Name string `json:"name"`
-	// Versions are those it serves, and Storage the one its objects are stored
-	// in.
+	// Versions are those it serves, and Storage the one that an object is
+	// stored in when it is written.
 	Versions []string `json:"versions"`
 	Storage  string   `json:"storage,omitempty"`
 	// Webhook is what its spec.conversion names: a Service, as

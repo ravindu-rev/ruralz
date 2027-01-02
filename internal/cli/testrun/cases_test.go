@@ -68,8 +68,8 @@ func TestCaseFileProblems(t *testing.T) {
 		{"repeat of a string", `{name: c, repeat: ^"2", ` + get + ", " + ok + "}", "repeat must be an integer from 1 to 1000"},
 		{"repeat of a fraction", "{name: c, repeat: ^1.5, " + get + ", " + ok + "}", "repeat must be an integer from 1 to 1000"},
 
-		{"unknown protocol", "{name: c, protocol: ^http3, request: {whatever: 1}}", "protocol must be http, sse, grpc or websocket"},
-		{"protocol of a number", "{name: c, protocol: ^1, request: {whatever: 1}}", "protocol must be http, sse, grpc or websocket"},
+		{"unknown protocol", "{name: c, protocol: ^http3, request: {whatever: 1}}", "protocol must be http, sse, grpc, websocket, mqtt or message"},
+		{"protocol of a number", "{name: c, protocol: ^1, request: {whatever: 1}}", "protocol must be http, sse, grpc, websocket, mqtt or message"},
 		{"protocol after what it decides", "{name: c, request: {^method: GET, path: /a.B/C}, protocol: grpc}", "method is for protocols http and sse, not grpc"},
 
 		{"tls of a boolean", "{name: c, tls: ^true, " + get + ", " + ok + "}", "tls must be an object"},
@@ -86,8 +86,8 @@ func TestCaseFileProblems(t *testing.T) {
 		{"no method of sse", "{name: c, protocol: sse, request: ^{path: /x}}", "method is required"},
 		{"no path of grpc", "{name: c, protocol: grpc, request: ^{messages: []}}", "path is required"},
 		{"no path of websocket", "{name: c, protocol: websocket, request: ^{headers: {}}}", "path is required"},
-		{"body of grpc", "{name: c, protocol: grpc, request: {path: /a.B/C, ^body: x}}", "body is for protocols http and sse, not grpc"},
-		{"json of websocket", "{name: c, protocol: websocket, request: {path: /ws, ^json: {}}}", "json is for protocols http and sse, not websocket"},
+		{"body of grpc", "{name: c, protocol: grpc, request: {path: /a.B/C, ^body: x}}", "body is for protocols http, sse, mqtt and message, not grpc"},
+		{"json of websocket", "{name: c, protocol: websocket, request: {path: /ws, ^json: {}}}", "json is for protocols http, sse, mqtt and message, not websocket"},
 		{"method of websocket", "{name: c, protocol: websocket, request: {^method: GET, path: /ws}}", "method is for protocols http and sse, not websocket"},
 		{"messages of http", "{name: c, request: {method: GET, path: /x, ^messages: []}, " + ok + "}", "messages is for protocol grpc, not http"},
 		{"descriptors of sse", "{name: c, protocol: sse, request: {method: GET, path: /x, ^descriptors: {file: a}}}", "descriptors is for protocol grpc, not sse"},
@@ -128,7 +128,10 @@ func TestCaseFileProblems(t *testing.T) {
 		{"empty expect of grpc", "{name: c, protocol: grpc, " + call + ", expect: ^{}}", "expect must be an object with any of status, headers, grpcStatus, messages and trailers"},
 		{"empty expect of sse", "{name: c, protocol: sse, " + get + ", expect: ^{}}", "expect must be an object with any of status, headers and events"},
 		{"empty expect of websocket", "{" + ws + ", expect: ^{}}", "expect must be an object with any of status, headers and closeCode"},
-		{"unknown member of expect", "{name: c, " + get + ", expect: {^code: 200}}", `unknown field "code"`},
+		{"unknown member of expect", "{name: c, " + get + ", expect: {^state: 200}}", `unknown field "state"`},
+		{"code of http", "{name: c, " + get + ", expect: {^code: RZ-RT-001}}", "code is for protocol message, not http"},
+		{"reasonCode of websocket", "{" + ws + ", expect: {^reasonCode: 0}}", "reasonCode is for protocol mqtt, not websocket"},
+		{"topic of http", "{name: c, request: {method: GET, path: /x, ^topic: a}, " + ok + "}", "topic is for protocols mqtt and message, not http"},
 		{"grpcStatus of http", "{name: c, " + get + ", expect: {^grpcStatus: 0}}", "grpcStatus is for protocol grpc, not http"},
 		{"trailers of sse", "{name: c, protocol: sse, " + get + ", expect: {^trailers: {a: b}}}", "trailers is for protocol grpc, not sse"},
 		{"events of websocket", "{" + ws + ", expect: {^events: [{}]}}", "events is for protocol sse, not websocket"},
@@ -150,18 +153,26 @@ func TestCaseFileProblems(t *testing.T) {
 		{"close code below 1000", "{" + ws + ", expect: {closeCode: ^999}}", "closeCode must be an integer from 1000 to 4999"},
 		{"close code above 4999", "{" + ws + ", expect: {closeCode: ^5000}}", "closeCode must be an integer from 1000 to 4999"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			marked := caseFileOf(tc.one)
-			before, after, _ := strings.Cut(marked, "^")
-			_, got := decode(t, dir, before+after, milestone.Preview().Serves)
-			want := fmt.Sprintf("%s:%d:%d: %s\n", filepath.Join(dir, "cases.yaml"),
-				strings.Count(before, "\n")+1, len(before)-strings.LastIndex(before, "\n"), tc.want)
-			if got != want {
-				t.Errorf("problems\n%swant\n%s", got, want)
-			}
-		})
+		t.Run(tc.name, func(t *testing.T) { checkProblem(t, tc.one, tc.want) })
 	}
+}
+
+// checkProblem checks that a case file with the one case one has the one problem
+// want, at the place that ^ marks.
+func checkProblem(t *testing.T, one, want string) {
+	t.Helper()
+	dir := t.TempDir()
+	content, place := marked(filepath.Join(dir, "cases.yaml"), one)
+	if _, got := decode(t, dir, content, milestone.Preview().Serves); got != place+want+"\n" {
+		t.Errorf("problems\n%swant\n%s%s", got, place, want)
+	}
+}
+
+// marked returns the content of the case file file with the one case one, without
+// the mark ^ in it, and how a problem at that mark begins.
+func marked(file, one string) (content, place string) {
+	before, after, _ := strings.Cut(caseFileOf(one), "^")
+	return before + after, fmt.Sprintf("%s:%d:%d: ", file, strings.Count(before, "\n")+1, len(before)-strings.LastIndex(before, "\n"))
 }
 
 // TestProblemsPrintOnOneLine checks that a case file from somebody else can
@@ -175,6 +186,8 @@ func TestProblemsPrintOnOneLine(t *testing.T) {
 		"a trailer name":             `{name: c, protocol: grpc, request: {path: /a.B/C}, expect: {trailers: {"a` + forged + `": b}}}`,
 		"an unknown member":          `{name: c, "a` + forged + `": 1, request: {method: GET, path: /x}, expect: {status: 200}}`,
 		"a method":                   `{name: c, request: {method: "GET` + forged + `", path: /x}, expect: {status: 200}}`,
+		"a topic":                    `{name: c, protocol: mqtt, request: {topic: "a` + forged + `"}}`,
+		"a header of a message":      `{name: c, protocol: mqtt, request: {topic: a, headers: {"a` + forged + `": b}}}`,
 		"text that turns the output": "{name: c, \"a\u202eb\": 1, request: {method: GET, path: /x}, expect: {status: 200}}",
 		"a key of the YAML itself":   `{name: c, "a` + forged + `": 1, "a` + forged + `": 1}`,
 	} {
@@ -195,6 +208,8 @@ func TestCasesThatABuildDoesNotServe(t *testing.T) {
 	release := milestone.Serving{Release: 2}
 	gateway := milestone.Serving{Release: 2, Exited: []milestone.Track{milestone.AI}}
 	grpc := milestone.Serving{Release: 2, Exited: []milestone.Track{milestone.AI, milestone.GRPCGraphQL}}
+	current := milestone.Serving{Release: 3}
+	messages := milestone.Serving{Release: 3, Exited: []milestone.Track{milestone.EventIngress}}
 	const rest = "request: {method: GET, path: /x}, expect: {status: 200}}"
 	for _, tc := range []struct {
 		name   string
@@ -221,6 +236,15 @@ func TestCasesThatABuildDoesNotServe(t *testing.T) {
 
 		{"protocol grpc once its track exited", grpc, "{name: c, protocol: grpc, request: {path: /a.B/C}}", ""},
 		{"protocol websocket before its track exits", grpc, "{name: c, protocol: websocket, request: {path: /ws}}", "protocol websocket is Planned (M3: WebSocket and SSE)"},
+
+		{"protocol mqtt", current, "{name: c, protocol: mqtt, request: {topic: a}}", "protocol mqtt is Planned (M4: Event ingress)"},
+		{"protocol message", current, "{name: c, protocol: message, request: {topic: a}}", "protocol message is Planned (M4: Event ingress)"},
+		{"protocol of no name before the messages are served", current, "{name: c, protocol: soap, request: {path: /ws}}", "protocol must be http, sse, grpc or websocket"},
+		{"body of a grpc case before the messages are served", current, "{name: c, protocol: grpc, request: {path: /a.B/C, body: x}}", "body is for protocols http and sse, not grpc"},
+		{"topic of an http case before the messages are served", current, "{name: c, request: {method: GET, path: /x, topic: a}, expect: {status: 200}}", "topic is for protocols mqtt and message, which are Planned (M4: Event ingress)"},
+		{"qos of an http case before the messages are served", current, "{name: c, request: {method: GET, path: /x, qos: 1}, expect: {status: 200}}", "qos is for protocol mqtt, which is Planned (M4: Event ingress)"},
+		{"protocol mqtt once its track exited", messages, "{name: c, protocol: mqtt, request: {topic: a}}", ""},
+		{"protocol message once its track exited", messages, "{name: c, protocol: message, request: {topic: a}}", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, got := decode(t, t.TempDir(), caseFileOf(tc.one), tc.build.Serves)
@@ -334,10 +358,10 @@ cases:
 		},
 	}
 	for i, got := range files[0].cases {
-		if got.req.pos == (tree.Pos{}) || (got.tls != nil && got.tls.pos == (tree.Pos{})) {
-			t.Errorf("case %s has no position of its request or its tls", got.name)
+		if got.pos == (tree.Pos{}) || got.req.pos == (tree.Pos{}) || (got.tls != nil && got.tls.pos == (tree.Pos{})) {
+			t.Errorf("case %s has no position of its protocol, its request or its tls", got.name)
 		}
-		got.req.pos = tree.Pos{}
+		got.pos, got.req.pos = tree.Pos{}, tree.Pos{}
 		if got.tls != nil {
 			got.tls.pos = tree.Pos{}
 		}

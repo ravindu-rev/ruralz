@@ -9,13 +9,19 @@ package v1alpha1
 // other choice is RZ-CFG-005.
 // +ruralz:atMostOneOf=upstreams,composition,redirect
 type RouteSpec struct {
-	// Listeners names Gateway listeners; default all.
+	// Listeners names Gateway listeners; default all that the match fits.
 	// +ruralz:list=set
 	Listeners []string `json:"listeners,omitempty"`
 	// Match selects requests; every criterion must hold.
 	// +ruralz:required
 	// +ruralz:impact=routing
 	Match RouteMatch `json:"match"`
+	// EventSources names the event sources of the Gateway whose messages the Route takes, by the topic in match; beside match.topic only. A match.topic Route without it takes the messages of mqtt and mqtts listeners. Planned (M4: Event ingress).
+	// +ruralz:list=set
+	// +ruralz:impact=routing
+	// +ruralz:since=4
+	// +ruralz:planned=M4:event-ingress
+	EventSources []string `json:"eventSources,omitempty"`
 	// Policies attaches Route-scoped Policies in authored order.
 	// +ruralz:list=orderedMap,key=name
 	Policies []PolicyRef `json:"policies,omitempty"`
@@ -33,7 +39,7 @@ type RouteSpec struct {
 	// +ruralz:impact=routing
 	// +ruralz:since=1
 	Redirect *RouteRedirect `json:"redirect,omitempty"`
-	// Mirrors send a copy of a sampled share of the requests to other Upstreams and discard their responses; valid only beside upstreams, to Upstreams of the same protocol, and never on a Route to ai or websocket Upstreams (RZ-CFG-005).
+	// Mirrors send a copy of a sampled share of the requests to other Upstreams and discard their responses; valid only beside upstreams, to Upstreams of the same protocol, and only on a Route to http, grpc or graphql Upstreams (RZ-CFG-005).
 	// +ruralz:list=map,key=upstream
 	// +ruralz:impact=routing,traffic
 	// +ruralz:since=1
@@ -94,7 +100,8 @@ type GraphQLOperation struct {
 	// +ruralz:since=2
 	Document string `json:"document"`
 	// Variables maps a variable of the operation to the CEL expression that computes its value.
-	// +ruralz:cel=request,source,route,consumer,auth,now:dyn
+	// +ruralz:cel=request,source,route,consumer,auth,now,region:dyn
+	// +ruralz:celSince=region:4
 	// +ruralz:since=2
 	Variables map[string]string `json:"variables,omitempty"`
 	// Target is a dot path into the result's data, by fields that the document selects, with a number or * for the elements of a list, whose value becomes the response body; default all of data.
@@ -180,7 +187,8 @@ type RouteRedirect struct {
 	// +ruralz:since=1
 	Query *RedirectQuery `json:"query,omitempty"`
 	// LocationExpression builds the whole Location; it excludes scheme, host, path, prefix and query. A runtime failure or an invalid Location answers 500 RZ-RT-027.
-	// +ruralz:cel=request,source,route,consumer,auth,now:string
+	// +ruralz:cel=request,source,route,consumer,auth,now,region:string
+	// +ruralz:celSince=region:4
 	// +ruralz:since=1
 	LocationExpression string `json:"locationExpression,omitempty"`
 }
@@ -203,11 +211,12 @@ type RouteMatch struct {
 	GRPC *GRPCMatch `json:"grpc,omitempty"`
 	// GraphQL matches a GraphQL operation.
 	GraphQL *GraphQLMatch `json:"graphql,omitempty"`
-	// Topic matches an event topic. Planned (M4); its ingress declaration is OQ-configuration-model-11.
-	// +ruralz:planned=M4
+	// Topic matches the topic or subject of a message, level by level: a level is a text or {name}, which takes any one level, and the last may be {name...}, which takes the rest. Captures reach CEL as request.pathParams. Planned (M4: Event ingress).
+	// +ruralz:planned=M4:event-ingress
 	Topic string `json:"topic,omitempty"`
 	// When is a CEL condition over the request without its body.
-	// +ruralz:cel=request,source,now:bool
+	// +ruralz:cel=request,source,now,region:bool
+	// +ruralz:celSince=region:4
 	When string `json:"when,omitempty"`
 }
 
@@ -322,7 +331,8 @@ type CompositionStep struct {
 	// Path is a literal path starting with / that passes the hardening of the client path, with no . or .. segment; its first ? starts the raw query sent, else the client's query is forwarded.
 	Path string `json:"path,omitempty"`
 	// PathExpression computes the path, under the rules of path; splice decoded captures with url.pathEscape or url.queryEscape, or read request.rawPathParams.
-	// +ruralz:cel=request,source,route,consumer,auth,now,steps:string
+	// +ruralz:cel=request,source,route,consumer,auth,now,steps,region:string
+	// +ruralz:celSince=region:4
 	PathExpression string `json:"pathExpression,omitempty"`
 	// Target is a dot path that unwraps a nested value of the response body first.
 	Target string `json:"target,omitempty"`
@@ -344,6 +354,7 @@ type CompositionStep struct {
 	// +ruralz:default=false
 	Optional *bool `json:"optional,omitempty"`
 	// When runs the step only when true; conditional and sequential modes.
-	// +ruralz:cel=request,source,route,consumer,auth,now,steps:bool
+	// +ruralz:cel=request,source,route,consumer,auth,now,steps,region:bool
+	// +ruralz:celSince=region:4
 	When string `json:"when,omitempty"`
 }

@@ -5,6 +5,9 @@ package upstream
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/cel/celtest"
@@ -30,7 +33,7 @@ func TestNativeDefaultsEqualCEL(t *testing.T) {
 		t.Fatalf("default sources = %q, %q; want expr.DefaultRetryOn and expr.DefaultFailureWhen", retryOn.Source(), failureWhen.Source())
 	}
 	methods := []string{"GET", "HEAD", "OPTIONS", "PUT", "DELETE", "POST", "PATCH"}
-	kinds := []resilience.Kind{resilience.KindConnect, resilience.KindReset, resilience.KindTimeout, resilience.KindTLS, resilience.KindNone}
+	kinds := []resilience.Kind{resilience.KindConnect, resilience.KindReset, resilience.KindTimeout, resilience.KindTLS, resilience.KindRefused, resilience.KindNone}
 	statuses := []int{200, 429, 500, 502, 503, 504}
 	ls := &legState{u: &Upstream{name: "orders"}}
 	for _, m := range methods {
@@ -55,6 +58,24 @@ func TestNativeDefaultsEqualCEL(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestDocumentedDefaultRetryOn: the expression that the documents give an operator to copy
+// (docs/architecture/09-traffic-management-and-resilience.md "Retries") is the default,
+// but for its line breaks.
+func TestDocumentedDefaultRetryOn(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "architecture", "09-traffic-management-and-resilience.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, found := strings.Cut(string(b), "\nretries:\n  retryOn: >-\n")
+	block, _, closed := strings.Cut(rest, "\n```\n")
+	if !found || !closed {
+		t.Fatal("the document has no default retryOn")
+	}
+	if got := strings.Join(strings.Fields(block), " "); got != expr.DefaultRetryOn {
+		t.Errorf("the document says\n%s, want\n%s", got, expr.DefaultRetryOn)
 	}
 }
 

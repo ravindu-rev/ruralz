@@ -15,44 +15,47 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// route checks a Route: its listeners name Gateway listeners
-// (RZ-CFG-009), its match criteria compile as the Router compiles them
-// (RZ-CFG-005), one thing answers its requests and the Upstreams it calls
-// speak protocols it can serve (RZ-CFG-005, RZ-CFG-062; protocol.go), the
-// descriptors of those it transcodes for serve it (RZ-CFG-061; transcoding.go), its
-// composition fits the Gateway limits (RZ-CFG-031, RZ-CFG-032), its
-// redirect builds a Location (RZ-CFG-005) and its mirrors copy an upstreams
-// leg to Upstreams of its protocol (RZ-CFG-005).
+// route checks a Route: its listeners and event sources are the Gateway's and
+// take what it matches (RZ-CFG-009, RZ-CFG-005; message.go), its match criteria
+// compile as the Router compiles them (RZ-CFG-005), one thing answers its
+// requests and the Upstreams it calls speak protocols it can serve (RZ-CFG-005,
+// RZ-CFG-062; protocol.go), the descriptors of those it transcodes for serve it
+// (RZ-CFG-061; transcoding.go), its composition fits the Gateway limits
+// (RZ-CFG-031, RZ-CFG-032), its redirect builds a Location (RZ-CFG-005) and its
+// mirrors copy an upstreams leg to Upstreams of its protocol (RZ-CFG-005).
 func (u *unit) route(ctx context.Context) {
 	rt, ok := hub.Object[v1alpha1.Route](u.r)
 	if !ok || rt == nil {
 		return
 	}
-	if u.ix.gw != nil {
-		for _, name := range rt.Spec.Listeners {
-			u.w.charge(1)
-			if _, ok := u.ix.listenerSet[name]; !ok {
-				u.report(CodeReference, specPath(diag.Field("listeners"), diag.Item(name)),
-					"Gateway listener "+quote(name)+" not found", u.ix.listenerNames.hint(name), nil)
-			}
-		}
-	}
+	messages := u.takesMessages(&rt.Spec)
+	u.places(&rt.Spec, messages)
 	before := u.out.n
-	u.match(&rt.Spec.Match)
+	if messages {
+		u.topic(&rt.Spec)
+		u.headers(rt.Spec.Match.Headers)
+	} else {
+		u.match(&rt.Spec.Match)
+	}
 	if u.out.n > before {
 		// Criteria the Router cannot compile take no part in the
 		// identical-criteria check: their keys mean nothing.
 		u.ix.badMatch[u.idx] = true
 	}
 	t := u.target(&rt.Spec)
+	t.messages = messages
 	u.forwarding(&rt.Spec, &t)
-	u.protocolMatch(&rt.Spec, &t)
-	u.graphQL(&rt.Spec, &t)
-	u.transcoding(ctx, rt, &t)
+	if messages {
+		u.unanswered(&rt.Spec)
+	} else {
+		u.protocolMatch(&rt.Spec, &t)
+		u.graphQL(&rt.Spec, &t)
+		u.transcoding(ctx, rt, &t)
+	}
 	if c := rt.Spec.Composition; c != nil {
 		u.composition(c)
 	}
-	if r := rt.Spec.Redirect; r != nil {
+	if r := rt.Spec.Redirect; r != nil && !messages {
 		u.redirect(r, &rt.Spec.Match)
 	}
 	u.mirrors(&rt.Spec, &t)
@@ -142,8 +145,8 @@ func (u *unit) redirect(r *v1alpha1.RouteRedirect, m *v1alpha1.RouteMatch) {
 // each failure RZ-CFG-005 at its field: hosts in the exact or one leading
 // "*." form, a path form whose value is valid for it, header criteria
 // with a token name and one valid form, and a gRPC service. protocolMatch
-// checks that the gRPC and GraphQL criteria fit what the Route serves; topic
-// matching is Planned (M4).
+// checks that the gRPC and GraphQL criteria fit what the Route serves, and topic
+// the criteria of a Route that takes messages.
 func (u *unit) match(m *v1alpha1.RouteMatch) {
 	base := specPath(diag.Field("match"))
 	for _, h := range m.Hosts {
@@ -155,9 +158,18 @@ func (u *unit) match(m *v1alpha1.RouteMatch) {
 	if p := m.Path; p != nil {
 		u.path(base.Append(diag.Field("path")), p)
 	}
-	for _, h := range m.Headers {
+	u.headers(m.Headers)
+	if g := m.GRPC; g != nil && g.Service == "" {
+		u.report(CodeSchema, base.Append(diag.Field("grpc"), diag.Field("service")), "match.grpc.service is empty", "", nil)
+	}
+}
+
+// headers checks the header criteria of a match, each with a token name and one
+// form that is valid.
+func (u *unit) headers(headers []v1alpha1.HeaderMatch) {
+	for _, h := range headers {
 		u.w.charge(1)
-		hp := base.Append(diag.Field("headers"), diag.Keyed("name", h.Name))
+		hp := specPath(diag.Field("match"), diag.Field("headers"), diag.Keyed("name", h.Name))
 		_, err := routematch.CompileHeader(routematch.HeaderCriteria(h))
 		switch {
 		case err == nil:
@@ -166,9 +178,6 @@ func (u *unit) match(m *v1alpha1.RouteMatch) {
 		default:
 			u.report(CodeSchema, hp, causeText(err, h.Name), "", nil)
 		}
-	}
-	if g := m.GRPC; g != nil && g.Service == "" {
-		u.report(CodeSchema, base.Append(diag.Field("grpc"), diag.Field("service")), "match.grpc.service is empty", "", nil)
 	}
 }
 

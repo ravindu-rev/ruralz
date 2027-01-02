@@ -156,6 +156,42 @@ func TestCopyFollowsTheStore(t *testing.T) {
 	c.compare("an item of a later version")
 }
 
+// TestFeedLeavesWithItsHead: a feed whose head is gone is delivered no more, as on
+// a relay that serves the Cluster no more, and begins anew with the next one.
+func TestFeedLeavesWithItsHead(t *testing.T) {
+	c := newControl(t)
+	c.addCluster("prod-us", env)
+	c.work()
+	c.revoke(prod, user("alice"))
+	h := c.headOf()
+	changed := c.Changed()
+	c.commit(controlstore.Delete{Bucket: bucketFeeds, Key: prod})
+	if err := c.sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-changed:
+	default:
+		t.Error("nobody heard that the feed is gone")
+	}
+	if _, _, ok := c.Since(prod, 0); ok {
+		t.Error("the feed is still delivered without its head")
+	}
+	if _, _, ok := c.Since("prod-us", 0); !ok {
+		t.Error("another Cluster's feed went with it")
+	}
+	if _, ok := c.known[prod]; ok {
+		t.Error("the mark of the feed is kept")
+	}
+	c.put(bucketFeeds, prod, h)
+	if err := c.sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := c.shape(), "-1-0 collected, 1 basic"; got != want {
+		t.Errorf("the feed came back as %s, want %s", got, want)
+	}
+}
+
 func TestCopyReadsOnlyWhatChanged(t *testing.T) {
 	c := newControl(t)
 	c.work()

@@ -1,0 +1,2 @@
+ruralz.yaml:41:13 error RZ-CFG-005 Route/elsewhere spec.redirect: redirect sends a client elsewhere, and the messages that match.topic takes have no client
+ruralz.yaml:53:5 error RZ-CFG-005 Route/operation spec.graphql: graphql answers a client with the result of an operation, and the messages that match.topic takes have no client

@@ -5,6 +5,7 @@ package pluginhost
 
 import (
 	pluginv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/plugin/v1"
+	"github.com/ravindu-rev/ruralz/internal/pluginhost/proxywasm"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -26,6 +27,32 @@ const (
 	// wasiModule is the import module of the WASI shim.
 	wasiModule = "wasi_snapshot_preview1"
 )
+
+// guestABI is the contract between the host and a guest.
+type guestABI uint8
+
+const (
+	// guestNative is Plugin ABI v1.
+	guestNative guestABI = iota
+	// guestFilter is the proxy-wasm ABI, whose guests are called filters.
+	guestFilter
+)
+
+// guestABIOf returns the ABI that a module is built for, which its exports name:
+// rz_abi_version stands for Plugin ABI v1 whatever else there is, and without it
+// the marker of a proxy-wasm version for that ABI. So every binary has one ABI, by
+// which its digest's runtime links its imports.
+func guestABIOf(info *moduleInfo) guestABI {
+	if _, ok := info.exportedFunc(exportABIVersion); ok {
+		return guestNative
+	}
+	for _, e := range info.exports {
+		if e.kind == externFunc && proxywasm.IsMarker(e.name) {
+			return guestFilter
+		}
+	}
+	return guestNative
+}
 
 // Host Function return codes: negative only for errors.
 const (

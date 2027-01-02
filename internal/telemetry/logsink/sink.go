@@ -357,12 +357,14 @@ func (s *Sink) release(e *entry) {
 // Stream until ctx is done, then encodes what is still queued, writes it
 // and returns nil. Its owner (the telemetry Runtime) waits for it; a write
 // blocked on stdout cannot be interrupted, so the owner gives up after its
-// Drain deadline and calls Close.
+// Drain deadline and calls Close. A panic goes on in Run, with the lines of its
+// batch lost; a Run after it writes on.
 func (s *Sink) Run(ctx context.Context) error {
 	if !s.running.CompareAndSwap(false, true) {
 		return ErrRunning
 	}
 	defer s.running.Store(false)
+	defer s.abandon()
 	var wake <-chan struct{}
 	if s.access != nil {
 		wake = s.access.Wake()
@@ -433,10 +435,10 @@ drain:
 
 // encode appends one process record to the batch.
 func (s *Sink) encode(e *entry) {
-	s.batch = s.appendRecord(s.batch, e)
-	s.marks = append(s.marks, mark{end: len(s.batch)})
 	s.pending = append(s.pending, e)
 	s.unflushed.Add(1)
+	s.batch = s.appendRecord(s.batch, e)
+	s.marks = append(s.marks, mark{end: len(s.batch)})
 	if len(s.batch) >= s.batchMax {
 		s.flush()
 	}
@@ -457,8 +459,8 @@ func (s *Sink) nextAccess() bool {
 	return true
 }
 
-// flush writes the batch, attributes lines lost to a failed write to
-// their stream and releases the process records.
+// flush writes the batch and attributes lines lost to a failed write to
+// their stream.
 func (s *Sink) flush() {
 	lostProcess, lostAccess := 0, 0
 	if len(s.batch) > 0 {
@@ -473,6 +475,15 @@ func (s *Sink) flush() {
 			}
 		}
 	}
+	s.settle(lostProcess, lostAccess)
+}
+
+// abandon counts the lines that a panic left in the batch as lost.
+func (s *Sink) abandon() { s.settle(len(s.pending), s.accessLines) }
+
+// settle empties the batch, of whose lines the last ones are lost, and releases
+// its process records.
+func (s *Sink) settle(lostProcess, lostAccess int) {
 	s.finishProcess(lostProcess)
 	if s.accessLines > 0 {
 		s.access.Flushed(lostAccess)

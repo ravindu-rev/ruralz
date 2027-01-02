@@ -9,7 +9,6 @@ import (
 	"errors"
 	"io"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
@@ -17,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/gateway/enrollment"
 	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -40,15 +40,16 @@ type ending struct {
 	// a new identity.
 	left bool
 	// id is the identity it was opened under, nil when the Node has none
-	// and opened nothing.
+	// and opened nothing, and at the place of its address.
 	id *enrollment.Identity
+	at int
 }
 
 // dial opens one stream after another until ctx ends or Stop, waiting for
 // the first Enrollment while the Node holds no identity.
 func (s *Session) dial(ctx context.Context) {
 	b := controlstream.Backoff{Rand: s.cfg.Rand}
-	reason := ""
+	var reasons [maxAddresses]string
 	for ctx.Err() == nil && !s.stopping() {
 		e := s.serve(ctx)
 		if ctx.Err() != nil || s.stopping() {
@@ -60,8 +61,9 @@ func (s *Session) dial(ctx context.Context) {
 			continue
 		}
 		s.lost(e)
-		reason = s.report(ctx, e, reason)
-		t := s.clk.NewTimer(s.pause(&b, e))
+		s.cfg.Addresses.ended(e.outcome())
+		reasons[e.at] = s.report(ctx, e, reasons[e.at])
+		t := s.clk.NewTimer(s.cfg.Addresses.wait(s.pause(&b, e)))
 		s.wait(ctx, t.C())
 		t.Stop()
 	}
@@ -110,10 +112,10 @@ func (s *Session) replaced(id *enrollment.Identity) bool {
 	return cur != nil && !bytes.Equal(cur.Certificate().Certificate[0], id.Certificate().Certificate[0])
 }
 
-// report logs how a stream ended, a reason other than the last one's at
-// WARN and the same again at DEBUG, and asks for an Enrollment when Ruralz
-// Control refused the identity. It returns the reason: the innermost error,
-// since what wraps it may name the port of one connection.
+// report logs how a stream ended, a reason other than last, the one before
+// it at the same address, at WARN and the same again at DEBUG, and asks for an
+// Enrollment when Ruralz Control refused the identity. It returns the reason:
+// the innermost error, since what wraps it may name the port of one connection.
 func (s *Session) report(ctx context.Context, e ending, last string) string {
 	if e.left {
 		return ""
@@ -132,16 +134,17 @@ func (s *Session) report(ctx context.Context, e ending, last string) string {
 	if refused(e.err) && !s.replaced(e.id) {
 		s.enroll(wantAccepted)
 	}
+	address := s.cfg.Addresses.list[e.at].HostPort
 	switch {
 	case e.established && e.reconnect != nil:
-		s.log.InfoContext(ctx, "the Control Stream ended", catalog.KeyReason, why)
+		s.log.InfoContext(ctx, "the Control Stream ended", catalog.KeyAddress, address, catalog.KeyReason, why)
 		return ""
 	case e.established:
-		s.log.WarnContext(ctx, "the Control Stream ended; the Node keeps serving its active Revision", catalog.KeyReason, why)
+		s.log.WarnContext(ctx, "the Control Stream ended; the Node keeps serving its active Revision", catalog.KeyAddress, address, catalog.KeyReason, why)
 	case reason != last:
-		s.log.WarnContext(ctx, "the Control Stream could not be opened; the Node keeps serving its active Revision", catalog.KeyReason, why)
+		s.log.WarnContext(ctx, "the Control Stream could not be opened; the Node keeps serving its active Revision", catalog.KeyAddress, address, catalog.KeyReason, why)
 	default:
-		s.log.DebugContext(ctx, "the Control Stream could not be opened", catalog.KeyReason, why)
+		s.log.DebugContext(ctx, "the Control Stream could not be opened", catalog.KeyAddress, address, catalog.KeyReason, why)
 	}
 	return reason
 }
@@ -156,29 +159,29 @@ func reconnectReason(r *controlv1.Reconnect) string {
 // ends. An identity that expired is dialed with all the same: the Node
 // then enrolls again, and Ruralz Control answers when it is reachable.
 func (s *Session) serve(ctx context.Context) ending {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	st := s.next(cancel)
-	if st == nil {
-		return ending{}
-	}
-	var wg sync.WaitGroup
 	var cs controlstream.ClientStream
 	defer func() {
-		s.mu.Lock()
-		s.stream = nil
-		s.mu.Unlock()
-		cancel()
-		wg.Wait() // nothing sends on a closed stream
 		if cs != nil {
 			cs.Close()
 		}
 	}()
+	work, ctx := goroutine.NewGroup(ctx)
+	defer work.Stop() // nothing sends on a closed stream
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	st := s.next(ctx, cancel)
+	if st == nil {
+		return ending{}
+	}
+	defer s.noStream()
 	if st.id.Expired(s.clk.Now()) {
 		s.enroll(wantAccepted)
 	}
-	wg.Go(func() { st.send(ctx) })
-	open, err := s.cfg.Client.Open(ctx, s.hello(st.id))
+	work.Go(func() { st.send(ctx) })
+	if st.at == second {
+		work.Go(func() { st.askFirst(ctx) })
+	}
+	open, err := s.cfg.Addresses.list[st.at].Client.Open(ctx, s.hello(st.id))
 	if err != nil {
 		return st.ended(err)
 	}
@@ -191,7 +194,7 @@ func (s *Session) serve(ctx context.Context) ending {
 // now, nil without one. An Enrollment that ends meanwhile finds either the
 // stream or a dial that starts later: the wish to dial at once that came
 // before this one is met.
-func (s *Session) next(cancel context.CancelFunc) *stream {
+func (s *Session) next(ctx context.Context, cancel context.CancelFunc) *stream {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	drain(s.redial)
@@ -199,29 +202,44 @@ func (s *Session) next(cancel context.CancelFunc) *stream {
 	if id == nil {
 		return nil
 	}
-	s.stream = newStream(s, id, cancel)
+	s.stream = newStream(s, id, s.cfg.Addresses.next(ctx), cancel)
 	return s.stream
+}
+
+// noStream notes that the stream ended.
+func (s *Session) noStream() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stream = nil
 }
 
 // established notes the first message Ruralz Control sent on a stream: the
 // Node is attached, and its identity accepted.
 func (s *Session) established(ctx context.Context, st *stream) {
+	again, since := s.attach(st)
+	if again {
+		count(s.cfg.Metrics.Reconnected)
+	}
+	s.log.InfoContext(ctx, "the Node is attached to Ruralz Control", catalog.KeyAddress, s.cfg.Addresses.list[st.at].HostPort,
+		catalog.KeyNodeID, st.id.NodeID.String(), catalog.KeyCluster, st.id.Cluster, "after", s.clk.Since(since).String())
+	s.loader.SourceAnswered()
+	notify(st.owed)
+}
+
+// attach notes that Ruralz Control answered on st. It returns whether a stream
+// or an attempt came before it, and since when the Node was not attached.
+func (s *Session) attach(st *stream) (again bool, since time.Time) {
 	s.mu.Lock()
-	again, since := s.retrying, s.since
+	defer s.mu.Unlock()
+	again, since = s.retrying, s.since
 	s.attached, s.retrying, s.since = true, false, time.Time{}
 	if s.want == wantAccepted {
 		s.want = wantNone
 	}
 	s.degradedLocked(false)
 	s.reachedLocked(st)
-	s.mu.Unlock()
-	if again {
-		count(s.cfg.Metrics.Reconnected)
-	}
-	s.log.InfoContext(ctx, "the Node is attached to Ruralz Control", catalog.KeyNodeID, st.id.NodeID.String(),
-		catalog.KeyCluster, st.id.Cluster, "after", s.clk.Since(since).String())
-	s.loader.SourceAnswered()
-	notify(st.owed)
+	s.cfg.Addresses.established()
+	return again, since
 }
 
 // reachedLocked drops the wish to dial at once that a SIGHUP left while st
@@ -238,6 +256,7 @@ func (s *Session) reachedLocked(st *stream) {
 // lost notes a stream that ended, or an attempt that established none.
 func (s *Session) lost(e ending) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.retrying = s.retrying || !e.left || e.established
 	if s.attached {
 		s.attached, s.since = false, s.clk.Now()
@@ -245,7 +264,6 @@ func (s *Session) lost(e ending) {
 			s.degradedLocked(true)
 		}
 	}
-	s.mu.Unlock()
 	if !e.established && !e.left {
 		count(s.cfg.Metrics.Failed)
 	}
@@ -260,7 +278,7 @@ func count(c emit.Counter) {
 
 // ended returns the ending of a stream whose Open or Receive returned err.
 func (st *stream) ended(err error) ending {
-	e := ending{id: st.id, left: st.left.Load(), err: err}
+	e := ending{id: st.id, at: st.at, left: st.left.Load(), err: err}
 	if !st.since.IsZero() {
 		e.established, e.lasted = true, st.s.clk.Since(st.since)
 	}

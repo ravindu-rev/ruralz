@@ -1,0 +1,62 @@
+[
+  {
+    "phase": "onRequestHeaders",
+    "leg": "client",
+    "policy": "apikey-partner",
+    "type": "auth.api-key",
+    "filterClass": "auth",
+    "slot": "auth",
+    "from": "Route",
+    "reason": "slot auth"
+  },
+  {
+    "phase": "onRequestHeaders",
+    "leg": "client",
+    "policy": "quota-partner-daily",
+    "type": "quota",
+    "filterClass": "admission",
+    "slot": "quota-partner-daily",
+    "from": "Route",
+    "reason": "own slot"
+  },
+  {
+    "phase": "onRequestBody",
+    "leg": "client",
+    "policy": "token-budget-partner",
+    "type": "ai.token-budget",
+    "filterClass": "admission",
+    "slot": "token-budget-partner",
+    "from": "Route",
+    "reason": "own slot"
+  },
+  {
+    "phase": "onLog",
+    "leg": "client",
+    "policy": "quota-partner-daily",
+    "type": "quota",
+    "filterClass": "admission",
+    "slot": "quota-partner-daily",
+    "from": "Route",
+    "reason": "own slot"
+  },
+  {
+    "phase": "onLog",
+    "leg": "client",
+    "policy": "token-budget-partner",
+    "type": "ai.token-budget",
+    "filterClass": "admission",
+    "slot": "token-budget-partner",
+    "from": "Route",
+    "reason": "own slot"
+  },
+  {
+    "phase": "onChunk",
+    "leg": "client",
+    "policy": "token-budget-partner",
+    "type": "ai.token-budget",
+    "filterClass": "admission",
+    "slot": "token-budget-partner",
+    "from": "Route",
+    "reason": "own slot"
+  }
+]

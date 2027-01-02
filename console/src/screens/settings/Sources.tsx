@@ -231,9 +231,10 @@ function CustomResources({ resources }: { resources: readonly CustomResource[] }
   return (
     <Section title="CustomResourceDefinitions">
       <p>
-        Kubernetes stores the objects of each definition in one version, and asks the conversion
-        webhook that the definition names for any other. The leader looks at the definitions every
-        minute, and names the webhook of this deployment where one is needed.
+        Kubernetes stores an object in the version that its definition says when the object is
+        written, and asks the conversion webhook that the definition names for any other. The leader
+        looks at the definitions every minute, and names the webhook of this deployment where one is
+        needed.
       </p>
       {saidOf(resources).map(({ status, message, names }) => (
         <div key={`${status} ${message}`} className={`notice ${conversions[status].tone}`}>

@@ -1,0 +1,5 @@
+ruralz.yaml:39:42 error RZ-CFG-005 Route/hosts spec.match.hosts: match.hosts reads what an HTTP request has, and match.topic takes messages, which have a topic and headers (beside match.topic only headers and when can stand)
+ruralz.yaml:49:40 error RZ-CFG-005 Route/path spec.match.path: match.path reads what an HTTP request has, and match.topic takes messages, which have a topic and headers (beside match.topic only headers and when can stand)
+ruralz.yaml:59:46 error RZ-CFG-005 Route/methods spec.match.methods: match.methods reads what an HTTP request has, and match.topic takes messages, which have a topic and headers (beside match.topic only headers and when can stand)
+ruralz.yaml:69:40 error RZ-CFG-005 Route/grpc spec.match.grpc: match.grpc reads what an HTTP request has, and match.topic takes messages, which have a topic and headers (beside match.topic only headers and when can stand)
+ruralz.yaml:79:46 error RZ-CFG-005 Route/graphql spec.match.graphql: match.graphql reads what an HTTP request has, and match.topic takes messages, which have a topic and headers (beside match.topic only headers and when can stand)

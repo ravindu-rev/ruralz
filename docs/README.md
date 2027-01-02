@@ -146,19 +146,20 @@ The full ADR index, with the same columns, is [docs/adr/README.md](adr/README.md
 | [ADR-0002](adr/0002-apache-2-license-no-feature-gating.md) | License: Apache-2.0 for all components, no feature gating, DCO and Revington trademark policy | accepted | Vision and Positioning |
 | [ADR-0003](adr/0003-configuration-format.md) | Configuration format: YAML with JSON Schema, a Kubernetes-style resource model and a Ruralz parser | accepted | Configuration Model |
 | [ADR-0004](adr/0004-wasm-runtime-wazero.md) | WASM runtime: wazero | accepted | WASM Plugin System |
-| [ADR-0005](adr/0005-plugin-abi-v1.md) | Plugin ABI v1: capability-based with Extism-style conventions, proxy-wasm adapter Planned (M4) | accepted | WASM Plugin System |
+| [ADR-0005](adr/0005-plugin-abi-v1.md) | Plugin ABI v1: capability-based with Extism-style conventions, with a proxy-wasm adapter | accepted | WASM Plugin System |
 | [ADR-0006](adr/0006-control-store-raft-boltdb.md) | Control Store: embedded hashicorp/raft with raft-boltdb/v2 on bbolt, Postgres optional | accepted | Control Plane and GitOps |
 | [ADR-0007](adr/0007-control-stream-protocol.md) | Control Stream: own gRPC snapshot and delta protocol with xDS-style ACK/NACK | accepted | Control Plane and GitOps |
 | [ADR-0008](adr/0008-rate-limiting-local-bucket-and-gcra.md) | Rate limiting: local token bucket plus GCRA in the State Store, fail-open by default | accepted | Traffic Management and Resilience |
 | [ADR-0009](adr/0009-http-stack-net-http-quic-go.md) | HTTP stack: net/http and quic-go, no fasthttp | accepted | Data Plane |
 | [ADR-0012](adr/0012-graphql-engine-graphql-go-tools.md) | GraphQL engine: wundergraph/graphql-go-tools v2 | accepted | Multi-Protocol Support |
-| [ADR-0013](adr/0013-messaging-client-libraries.md) | Messaging clients: franz-go, nats.go JetStream, paho.golang and embedded mochi-mqtt | accepted | Multi-Protocol Support |
+| [ADR-0013](adr/0013-messaging-client-libraries.md) | Messaging clients: franz-go, nats.go JetStream and paho.golang, with Ruralz's own MQTT server | accepted | Multi-Protocol Support |
 | [ADR-0014](adr/0014-ai-api-surface.md) | AI API surface: OpenAI-compatible facade plus native passthrough, provider usage authoritative | accepted | AI/LLM Gateway |
 | [ADR-0015](adr/0015-zero-downtime-upgrades-so-reuseport.md) | Zero-downtime upgrades: SO_REUSEPORT, drain and readiness gating, no socket passing | accepted | Zero-Downtime Upgrades and Hot Reload |
 | [ADR-0016](adr/0016-kubernetes-helm-and-crds.md) | Kubernetes packaging: Helm chart and CRDs mirroring kinds, Gateway API deferred | accepted | Deployment Topologies |
 | [ADR-0017](adr/0017-artifact-signing.md) | Artifact signing: Revisions and Plugins signed, verified by Nodes by default | accepted | Security and Identity |
 | [ADR-0018](adr/0018-telemetry-opentelemetry-prometheus-exporter.md) | Telemetry: OpenTelemetry-first with an slog bridge and the OpenTelemetry Prometheus exporter | accepted | Observability |
 | [ADR-0019](adr/0019-expressions-authorization-comprehension-stop.md) | Expressions and authorization: CEL inline under its cost limit, OPA and Cedar engines, no Lua | accepted | Security and Identity |
+| [ADR-0020](adr/0020-per-message-routing.md) | Per-message routing: a message of a broker or a device is a request of its own | accepted | Multi-Protocol Support |
 
 ## Conventions
 

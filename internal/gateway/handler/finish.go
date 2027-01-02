@@ -14,6 +14,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/tap"
 	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
@@ -60,7 +61,8 @@ func (w *waitClock) spent(start, end time.Time) time.Duration {
 // client's departure does not cancel), the usage records of its model calls,
 // the request metrics, the access record, the /tap event and the server span
 // (docs/architecture/03-data-plane.md "Phases";
-// docs/architecture/10-observability.md "Access logs").
+// docs/architecture/10-observability.md "Access logs"). An attempt of a message
+// that was none has nothing of all this (withdraw).
 func (st *state) finish(ctx context.Context) {
 	h, x := st.h, st.x
 	end := h.clk.Now()
@@ -73,7 +75,14 @@ func (st *state) finish(ctx context.Context) {
 		// The client went away before any response.
 		status = 0
 	}
+	if st.msg != nil {
+		st.msg.settle(status, st.code)
+	}
 	x.SetFinal(filter.Final{Status: status, Code: st.code, Committed: st.committed, UpstreamReached: st.reached.Load()}, dur)
+	if st.msg != nil && st.msg.held() {
+		st.withdraw(lctx)
+		return
+	}
 	if st.run != nil {
 		st.run.Log(lctx)
 	}
@@ -166,28 +175,32 @@ func (st *state) count(status int, end time.Time, dur time.Duration) {
 	st.lm.ResponseBody.Record(s, uint64(max(st.respBytes, 0)))
 }
 
-// accessRecord writes the access record when the snapshot's
-// Gateway.spec.telemetry.accessLog.when selects it, over the onLog
-// variables (Base, response with its code, upstream, duration); a runtime
-// error writes it and counts
-// ruralz_telemetry_access_log_cel_errors_total. The record of a
-// request that called an AIProvider is written without asking when, since the
-// usage of the call is read from it. The writer copies every field at Submit,
-// so the record never references the request's memory.
+// logged reports whether the access record of x is written, because
+// Gateway.spec.telemetry.accessLog.when of its snapshot selects it, over the onLog
+// variables (Base, response with its code, upstream, duration). A runtime error
+// writes it and counts ruralz_telemetry_access_log_cel_errors_total. The record of a
+// request that called an AIProvider is written without asking when, since the usage of
+// the call is read from it.
+func (h *Handler) logged(snap *snapshot.Snapshot, x *exchange.Request, s emit.Stripe) bool {
+	when := snap.Gateway.AccessLogWhen
+	if when == nil || x.CalledProvider() {
+		return true
+	}
+	x.Enter(nil, phase.OnLog, nil)
+	ok, err := when.EvalBool(x.Exchange().Vars())
+	if err != nil {
+		h.node.AccessLogCELErrors.Add(s, 1)
+		return true
+	}
+	return ok
+}
+
+// accessRecord writes the access record of the request (logged). The writer copies
+// every field at Submit, so the record never references the request's memory.
 func (st *state) accessRecord(status int, dur time.Duration, end time.Time, gw time.Duration, gwOK bool) {
 	h, x := st.h, st.x
-	if h.alog == nil {
+	if h.alog == nil || !h.logged(st.snap, x, st.stripe) {
 		return
-	}
-	if when := st.snap.Gateway.AccessLogWhen; when != nil && !x.CalledProvider() {
-		x.Enter(nil, phase.OnLog, nil)
-		ok, err := when.EvalBool(x.Exchange().Vars())
-		switch {
-		case err != nil:
-			h.node.AccessLogCELErrors.Add(st.stripe, 1)
-		case !ok:
-			return
-		}
 	}
 	rec := h.alog.Acquire()
 	x.FillAccess(rec)
@@ -203,6 +216,9 @@ func (st *state) accessRecord(status int, dur time.Duration, end time.Time, gw t
 	rec.ClientAddress = addrText(st.src, st.r.RemoteAddr)
 	rec.TLSVersion = tlsVersion(st.r.TLS)
 	rec.Upstream, rec.Endpoint, rec.Attempts = st.upstream, st.endpoint, st.attempts
+	if m := st.msg; m != nil {
+		rec.MessagePosition, rec.MessageAttempt = m.Position, m.Attempt
+	}
 	h.alog.Submit(rec)
 }
 

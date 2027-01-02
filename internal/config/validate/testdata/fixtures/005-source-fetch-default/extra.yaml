@@ -1,0 +1,17 @@
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: hooks}
+spec: {protocol: http, endpoints: [{address: "hooks.shop.svc:8080"}]}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: k}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}]}
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: topics}
+spec:
+  match: {topic: "{topic}"}
+  eventSources: [a, b, c, d, e, f, g, h, i]
+  upstreams: [{name: hooks}]

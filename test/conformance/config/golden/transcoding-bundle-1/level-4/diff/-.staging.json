@@ -1,0 +1,23 @@
+{
+  "format": "ruralz.diff.v1",
+  "from": {
+    "revision": "rev-bc9eb02b2a4c",
+    "digest": "sha256:bc9eb02b2a4c0352d1b59050e3a3f45cdf2750e37a54d76a1bfd09ca82333705"
+  },
+  "to": {
+    "revision": "rev-bc9eb02b2a4c",
+    "bundle": "./transcoding-bundle",
+    "digest": "sha256:bc9eb02b2a4c0352d1b59050e3a3f45cdf2750e37a54d76a1bfd09ca82333705"
+  },
+  "environment": "staging",
+  "resources": [],
+  "effective": [],
+  "summary": {
+    "changed": 0,
+    "added": 0,
+    "removed": 0,
+    "modified": 0,
+    "routeChainsChanged": 0,
+    "impact": []
+  }
+}

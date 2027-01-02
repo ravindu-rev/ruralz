@@ -304,7 +304,7 @@ func (f *feed) close(ctx context.Context) {
 		u.Leg.End(context.WithoutCancel(ctx))
 	}
 	if f.hop != nil && f.hop.fault != nil {
-		panic(*f.hop.fault)
+		f.hop.fault.Raise()
 	}
 }
 

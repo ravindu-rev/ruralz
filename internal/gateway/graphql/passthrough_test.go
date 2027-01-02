@@ -322,6 +322,51 @@ func TestChangedRequest(t *testing.T) {
 	})
 }
 
+// TestIdempotentOperations checks which operations an Upstream may get twice: a query, by
+// POST as well, and never a mutation. That is the type of the operation that goes out,
+// whatever the client had sent before a Policy changed it
+// (docs/architecture/09-traffic-management-and-resilience.md "Retries" and "Hedging").
+func TestIdempotentOperations(t *testing.T) {
+	const query, mutation = `{"query":"{a}"}`, `{"query":"mutation{a}"}`
+	body := func(b string) func(filter.Exchange) error {
+		return func(x filter.Exchange) error { return x.Message().SetBody(t.Context(), []byte(b)) }
+	}
+	same := func(filter.Exchange) error { return nil }
+	events := func(r *http.Request) *http.Request {
+		r.Header.Set("Accept", gql.MediaTypeEvents)
+		return r
+	}
+	for _, tt := range []struct {
+		name   string
+		r      *http.Request
+		policy func(filter.Exchange) error
+		want   snapshot.Idempotency
+	}{
+		{"a query by POST", post(query), same, snapshot.Idempotent},
+		{"a query by GET", get("query", "{a}"), same, snapshot.Idempotent},
+		{"a query whose client takes events alone", events(post(query)), same, snapshot.Idempotent},
+		{"a mutation", post(mutation), same, snapshot.NotIdempotent},
+		{"the mutation among two operations", post(`{"query":"query Q{a} mutation M{a}","operationName":"M"}`), same, snapshot.NotIdempotent},
+		{"the query among two operations", post(`{"query":"query Q{a} mutation M{a}","operationName":"Q"}`), same, snapshot.Idempotent},
+		{"a query that a Policy made another one", post(query), body(`{"query":"{b}"}`), snapshot.Idempotent},
+		{"a query by GET that a Policy made another one", get("query", "{a}"), body(`{"query":"{b}"}`), snapshot.Idempotent},
+		{"a query that a Policy made a mutation", post(query), body(mutation), snapshot.NotIdempotent},
+		{"a mutation that a Policy made a query", post(mutation), body(query), snapshot.Idempotent},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			n := newNode(t, 1<<20)
+			p, l := n.passThrough()
+			got, refused := n.run(p, l, tt.r, tt.policy)
+			if refused != nil {
+				t.Fatalf("the request is answered %d %s", refused.Status, refused.Body)
+			}
+			if got.idempotency != tt.want {
+				t.Errorf("the leg of %s ?%s %s has the idempotency %d, want %d", got.method, got.query, got.body, got.idempotency, tt.want)
+			}
+		})
+	}
+}
+
 // TestRefusedBeforePolicies checks the requests that no Policy sees, since they
 // have no operation that runs here, each in the words of GraphQL and in the media
 // type that its client takes.

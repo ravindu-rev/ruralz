@@ -16,9 +16,9 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// form is a Chat Completions request in the terms that every dialect shares:
-// the one internal form between the decoder of the façade and the encoders of
-// the dialects
+// form is a request to the façade, of Chat Completions or of Responses, in the
+// terms that every dialect shares: the one internal form between the decoder of
+// the façade and the encoders of the dialects
 // (docs/architecture/06-ai-llm-gateway.md "OpenAI-compatible façade").
 //
 // Its positions are those of the index of the body, so an encoder copies the
@@ -35,14 +35,18 @@ import (
 // string where it stands and writes it piece by piece, be it text in base64.
 type form struct {
 	walker
+	// api is that of the client, APIChat or APIResponses.
+	api API
 	// to is the operation of the provider, target its own name of the model,
 	// and can what its dialect has fields for.
 	to     Endpoint
 	target string
 	can    abilities
-	// limit is C, or nil, and cacheKey the prompt_cache_key to send, or "".
-	limit    *int64
-	cacheKey string
+	// limit is C, or nil, cacheKey the prompt_cache_key to send, or "", and guardrail the
+	// one that the header names.
+	limit     *int64
+	cacheKey  string
+	guardrail Guardrail
 
 	// size counts the entries of the lists. With counting set the form has
 	// nothing but these numbers.
@@ -88,6 +92,10 @@ type form struct {
 	marker       jsonval.Pos
 	marked, kept int
 	unmarked     bool
+
+	// recall is what a Responses request says about reasoning, that of the
+	// conversation and that of the answer.
+	recall
 
 	// head is what the data URL at hand has in front of its data.
 	head [maxMediaType + utf8.UTFMax]byte
@@ -160,10 +168,12 @@ type run struct{ from, to int32 }
 type piece struct {
 	kind pieceKind
 	at   jsonval.Pos
-	// value is the string with the text, the URL or the data.
+	// value is the string with the text, the URL or the data. For reasoning it is
+	// the encrypted_content.
 	value jsonval.Pos
 	// note is the name of a file, the format of a sound or the detail of an
-	// image.
+	// image. For reasoning it is the text that the client has of it, and for a
+	// text the reasoning that Gemini has signed it with, or 0.
 	note jsonval.Pos
 	// marker is its cache_control.
 	marker jsonval.Pos
@@ -174,10 +184,28 @@ type pieceKind uint8
 
 const (
 	pieceText pieceKind = iota
+	// pieceImage is an image, in a data URL or elsewhere.
 	pieceImage
+	// pieceAudio is a sound in base64, and pieceClip one in a data URL.
 	pieceAudio
+	pieceClip
+	// pieceFile is a file in a data URL, and pieceLink one that is elsewhere.
 	pieceFile
+	pieceLink
+	// pieceThought is reasoning that goes back to the model that it is from.
+	pieceThought
+	// pieceKept is reasoning that has its place beside a call or a text.
+	pieceKept
+	// The provider gets none of the reasoning of the last three kinds: another
+	// candidate has made it, or it is bound to another conversation than this
+	// one, or nothing comes behind it.
+	pieceForeign
+	pieceChanged
+	pieceCut
 )
+
+// silent reports whether a message has nothing from the piece itself.
+func (k pieceKind) silent() bool { return k >= pieceKept }
 
 // toolCall is one call of a function in a message of the model.
 type toolCall struct {
@@ -214,8 +242,8 @@ type answerForm struct {
 	strict                        bool
 }
 
-// abilities say which fields of Chat Completions a dialect has a counterpart
-// for, among those that not all of them have.
+// abilities say which fields of the façade a dialect has a counterpart for,
+// among those that not all of them have.
 type abilities struct {
 	// temperature is the largest one that the dialect takes.
 	temperature float64
@@ -226,7 +254,7 @@ type abilities struct {
 	lowSeed, seed int64
 	// jsonObject is the response_format json_object, any JSON at all.
 	jsonObject bool
-	// audio is a content part of input_audio.
+	// audio is a sound in a message of the user.
 	audio bool
 	// strict is a function whose arguments must follow its schema, forced a
 	// tool_choice of required or of one function, and serial a
@@ -262,10 +290,11 @@ func abilitiesOf(d v1alpha1.AIDialect) abilities {
 	}
 }
 
-// measure returns the size of a form for the body that x is of, whichever the
-// dialect: what the same reading of the body counts that newForm does for one.
-func measure(x *jsonval.Index) formSize {
-	f := &form{walker: walker{x: x, lenient: true}, counting: true, can: abilities{audio: true}}
+// measure returns the size of a form for the body that x is of, a request of the
+// API a, whichever the dialect: what the same reading of the body counts that
+// newForm does for one.
+func measure(x *jsonval.Index, a API) formSize {
+	f := &form{walker: walker{x: x, lenient: true}, api: a, counting: true, can: abilities{audio: true}}
 	f.fields()
 	f.size.entries = x.Entries()
 	return f.size
@@ -280,17 +309,23 @@ func newForm(r *Request, to Endpoint, a Attempt) (*form, error) {
 		return nil, refuseBody(err)
 	}
 	f := &form{
-		walker: walker{x: x}, to: to, target: a.Model, can: abilitiesOf(to.Dialect),
-		limit: a.OutputCap, cacheKey: a.PromptCacheKey, unmarked: a.DisablePromptCache,
+		walker: walker{x: x}, api: r.API, to: to, target: a.Model, can: abilitiesOf(to.Dialect),
+		limit: a.OutputCap, cacheKey: a.PromptCacheKey, unmarked: a.DisablePromptCache, guardrail: r.guardrail,
 	}
 	if f.cacheKey == "" {
 		f.cacheKey = r.PromptCacheKey
 	}
+	if a.Guardrail != nil {
+		f.guardrail = *a.Guardrail
+	}
+	if r.API == APIResponses {
+		f.maker = makerOf(a.Account, to.Dialect, a.Model)
+	}
 	return f, nil
 }
 
-// chat reads the body, a Chat Completions request whose lists are of size n.
-func (f *form) chat(n formSize) {
+// read reads the body, whose lists are of size n.
+func (f *form) read(n formSize) {
 	f.turns = make([]turn, 0, n.turns)
 	f.pieces = make([]piece, 0, n.pieces)
 	f.calls, f.callAt = make([]toolCall, 0, n.calls), newTable(f.x, n.calls)
@@ -304,6 +339,7 @@ func (f *form) chat(n formSize) {
 		f.missing("messages", "is missing")
 	}
 	f.check()
+	f.remember()
 }
 
 // cannot refuses what the dialect of the candidate has nothing for.
@@ -313,15 +349,38 @@ func (f *form) cannot(p jsonval.Pos) {
 	}
 }
 
-// missing refuses a request for a field that it does not have.
+// missing refuses a request for a field that it does not have, or for several of
+// them together. The field has the name that Chat Completions gives it.
 func (f *form) missing(field, reason string) {
 	if f.err == nil {
-		f.err = refuse(field, reason)
+		f.err = refuse(f.named(field), reason)
+	}
+}
+
+// named returns the name that the API of the client has for a field of Chat
+// Completions.
+func (f *form) named(field string) string {
+	if f.api != APIResponses {
+		return field
+	}
+	switch field {
+	case "messages":
+		return "input"
+	case "max_completion_tokens":
+		return "max_output_tokens"
+	case "tool_choice.allowed_tools":
+		return "tool_choice.tools"
+	default:
+		return field
 	}
 }
 
 // fields reads the members of the body.
 func (f *form) fields() {
+	if f.api == APIResponses {
+		f.responses()
+		return
+	}
 	for k, v := range f.members(0) {
 		if f.present(v) {
 			f.field(k, v)
@@ -514,52 +573,58 @@ func (f *form) message(m jsonval.Pos) {
 		known = "role content tool_call_id name"
 	default:
 	}
-	t.pieces.from, t.calls.from = pos32(f.size.pieces), pos32(f.size.calls)
-	answers := jsonval.Pos(0)
-	for k, v := range f.members(m) {
-		if !f.present(v) {
-			continue
-		}
-		switch pick(known, f.word(k)) {
-		case "role", "annotations":
-		case "content":
-			f.content(v, t.role)
-		case "refusal":
-			if f.string(v) {
-				f.says(piece{at: v, value: v})
+	f.turn(&t, func() {
+		answers := jsonval.Pos(0)
+		for k, v := range f.members(m) {
+			if !f.present(v) {
+				continue
 			}
-		case "tool_calls":
-			if f.array(v) {
-				for _, c := range f.elements(v) {
-					if f.object(c) {
-						f.toolCall(c)
+			switch pick(known, f.word(k)) {
+			case "role", "annotations":
+			case "content":
+				f.content(v, t.role)
+			case "refusal":
+				if f.string(v) {
+					f.says(piece{at: v, value: v})
+				}
+			case "tool_calls":
+				if f.array(v) {
+					for _, c := range f.elements(v) {
+						if f.object(c) {
+							f.toolCall(c)
+						}
 					}
 				}
+			case "function_call":
+				if f.object(v) {
+					f.functionCall(toolCall{at: v}, v)
+				}
+			case "tool_call_id":
+				if f.string(v) {
+					answers = v
+				}
+			case "name":
+				if f.string(v) {
+					t.tool = v
+				}
+			default:
+				f.cannot(k)
 			}
-		case "function_call":
-			if f.object(v) {
-				f.functionCall(toolCall{at: v}, v)
-			}
-		case "tool_call_id":
-			if f.string(v) {
-				answers = v
-			}
-		case "name":
-			if f.string(v) {
-				t.tool = v
-			}
-		default:
-			f.cannot(k)
 		}
-	}
+		if t.role == RoleTool && !f.counting {
+			t.call = f.answered(m, answers)
+		}
+	})
+}
+
+// turn adds the turn t with the pieces and the calls that read adds.
+func (f *form) turn(t *turn, read func()) {
+	t.pieces.from, t.calls.from = pos32(f.size.pieces), pos32(f.size.calls)
+	read()
 	t.pieces.to, t.calls.to = pos32(f.size.pieces), pos32(f.size.calls)
-	if f.size.turns++; f.counting {
-		return
+	if f.size.turns++; !f.counting {
+		f.turns = append(f.turns, *t)
 	}
-	if t.role == RoleTool {
-		t.call = f.answered(m, answers)
-	}
-	f.turns = append(f.turns, t)
 }
 
 // says adds what the message at hand says.
@@ -610,7 +675,11 @@ func (f *form) content(v jsonval.Pos, role Role) {
 		return
 	}
 	for _, p := range f.elements(v) {
-		if f.object(p) {
+		switch {
+		case !f.object(p):
+		case f.api == APIResponses:
+			f.itemPart(p, role)
+		default:
 			f.part(p, role)
 		}
 	}
@@ -730,6 +799,11 @@ func (f *form) toolCall(t jsonval.Pos) {
 // with its arguments.
 func (f *form) functionCall(c toolCall, v jsonval.Pos) {
 	f.known(v, "name arguments")
+	f.call(c, v)
+}
+
+// call is functionCall for an object that has other members too.
+func (f *form) call(c toolCall, v jsonval.Pos) {
 	if name := f.x.Get(v, "name"); f.string(name) {
 		c.name = name
 	} else {
@@ -790,7 +864,9 @@ func (f *form) function(t jsonval.Pos) {
 				f.cannot(k)
 			}
 		default:
-			f.cannot(k)
+			if f.api != APIResponses || !f.toolMember(k, v) {
+				f.cannot(k)
+			}
 		}
 	}
 	if d.name == 0 {
@@ -835,17 +911,20 @@ func (f *form) toolChoice(v jsonval.Pos) {
 		f.limited = true
 		for _, t := range f.elements(f.x.Get(list, "tools")) {
 			f.known(t, "type function")
-			name := f.x.Get(t, "function", "name")
-			if !f.string(name) {
-				f.cannot(t)
-				continue
-			}
-			if f.size.only++; !f.counting {
-				f.only.put(name, 0)
-			}
+			f.allow(t, f.x.Get(t, "function", "name"))
 		}
 	default:
 		f.cannot(v)
+	}
+}
+
+// allow adds the function to those that the model may call, which the object at t
+// gives the name.
+func (f *form) allow(t, name jsonval.Pos) {
+	if !f.string(name) {
+		f.cannot(t)
+	} else if f.size.only++; !f.counting {
+		f.only.put(name, 0)
 	}
 }
 
@@ -874,27 +953,34 @@ func (f *form) responseFormat(v jsonval.Pos) {
 			f.cannot(v)
 		}
 	case "json_schema":
-		a.kind = "json_schema"
 		f.known(v, "type json_schema")
 		s := f.x.Get(v, "json_schema")
 		f.known(s, "name description schema strict")
-		if a.schema = f.x.Get(s, "schema"); !f.object(a.schema) {
-			f.refuse(v, "has no schema")
-			return
-		}
-		if n := f.x.Get(s, "name"); f.string(n) {
-			a.name = n
-		} else {
-			f.refuse(v, "has no name")
-			return
-		}
-		if d := f.x.Get(s, "description"); f.string(d) {
-			a.description = d
-		}
-		a.strict = f.bool(f.x.Get(s, "strict"))
+		f.answerSchema(v, s)
 	default:
 		f.cannot(v)
 	}
+}
+
+// answerSchema reads the schema of the answer format at v, which the object at s
+// has.
+func (f *form) answerSchema(v, s jsonval.Pos) {
+	a := &f.answer
+	a.kind = "json_schema"
+	if a.schema = f.x.Get(s, "schema"); !f.object(a.schema) {
+		f.refuse(v, "has no schema")
+		return
+	}
+	if n := f.x.Get(s, "name"); f.string(n) {
+		a.name = n
+	} else {
+		f.refuse(v, "has no name")
+		return
+	}
+	if d := f.x.Get(s, "description"); f.string(d) {
+		a.description = d
+	}
+	a.strict = f.bool(f.x.Get(s, "strict"))
 }
 
 // check looks at what several fields say together.
@@ -1076,13 +1162,15 @@ func (f *form) fit(id []byte) []byte {
 // letters and digits only.
 const mistralCallID = 9
 
-// blank reports whether the string at p has nothing but space in it. It looks
-// no further than at the first character that is none.
+// blank reports whether there is no string at p, or one with nothing but space in it.
 func (f *form) blank(p jsonval.Pos) bool {
-	if p == 0 {
-		return true
-	}
-	u := jsonval.Unescaper{Raw: f.inside(p)}
+	return p == 0 || spaced(f.inside(p))
+}
+
+// spaced reports whether the text raw of a JSON string has nothing but space in it. It
+// looks no further than at the first character that is none.
+func spaced(raw []byte) bool {
+	u := jsonval.Unescaper{Raw: raw}
 	for piece := u.Next(); piece != nil; piece = u.Next() {
 		if len(bytes.TrimSpace(piece)) > 0 {
 			return false
@@ -1286,28 +1374,69 @@ func (f *form) file(c piece) media {
 	return m
 }
 
-// audioFormat returns the format of the sound c in the word that OpenAI has
-// for it, which the dialects share.
-func (f *form) audioFormat(c piece) string {
-	formats := "wav mp3 aiff aac ogg flac"
-	if f.to.Dialect == v1alpha1.AIDialectBedrock {
-		formats = "wav mp3 opus aac flac mp4 ogg mkv mka x-aac m4a mpeg mpga pcm webm"
+// link checks the URL of the file c, which a provider gets from the web itself.
+func (f *form) link(c piece) {
+	if !has("http https", f.scheme(c.value)) {
+		f.refuse(c.value, "is no URL of the web")
 	}
-	format := pickFold(formats, f.word(c.note))
-	if format == "" {
-		f.refuse(c.at, "is a sound of a format that dialect "+string(f.to.Dialect)+" does not take")
-	}
-	return format
 }
 
-// audioData returns the text of the sound c as the body writes it, which is
-// base64. A provider could fetch a URL in its place.
-func (f *form) audioData(c piece) []byte {
-	raw := f.inside(c.value)
-	if len(raw) == 0 || !f.checked && !base64Text(raw, "") {
+// sound takes the sound c apart: its format, one of formats, in the word that
+// OpenAI has for it and that the dialects share, and the text of its data as the
+// body writes it, which is base64. A provider could fetch a URL in its place. With
+// no formats nobody asks for one, and any passes.
+func (f *form) sound(c piece, formats string) (format string, data []byte) {
+	word := f.word(c.note)
+	if c.kind == pieceClip {
+		m, inline := f.dataURL(c.value)
+		if !inline {
+			f.refuse(c.value, "is no data URL")
+			return "", nil
+		}
+		if data = m.data; c.note == 0 {
+			word = m.typ
+		}
+		if format = clipFormat(word); format == "" {
+			f.refuse(c.at, "is a sound of a format that dialect "+string(f.to.Dialect)+" does not take")
+			return "", nil
+		}
+		word = append(f.head[:0], format...)
+	} else if data = f.inside(c.value); len(data) == 0 || !f.checked && !base64Text(data, "") {
 		f.refuse(c.value, "is no base64")
 	}
-	return raw
+	if formats == "" {
+		return format, data
+	}
+	if format = pickFold(formats, word); format == "" {
+		f.refuse(c.at, "is a sound of a format that dialect "+string(f.to.Dialect)+" does not take")
+	}
+	return format, data
+}
+
+// clipFormat returns the word of OpenAI for a sound of the media type typ, and ""
+// for one that has none. Raw samples are among these: they do not say their rate,
+// for which no dialect has a field.
+func clipFormat(typ []byte) string {
+	switch string(typ) {
+	case "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave":
+		return "wav"
+	case "audio/mpeg", "audio/mp3":
+		return "mp3"
+	case "audio/mp4", "audio/m4a", "audio/x-m4a":
+		return "m4a"
+	case "audio/webm":
+		return "webm"
+	case "audio/ogg":
+		return "ogg"
+	case "audio/aac":
+		return "aac"
+	case "audio/flac", "audio/x-flac":
+		return "flac"
+	case "audio/aiff", "audio/x-aiff":
+		return "aiff"
+	default:
+		return ""
+	}
 }
 
 // sent notes that the provider gets the marker at p, and reports whether it

@@ -148,8 +148,8 @@ func TestServing(t *testing.T) {
 // it is written, although it is level 0 in ruralz/v1beta1.
 func TestLevelsOfAnotherVersion(t *testing.T) {
 	p := bothVersions(t)
-	if own := p.Levels(); own[v1alpha1.APIVersion] < 1 || own[v1beta1.APIVersion] != 0 {
-		t.Fatalf("Levels = %v, want ruralz/v1alpha1 above ruralz/v1beta1, which began with every field", own)
+	if own := p.Levels(); own[v1alpha1.APIVersion]-own[v1beta1.APIVersion] != 3 {
+		t.Fatalf("Levels = %v, want ruralz/v1alpha1 3 above ruralz/v1beta1, which began with every field of its level 3", own)
 	}
 	const why = `apiVersion "ruralz/v1beta1" is not served at the schema levels in force (served apiVersions: ruralz/v1alpha1)`
 	files := bundle(map[string]string{
@@ -299,11 +299,41 @@ func olderPipeline(t *testing.T, level int64) *Pipeline {
 	return newPipeline(t, Options{Serving: &milestone.Serving{Release: 2}, Schemas: set, Views: views})
 }
 
-// dropNewer removes every property above level from the schema v, and keeps
-// maxChunkBytes without its level.
+// dropNewer removes every property, every enum value and every variable of an
+// expression above level from the schema v, and keeps maxChunkBytes without its
+// level.
 func dropNewer(v any, level int64) {
 	switch v := v.(type) {
 	case map[string]any:
+		if levels, ok := v["x-ruralz-since-variables"].(map[string]any); ok {
+			cel, _ := v["x-ruralz-cel"].(map[string]any)
+			maps.DeleteFunc(levels, func(name string, since any) bool {
+				l, _ := since.(json.Number)
+				n, err := l.Int64()
+				newer := err == nil && n > level
+				if names, _ := cel["variables"].([]any); newer {
+					cel["variables"] = slices.DeleteFunc(names, func(e any) bool { return e == name })
+				}
+				return newer
+			})
+			if len(levels) == 0 {
+				delete(v, "x-ruralz-since-variables")
+			}
+		}
+		if levels, ok := v["x-ruralz-since-values"].(map[string]any); ok {
+			maps.DeleteFunc(levels, func(value string, since any) bool {
+				l, _ := since.(json.Number)
+				n, err := l.Int64()
+				newer := err == nil && n > level
+				if values, _ := v["enum"].([]any); newer {
+					v["enum"] = slices.DeleteFunc(values, func(e any) bool { return e == value })
+				}
+				return newer
+			})
+			if len(levels) == 0 {
+				delete(v, "x-ruralz-since-values")
+			}
+		}
 		if props, ok := v["properties"].(map[string]any); ok {
 			maps.DeleteFunc(props, func(name string, p any) bool {
 				field, _ := p.(map[string]any)

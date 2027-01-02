@@ -13,6 +13,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clientaddr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
 )
@@ -76,8 +77,9 @@ func (m *Manager) putOut(oh *outHeader) {
 //     (httpfield.StripHopByHop), then the forwarding fields of
 //     clientaddr.Rewrite (overwritten from an untrusted peer, appended
 //     behind a trusted proxy) written by oh's clientaddr.Writer, or, for a
-//     Response Cache replay (Outbound.Replay), none at all; a client
-//     without a User-Agent gets none from net/http either;
+//     Response Cache replay (Outbound.Replay) and the message of an event
+//     source (Outbound.Unforwarded), none at all; a client without a
+//     User-Agent gets none from net/http either;
 //   - none of the credentials an internal request carries for its Route's own
 //     Policies (Outbound.Withheld);
 //   - the Outbound's Via entry after the Via entries the client sent
@@ -107,28 +109,10 @@ func (m *Manager) putOut(oh *outHeader) {
 // The request lives in rec, so building it allocates nothing beyond the
 // record.
 func (ls *legState) newRequest(rctx context.Context, rec *attemptRecord, oh *outHeader, st *epState, body io.ReadCloser, cl int64) *http.Request {
-	u, x := ls.u, ls.o.X
+	u := ls.u
 	n := st.net.Load()
 	h := oh.h
-	for k, vs := range ls.header {
-		h[k] = vs[:len(vs):len(vs)]
-	}
-	for k, n := range ls.o.Withheld {
-		if vs := h[k]; len(vs) > n {
-			h[k] = vs[n:]
-		} else {
-			delete(h, k)
-		}
-	}
-	httpfield.StripHopByHop(h, httpfield.TowardUpstream)
-	if ls.o.Replay {
-		// A replay has no client hop: the forwarding fields the saved
-		// request kept go, and none are added
-		// (docs/architecture/03-data-plane.md "Upstream layer").
-		oh.fwd.Rewrite(h, clientaddr.Forwarding{})
-	} else {
-		u.set.fwd.rewrite(&oh.fwd, h, x)
-	}
+	u.fields(h, ls.header, ls.o, &oh.fwd)
 	if v := ls.o.Via; v != "" {
 		if vs := h[headerVia]; len(vs) > 0 {
 			// The client's values are capped: the append reallocates.
@@ -192,6 +176,33 @@ func (ls *legState) newRequest(rctx context.Context, rec *attemptRecord, oh *out
 	// request of its own.
 	rec.req = *r.WithContext(rctx)
 	return &rec.req
+}
+
+// fields writes to h the header fields from of the client, after the request Phases, as
+// every leg of u for o sends them: their values are shared and capped, those withheld
+// and the hop-by-hop fields are left out, and the forwarding fields are written through
+// fwd.
+func (u *Upstream) fields(h, from http.Header, o *snapshot.Outbound, fwd *clientaddr.Writer) {
+	for k, vs := range from {
+		h[k] = vs[:len(vs):len(vs)]
+	}
+	for k, n := range o.Withheld {
+		if vs := h[k]; len(vs) > n {
+			h[k] = vs[n:]
+		} else {
+			delete(h, k)
+		}
+	}
+	httpfield.StripHopByHop(h, httpfield.TowardUpstream)
+	if o.Replay || o.Unforwarded {
+		// Neither a replay (docs/architecture/03-data-plane.md "Upstream layer")
+		// nor the message of an event source has a client hop: the forwarding
+		// fields that the saved request kept or that a Policy wrote go, and none
+		// are added.
+		fwd.Rewrite(h, clientaddr.Forwarding{})
+		return
+	}
+	u.set.fwd.rewrite(fwd, h, o.X)
 }
 
 // conditional reports whether the leg sends the preconditions and the Range of its

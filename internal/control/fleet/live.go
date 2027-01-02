@@ -25,11 +25,12 @@ type Live interface {
 	// name of every Node, sorted by node.id. A Node that disconnected stays,
 	// with Connected false.
 	Nodes(cluster string) []NodeStatus
-	// Steady returns the last time a replica that holds streams was lost,
-	// came back or became fresh again, or this replica began to lead,
-	// whichever is latest. Before a reconnect grace passed since then, a
-	// missing Node may only be on its way to another replica.
-	Steady() time.Time
+	// Steady returns the last time a replica that holds streams, or a regional
+	// relay that may serve the Cluster and does, was lost, came back or became
+	// fresh again, or this replica began to lead, whichever is latest. Before a
+	// reconnect grace passed since then, a missing Node of the Cluster may only
+	// be on its way to another one.
+	Steady(cluster string) time.Time
 	// Changed returns a channel closed at the next change of any status.
 	Changed() <-chan struct{}
 }

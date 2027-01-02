@@ -33,6 +33,13 @@ const UnmatchedRoute = "_unmatched"
 // onLogPhase is the Phase name that creates no span.
 const onLogPhase = "onLog"
 
+// Values of messaging.operation.name: an attempt to send a message, and one of a message
+// that is a request.
+const (
+	operationSend    = "send"
+	operationProcess = "process"
+)
+
 // Attribute buffer sizes per span kind: the most attributes each kind
 // sets. Every attribute is collected in the buffer and handed to the
 // SDK in one call at End, so the SDK allocates the span's attribute
@@ -53,6 +60,7 @@ type spanKind uint8
 
 const (
 	kindServer spanKind = iota
+	kindMessage
 	kindMatch
 	kindFilter
 	kindUpstream
@@ -67,20 +75,21 @@ type span struct {
 	sdk    trace.Span
 	id     [8]byte
 	kind   spanKind
-	method string // server: http.request.method, the first word of the name
-	route  string // server: ruralz.route, the second word of the name
-	rpc    string // rpc.response.status_code of a call, which decides on its error
-	failed bool   // error.type was set as an attribute
-	attrs  []attribute.KeyValue
+	failed bool // error.type was set as an attribute
+	// ended is set by End, and awaits as long as the span waits for its text.
+	ended, awaits bool
+	method        string // server: http.request.method, the first word of the name; message: "process"
+	route         string // server, message: ruralz.route, the second word of the name
+	rpc           string // rpc.response.status_code of a call, which decides on its error
+	attrs         []attribute.KeyValue
 
-	// content is the text the span is exported with, or nil, and proc what takes
-	// it then. ended is set by End, and awaits as long as the span waits for its
-	// text: one that has ended meanwhile was over at that time.
+	// out is where the span goes when it ends, and below, where it is not nil, where
+	// the spans below it do: those of a tentative attempt wait for the end of this one.
+	out, below *outlet
+	// content is the text the span is exported with, or nil.
 	content *content
-	proc    *Processor
-	ended   bool
-	awaits  bool
-	over    time.Time
+	// over is when the span ended, where it goes on its way later than that.
+	over time.Time
 }
 
 // Spans with their attribute buffer in the same allocation.
@@ -111,12 +120,12 @@ type (
 	}
 )
 
-// newSpan returns a span of kind k over sdk, which ends into p, with an empty
+// newSpan returns a span of kind k over sdk, which ends into o, with an empty
 // buffer: one allocation.
-func newSpan(k spanKind, sdk trace.Span, id [8]byte, p *Processor) *span {
+func newSpan(k spanKind, sdk trace.Span, id [8]byte, o *outlet) *span {
 	var s *span
 	switch k {
-	case kindServer:
+	case kindServer, kindMessage:
 		b := &serverSpan{}
 		b.attrs = b.buf[:0]
 		s = &b.span
@@ -141,7 +150,7 @@ func newSpan(k spanKind, sdk trace.Span, id [8]byte, p *Processor) *span {
 		b.attrs = b.buf[:0]
 		s = &b.span
 	}
-	s.sdk, s.kind, s.id, s.proc = sdk, k, id, p
+	s.sdk, s.kind, s.id, s.out = sdk, k, id, o
 	return s
 }
 
@@ -149,7 +158,7 @@ var _ emit.Span = (*span)(nil)
 
 // SetAttr sets one attribute; slog kinds map to OTLP types (durations as
 // seconds, such as ruralz.state.duration), and a []string to an array of
-// strings. On the server span,
+// strings. On the server span and that of a message,
 // ruralz.route also names the span "<method> <route>" at End, and
 // rpc.response.status_code decides there whether a call failed. A Filter that
 // sets error.type says that what its span stands for failed, though the Filter
@@ -160,7 +169,7 @@ func (s *span) SetAttr(key string, v slog.Value) {
 		return
 	}
 	switch {
-	case s.kind == kindServer && key == catalog.AttrRoute:
+	case s.kind <= kindMessage && key == catalog.AttrRoute:
 		s.route = kv.Value.AsString()
 	case key == catalog.AttrRPCStatus:
 		s.rpc = kv.Value.AsString()
@@ -186,7 +195,7 @@ func (s *span) SpanID() [8]byte { return s.id }
 // HTTP status (0 when none), code the RZ code ("" when none) and errorType
 // the error.type value ("" when none).
 func (s *span) End(status int, code, errorType string) {
-	if status > 0 {
+	if status > 0 && s.kind != kindMessage {
 		s.put(semconv.HTTPResponseStatusCodeKey.Int(status))
 	}
 	if code != "" {
@@ -206,6 +215,17 @@ func (s *span) End(status int, code, errorType string) {
 		default:
 			errorType = strconv.Itoa(status)
 		}
+	case kindMessage:
+		// Status Error unless the message is done: whoever's fault it is, nobody else
+		// is told. An attempt that was cut off has no status and no error.
+		switch {
+		case errorType != "":
+		case code != "":
+			errorType = code
+		case status != 0 && (status < http.StatusOK || status >= http.StatusMultipleChoices):
+			errorType = strconv.Itoa(status)
+		}
+		failed = errorType != ""
 	case kindUpstream:
 		// Status Error for 4xx, 5xx, a call that did not end with OK, or an
 		// error.
@@ -220,13 +240,16 @@ func (s *span) End(status int, code, errorType string) {
 		s.put(semconv.ErrorTypeKey.String(errorType))
 	}
 	s.flush()
-	if s.kind == kindServer && s.route != "" && s.route != UnmatchedRoute {
+	if s.kind <= kindMessage && s.route != "" && s.route != UnmatchedRoute {
 		s.sdk.SetName(s.method + " " + s.route)
 	}
 	if failed {
 		s.sdk.SetStatus(codes.Error, "")
 	}
 	s.end()
+	if s.below != nil {
+		s.below.settle(true)
+	}
 }
 
 // put buffers kv, replacing an earlier value of the same key. A string
@@ -304,11 +327,16 @@ func (s *span) filterStart(a *emit.FilterAttrs) {
 }
 
 // upstreamStart buffers the ruralz.upstream.<name> start attributes:
-// the attempt, the Endpoint's server.address and server.port, and the
-// composition step when the leg is one.
+// the attempt, the Endpoint's server.address and server.port, the
+// composition step when the leg is one, and the system and the operation of
+// one that sends a message to a broker.
 func (s *span) upstreamStart(a *emit.UpstreamAttrs) {
 	if a.Attempt > 0 {
 		s.put(attribute.Int(catalog.AttrAttempt, a.Attempt))
+	}
+	if a.Hedge {
+		// Only a hedge has the attribute, and never with the value false.
+		s.put(attribute.Bool(catalog.AttrHedge, true))
 	}
 	if a.Endpoint != "" {
 		host, port := splitEndpoint(a.Endpoint)
@@ -319,6 +347,11 @@ func (s *span) upstreamStart(a *emit.UpstreamAttrs) {
 	}
 	if a.Step != "" {
 		s.put(attribute.String(catalog.AttrCompStep, a.Step))
+	}
+	if a.Messaging != "" {
+		s.put(semconv.MessagingSystemKey.String(a.Messaging))
+		s.put(semconv.MessagingOperationNameKey.String(operationSend))
+		s.put(semconv.MessagingOperationTypeSend)
 	}
 }
 

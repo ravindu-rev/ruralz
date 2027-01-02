@@ -1,0 +1,141 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+  eventSources:
+    - name: orders
+      upstream: shop-kafka
+      topics: [orders.created]
+      group: shop
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: shop-kafka
+spec:
+  protocol: kafka
+  endpoints:
+    - address: "kafka.shop.svc:9092"
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: orders
+spec:
+  protocol: http
+  endpoints:
+    - address: "orders.shop.svc:8080"
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: calls
+spec:
+  protocol: grpc
+  endpoints:
+    - address: "calls.shop.svc:9090"
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: graph
+spec:
+  protocol: graphql
+  endpoints:
+    - address: "graph.shop.svc:8080"
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: sessions
+spec:
+  protocol: websocket
+  endpoints:
+    - address: "chat.shop.svc:8080"
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: models
+spec:
+  protocol: ai
+  ai: {models: [{name: small}]}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata:
+  name: small
+spec:
+  strategy: fallback
+  candidates:
+    - {name: first, provider: provider, model: small-1}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: provider
+spec:
+  dialect: openai
+  credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_PROVIDER_KEY}}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: calls
+spec:
+  match: {topic: calls}
+  eventSources: [orders]
+  upstreams:
+    - name: calls
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: graph
+spec:
+  match: {topic: graph}
+  eventSources: [orders]
+  upstreams:
+    - name: graph
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: sessions
+spec:
+  match: {topic: sessions}
+  eventSources: [orders]
+  upstreams:
+    - name: sessions
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: models
+spec:
+  match: {topic: models}
+  eventSources: [orders]
+  upstreams:
+    - name: models
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: step
+spec:
+  match: {topic: step}
+  eventSources: [orders]
+  composition:
+    mode: sequential
+    steps:
+      - name: order
+        upstream: orders
+        path: /orders
+      - name: answer
+        upstream: models
+        path: /v1/chat/completions

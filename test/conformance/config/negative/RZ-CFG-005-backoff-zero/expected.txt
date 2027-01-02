@@ -1,0 +1,2 @@
+ruralz.yaml:21:21 error RZ-CFG-005 Upstream/orders spec.retries.backoff.base: retries.backoff.base is zero, so no retry would wait, however often the wait doubles
+ruralz.yaml:33:20 error RZ-CFG-005 Upstream/stock spec.retries.backoff.max: retries.backoff.max is zero, so no retry would wait

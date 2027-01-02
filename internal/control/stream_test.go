@@ -4,6 +4,7 @@
 package control
 
 import (
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -25,10 +26,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/canonical"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
-	"github.com/ravindu-rev/ruralz/internal/control/join"
-	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
-	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
 	"github.com/ravindu-rev/ruralz/internal/enrollcred"
 	"github.com/ravindu-rev/ruralz/internal/enrolltoken"
@@ -130,9 +128,10 @@ func (n *node) signed(t *testing.T, content func(keyID string) any) signed.Envel
 }
 
 // deliver records a signed Revision and assigns it to every Node of the
-// Cluster at once.
-func (n *node) deliver(t *testing.T, epoch, seq uint64) controlstore.Digest {
+// Cluster at once, as the first assignment of the storeEpoch.
+func (n *node) deliver(t *testing.T, epoch uint64) controlstore.Digest {
 	t.Helper()
+	const seq = 1
 	o := controlstore.Object{
 		Kind: controlstore.KindRevision, Format: canonical.Format,
 		Data: []byte(`{"format":"` + canonical.Format + `","resources":[{"kind":"Upstream","metadata":{"name":"cart"},"spec":{"endpoints":[{"address":"cart:80"}]}}]}`),
@@ -158,33 +157,6 @@ func (n *node) deliver(t *testing.T, epoch, seq uint64) controlstore.Digest {
 	return d
 }
 
-// follower starts a second replica that has joined n and votes, whose
-// configuration file holds extra too.
-func (h *harness) follower(t *testing.T, n *node, extra ...string) *node {
-	t.Helper()
-	tok, err := n.r.joiner.Mint(t.Context(), join.MintOptions{Peer: n.advertise()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	other := h.newNode(strings.Join(extra, ""))
-	res, err := join.Client{Clock: h.clk}.JoinDir(t.Context(), replicadir.Dir{Root: other.dir}, tok.String(), "", other.advertise())
-	if err != nil {
-		t.Fatal(err)
-	}
-	other.start()
-	waitFor(t, "the joined replica to vote and hold its certificates", func() bool {
-		h.walk(raft.ReportInterval)
-		voter := false
-		_ = n.r.store.View(func(v controlstore.View) {
-			for _, m := range v.Members() {
-				voter = voter || (string(m.ServerID) == res.ServerID && m.Voter)
-			}
-		})
-		return voter && other.issued()
-	})
-	return other
-}
-
 // gateway is a Node a test plays.
 type gateway struct {
 	t   *testing.T
@@ -192,10 +164,13 @@ type gateway struct {
 	id  string
 	key *ecdsa.PrivateKey
 	// pin is the fingerprint of the server CA its token pins.
-	pin  string
-	res  *controlv1.EnrollResponse
-	cert *tls.Certificate
-	set  signed.AnchorSet
+	pin string
+	// wants is the Cluster that it wants the certificate of a regional relay to
+	// name, "" for its own.
+	wants string
+	res   *controlv1.EnrollResponse
+	cert  *tls.Certificate
+	set   signed.AnchorSet
 	// active is the Revision it runs, by the assignment fence.
 	active controlstore.Digest
 	fence  controlstore.Fence
@@ -207,13 +182,17 @@ type gateway struct {
 	retired []signed.Envelope
 }
 
+// cluster returns the Cluster that the certificate of a regional relay has to
+// name, "" while only Ruralz Control knows the Node's own.
+func (g *gateway) cluster() string { return cmp.Or(g.wants, g.res.GetCluster()) }
+
 // client returns the Node's client of a replica's 8091, which pins the
 // server CA and offers the certificate once there is one.
 func (g *gateway) client(n *node) *controlstream.Client {
 	g.t.Helper()
-	at := n.r.lns[1].Addr()
+	at := n.r.lns[PortStream].Addr()
 	o := controlstream.ClientOptions{
-		Address: net.JoinHostPort(n.host(), strconv.Itoa(PortStream)), ServerCAs: func() []string { return []string{g.pin} }, Clock: g.h.clk,
+		Address: net.JoinHostPort(n.host(), strconv.Itoa(PortStream)), ServerCAs: func() []string { return []string{g.pin} }, Cluster: g.cluster, Clock: g.h.clk,
 		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, at.Network(), at.String())
 		},
@@ -262,7 +241,7 @@ func (g *gateway) enroll(n *node, token string) (*controlv1.EnrollResponse, erro
 
 // enroll has a new Node enroll at a replica with a token and its pins, and
 // checks what the enrollment gives it as a Node does, which asks again while no
-// replica leads.
+// replica leads. A minted token says its Cluster, and a service account's is for shop.
 func (h *harness) enroll(t *testing.T, n *node, token string, pins enrollcred.Pins) *gateway {
 	t.Helper()
 	g := h.newGateway(t, pins.ServerCA)
@@ -274,8 +253,12 @@ func (h *harness) enroll(t *testing.T, n *node, token string, pins enrollcred.Pi
 	if err != nil {
 		t.Fatalf("enroll: %v", err)
 	}
-	if g.res.GetCluster() != shop || g.res.GetEnvironment() != production {
-		t.Errorf("enrolled into %s of %s", g.res.GetCluster(), g.res.GetEnvironment())
+	cluster, environment := shop, production
+	if tok, err := enrolltoken.Parse(token); err == nil && tok.Cluster == lab {
+		cluster, environment = lab, "test"
+	}
+	if g.res.GetCluster() != cluster || g.res.GetEnvironment() != environment {
+		t.Errorf("enrolled into %s of %s, want %s of %s", g.res.GetCluster(), g.res.GetEnvironment(), cluster, environment)
 	}
 	root, err := signed.ParsePublicKey(g.res.GetTrustRoot())
 	if err != nil {
@@ -508,10 +491,16 @@ func (c *apiClient) waitNode(id, what string, auth map[string]string, cond func(
 	})
 }
 
-// mint mints an Enrollment token for the Cluster through the REST API.
+// mint mints an Enrollment token for the Cluster shop through the REST API.
 func (c *apiClient) mint(auth map[string]string) string {
 	c.t.Helper()
-	rep := c.call(http.MethodPost, "/api/v1/enrollment-tokens", map[string]string{"cluster": shop}, auth)
+	return c.mintFor(auth, shop)
+}
+
+// mintFor mints an Enrollment token for a Cluster.
+func (c *apiClient) mintFor(auth map[string]string, cluster string) string {
+	c.t.Helper()
+	rep := c.call(http.MethodPost, "/api/v1/enrollment-tokens", map[string]string{"cluster": cluster}, auth)
 	if rep.status != http.StatusCreated {
 		c.t.Fatalf("mint = %d %s", rep.status, rep.body)
 	}
@@ -545,7 +534,7 @@ func TestNodeLifecycle(t *testing.T) {
 	epoch := n.openEpoch(t)
 	g := h.enrolled(t, n, b.c.mint(auth))
 	s := g.open(n)
-	digest := n.deliver(t, epoch, 1)
+	digest := n.deliver(t, epoch)
 	g.accept(s, digest)
 	b.c.waitNode(g.id, "the Ack to reach the leader", auth, func(a nodeAnswer) bool {
 		return a.State == "connected" && a.Status.Delivery == "settled" && a.Status.Acked.Digest == digest.String() && a.Status.Acked.AssignmentSeq == 1 && a.Status.Replica == n.r.id
@@ -671,9 +660,9 @@ func TestNodesOnAFollower(t *testing.T) {
 	auth := bearer(b.adminToken)
 	n1.defineShop(t)
 	epoch := n1.openEpoch(t)
-	digest := n1.deliver(t, epoch, 1)
-	n2 := h.follower(t, n1)
-	h.follower(t, n1)
+	digest := n1.deliver(t, epoch)
+	n2 := h.joined(t, n1, "")
+	h.joined(t, n1, "")
 	c2 := n2.client(t)
 	// A replica whose Control Store received the Node CA after it started
 	// takes it with the first handshake.

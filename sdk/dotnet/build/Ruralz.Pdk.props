@@ -1,0 +1,28 @@
+<!-- Copyright 2027 Revington -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+<!--
+  The defaults of a Plugin's project, each of which the project or a
+  Directory.Build.props above it may set otherwise
+  (docs/architecture/05-wasm-plugin-system.md, "C# PDK").
+-->
+<Project>
+  <PropertyGroup>
+    <!--
+      The size of a heap segment in bytes, a power of two of at least 4 MiB. The
+      garbage collector starts with three and takes more only where a collection
+      frees too little, so at 4 MiB an instance stays within the default
+      limits.memoryBytes of a Plugin; at the runtime's own size it does not start.
+    -->
+    <RuralzHeapSegmentSize Condition="'$(RuralzHeapSegmentSize)' == ''">4194304</RuralzHeapSegmentSize>
+    <!-- A module is loaded and compiled whole by every Node. -->
+    <OptimizationPreference Condition="'$(OptimizationPreference)' == ''">Size</OptimizationPreference>
+    <StackTraceSupport Condition="'$(StackTraceSupport)' == ''">false</StackTraceSupport>
+    <EventSourceSupport Condition="'$(EventSourceSupport)' == ''">false</EventSourceSupport>
+    <!-- A sandbox has no culture and no time zone: both would only add their data. -->
+    <InvariantGlobalization Condition="'$(InvariantGlobalization)' == ''">true</InvariantGlobalization>
+    <InvariantTimezone Condition="'$(InvariantTimezone)' == ''">true</InvariantTimezone>
+    <!-- The same sources give the same module at every commit. -->
+    <IncludeSourceRevisionInInformationalVersion Condition="'$(IncludeSourceRevisionInInformationalVersion)' == ''">false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+</Project>

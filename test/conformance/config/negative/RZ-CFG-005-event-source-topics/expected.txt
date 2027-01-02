@@ -1,0 +1,3 @@
+ruralz.yaml:13:28 error RZ-CFG-005 Gateway/edge spec.eventSources[name=orders].topics[item=orders.created]: topics "orders.created" and "orders.>" of event source "orders" can be for one message (name each message once) ("orders.>" set in ruralz.yaml:13:16)
+ruralz.yaml:13:62 error RZ-CFG-005 Gateway/edge spec.eventSources[name=orders].topics[item=returns.7.*]: topics "returns.7.*" and "returns.*.eu" of event source "orders" can be for one message (name each message once) ("returns.*.eu" set in ruralz.yaml:13:46)
+ruralz.yaml:13:77 error RZ-CFG-005 Gateway/edge spec.eventSources[name=orders].topics[item=stock.a*]: topics "stock.a*" of event source "orders": in a subject of NATS * stands for one whole token, and > for all tokens at the end

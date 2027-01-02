@@ -1,0 +1,31 @@
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: a-misspelled}
+spec:
+  match: {topic: "orders.{"}
+  eventSources: [order]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: b-of-another-kind}
+spec:
+  match: {topic: "stock.{event}"}
+  eventSources: [stock, devices]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: c-as-a-listener}
+spec:
+  match: {topic: "devices/{device}"}
+  listeners: [devices, orders]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: d-none-alike}
+spec:
+  match: {topic: "payments.{event}"}
+  eventSources: [a-long-way-from-any-name, orders]
+  upstreams: [{name: orders}]

@@ -13,21 +13,34 @@
 //
 //   - RZ-CFG-009: every x-ruralz-ref field names a resource of the kind
 //     it implies; a name another kind holds is a wrong-kind target. A
-//     Route's spec.listeners name listeners of the Gateway, and a quota or
-//     ai.token-budget config.consumerQuota names a quota some Consumer
-//     defines with unit requests, or tokens or currency.
+//     Route's spec.listeners and spec.eventSources name listeners and event
+//     sources of the Gateway, and a quota or ai.token-budget
+//     config.consumerQuota names a quota some Consumer defines with unit
+//     requests, or tokens or currency.
 //   - RZ-CFG-005, rules the schema cannot state that a Node would
 //     otherwise refuse or ignore at activation: listener ports distinct
-//     and apart from the admin port; an https listener with tls and a
-//     certificate, and no tls on an http listener; http3 on an https
-//     listener only, and http3AdvertisedPort beside it; a set
-//     limits.maxChunkBytes of at least 32 KiB and within the share of
-//     limits.maxBufferedBytes that streams may hold; listener hostnames and
-//     Route match.hosts in the exact or one leading "*." form; exactly one
+//     and apart from the admin port; an https or mqtts listener with tls
+//     and a certificate, and no tls on an http or mqtt one; http3 on an
+//     https listener only, and http3AdvertisedPort beside it; mqtt on no
+//     http or https listener, and no hostnames, http3 and
+//     http3AdvertisedPort on the other two, whose maxKeepAlive is in whole
+//     seconds from 1s to 65535s, and no auth.mtls that signs devices in
+//     without TLS; a set limits.maxChunkBytes of at least 32 KiB and within
+//     the share of limits.maxBufferedBytes that streams may hold; listener
+//     hostnames and Route match.hosts in the exact or one leading "*." form;
+//     a match.topic in the form by which the Router compares levels
+//     (internal/routematch), which a message of its protocol can have
+//     (internal/brokermsg), beside headers and when alone; eventSources or
+//     listeners on such a Route, never both, and no eventSources on any
+//     other; event sources with one separator between levels, listeners that
+//     take what the Route matches, messages or requests, and at least one of
+//     them; exactly one
 //     answer to a Route's requests, of upstreams, composition, redirect,
 //     graphql.supergraph and an ai.mcp Policy it attaches; one protocol
 //     across upstreams, an ai Upstream as the only entry, and steps to http
-//     and ai Upstreams; match.grpc with grpc or http upstreams only,
+//     and ai Upstreams; for messages only http, kafka, nats and mqtt upstreams
+//     and steps to http ones, and no redirect and no graphql; match.grpc with
+//     grpc or http upstreams only,
 //     match.graphql on no Route of gRPC calls or WebSocket sessions, and
 //     graphql.operation to a supergraph or graphql upstreams, its target a
 //     dot path;
@@ -50,10 +63,23 @@
 //     or #, and a prefix only on a Route matching a path prefix; an
 //     Upstream Endpoint source, and Endpoint
 //     addresses and dns discovery as internal/netaddr parses them for the
-//     Upstream layer; the Upstream fields only some protocols use, and an
+//     Upstream layer; retries whose backoff, budget and hedgeDelay can do what
+//     they say; the Upstream fields only some protocols use, and an
 //     httpVersion its protocol and tls allow; websocket.claims and
 //     websocket.subprotocols beside mode multiplex only, each of the latter a
-//     token that a client may offer; a Policy filterClass the
+//     token that a client may offer; messaging on a kafka, nats or mqtt
+//     Upstream only, which has endpoints and sets nothing that its client does
+//     itself, with fields that its protocol has a use for, a topic and header
+//     names that its messages can have (internal/brokermsg), credentials by
+//     which a Node signs in to its brokers, and a topic or topicExpression where
+//     a Route publishes to it; event sources that each have a name no listener
+//     has, a Route that names them, a kafka, nats or mqtt Upstream, fields and
+//     topics that its protocol has, at most 1,000 of them for a group of nats or
+//     mqtt and no two for one message, messages that no other source of the group
+//     takes, a broker Upstream with a topic for their dead letters that they do
+//     not read themselves, and for the kafka ones together at most a quarter of
+//     limits.maxBufferedBytes; a Plugin rootId beside abi proxy-wasm only, which
+//     is a root ID (internal/pluginhost/proxywasm); a Policy filterClass the
 //     registry accepts; a Consumer quota window of at least 1s in whole
 //     seconds and an amount a budget can count (internal/ai/price); the
 //     file of pinned content as a path below the Bundle root; the
@@ -74,6 +100,9 @@
 //     descriptors that are a file; or, for a Route with a fixed GraphQL operation,
 //     variables whose expressions name all that they read of the query and, without
 //     a body schema, of the body (internal/graphql/restparam), no two under one name.
+//   - RZ-CFG-020: an mqtt.authentication that names a Policy of another type
+//     than auth.jwt, auth.api-key, auth.basic and auth.mtls. Stage I raises
+//     the code for a Policy at a scope.
 //   - RZ-CFG-034: an AIModel without limits.maxOutputTokens and with a
 //     candidate of dialect anthropic behind an ai Upstream with ai.surface
 //     openai, the default.
@@ -90,9 +119,9 @@
 //     candidate or of an ai.semantic-cache or ai.guardrail Policy in the
 //     effective chain of a Route that reaches the model, that processes
 //     data in none of them.
-//   - RZ-CFG-060: an ai.mcp tool whose Route a request cannot match on its
-//     host, path and method alone, that is not on every listener of the MCP
-//     Route, whose host the hostnames of one leave out, or that neither http
+//   - RZ-CFG-060: an ai.mcp tool whose Route takes messages, or that a request
+//     cannot match on its host, path and method alone, that is not on every
+//     listener of the MCP Route, whose host the hostnames of one leave out, or that neither http
 //     or grpc Upstreams, nor a composition, nor a fixed GraphQL operation answer;
 //     one of a Route that transcodes whose requests no google.api.http rule takes,
 //     or the rule of a method that streams or that takes no JSON object; and one of a
@@ -116,6 +145,8 @@
 //     x-ruralz-key declarations that name a JWA algorithm the host offers
 //     with operations its keys support, and x-ruralz-validations where
 //     the host runs them.
+//   - RZ-CFG-037: an Upstream with messaging.credentials, without tls and with
+//     an Endpoint that is no address of the loopback interface.
 //   - RZ-CFG-012: a literal in a plugin Policy config field its Plugin's
 //     configSchema marks x-ruralz-secret or x-ruralz-key
 //     (internal/pluginhost/configschema).
@@ -125,8 +156,8 @@
 //   - The injected offline check of each Policy type (Options.Checks),
 //     such as RZ-CFG-037 for a jwksUrl or tokenUrl that is not https. The
 //     checks of auth.upstream-sigv4 and auth.upstream-oauth2 hold the
-//     credentials of an AIProvider, which share their fields, to the same
-//     rules.
+//     credentials of an AIProvider and the messaging.credentials of an
+//     Upstream, which share their fields, to the same rules.
 //
 // Then across resources, in the calling goroutine:
 //
@@ -135,7 +166,7 @@
 //   - RZ-CFG-021: a Plugin's configSchema that compiles, and the config
 //     of each plugin Policy that satisfies it (Options.ConfigSchemas).
 //   - RZ-CFG-023: two Routes with equal routematch.MatchKey on a common
-//     listener.
+//     listener or event source.
 //   - RZ-CFG-041: one secret used with two destinations.
 //   - RZ-CFG-052: Plugin pools that can never fit the Node Plugin memory
 //     cap: a limits.memoryBytes above its pool's share, or warm minimums,
@@ -164,7 +195,10 @@
 // credentials; the origin of the base URL, authored or the dialect's
 // (internal/ai/provider), for an AIProvider's apiKey and sigv4
 // sessionToken; the Upstreams that attach its Policy for an
-// auth.upstream-sigv4 sessionToken; hub.DestinationStateStore for
+// auth.upstream-sigv4 sessionToken; the brokers of its Upstream for the
+// password, the token and the sigv4 sessionToken of messaging.credentials, and
+// the origin of the tokenUrl for the secrets of its oauth2;
+// hub.DestinationStateStore for
 // stateStore.url and stateStore.cache.url; hub.DestinationLocal for
 // everything else.
 //

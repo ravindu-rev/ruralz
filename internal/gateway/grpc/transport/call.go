@@ -236,16 +236,10 @@ func (p *Pool) RoundTrip(req *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 		c := p.begin(ctx, g, spec, req, md)
-		var resp *http.Response
-		if streamed {
-			resp, err = c.duplex(up, &hk) //nolint:contextcheck // begin derives the context of c from ctx.
-		} else {
-			resp, err = c.unary(msg) //nolint:contextcheck // begin derives the context of c from ctx.
-		}
+		resp, err := c.send(up, msg, &hk) //nolint:contextcheck // begin derives the context of c from ctx.
 		if err == nil {
 			return resp, nil
 		}
-		c.finish()
 		if ctx.Err() != nil {
 			// Whoever made the call ended it, which says nothing about the connection:
 			// the call may just not have left grpc-go's buffer yet.
@@ -317,6 +311,21 @@ func (p *Pool) begin(ctx context.Context, g grant, spec *Call, req *http.Request
 	c.Context, c.cancel = context.WithCancelCause(metadata.NewOutgoingContext(ctx, md))
 	c.in.limit = max(spec.MaxMessage, 0)
 	return c
+}
+
+// send sends the messages of up, or msg for a unary call, and returns the response. The
+// call keeps its place on the connection for a response alone: it is over with an error
+// and with a panic.
+func (c *call) send(up Uplink, msg []byte, hk *hooks) (resp *http.Response, err error) {
+	defer func() {
+		if resp == nil {
+			c.finish()
+		}
+	}()
+	if up != nil {
+		return c.duplex(up, hk)
+	}
+	return c.unary(msg)
 }
 
 // finish ends whatever is left of the call and gives its place back, behind the goodbye

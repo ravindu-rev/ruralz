@@ -1,0 +1,78 @@
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: to-kafka}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}], messaging: {topicExpression: 'request.pathParams.event'}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: to-nats}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], messaging: {topic: done}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: to-mqtt}
+spec: {protocol: mqtt, endpoints: [{address: "mqtt.shop.svc:1883"}], messaging: {topic: done}}
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: literal}
+spec:
+  match: {topic: orders.created}
+  eventSources: [orders]
+  upstreams: [{name: orders}]
+  mirrors: [{upstream: inventory}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: named}
+spec:
+  match: {topic: "orders.{event}"}
+  eventSources: [orders, refunds]
+  upstreams: [{name: to-kafka}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: rest}
+spec:
+  match: {topic: "{all...}"}
+  eventSources: [orders, stock]
+  upstreams: [{name: to-nats}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: empty-levels}
+spec:
+  match: {topic: "/meters//{meter}/"}
+  eventSources: [meters]
+  upstreams: [{name: to-mqtt}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: words-of-any-language}
+spec:
+  match: {topic: "zähler/100%/{meter}"}
+  eventSources: [meters]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: longest-of-kafka}
+spec:
+  match: {topic: "ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo.{event}"}
+  eventSources: [refunds]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: devices}
+spec:
+  match: {topic: "devices/{device}/telemetry"}
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: composed}
+spec:
+  match: {topic: "devices/{device}/orders"}
+  listeners: [devices, devices-tls]
+  composition: {mode: aggregate, steps: [{name: order, upstream: orders, pathExpression: "\"/orders/\" + request.pathParams.device"}, {name: stock, upstream: inventory, path: /stock}]}

@@ -19,7 +19,10 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/h3"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/health"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/sockbuf"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -174,6 +177,7 @@ func newPool(rt *runtime, st *epState, e *tlsEntry) *pool {
 			PrefaceTimeout: e.conn.connect,
 			IdleTimeout:    IdleConnTimeout,
 			MaxHeaderBytes: MaxResponseHeaderBytes,
+			Fault:          p.broke,
 		})
 	case e.version == v1alpha1.UpstreamHTTPVersionHTTP3:
 		p.tr = h3.NewPool(h3.Options{
@@ -181,6 +185,7 @@ func newPool(rt *runtime, st *epState, e *tlsEntry) *pool {
 			Dial:        p.dialQUIC,
 			Track:       func(c net.Conn) net.Conn { return p.track(c) },
 			IdleTimeout: IdleConnTimeout,
+			Fault:       p.broke,
 		})
 	default:
 		p.tr = p.transport()
@@ -200,7 +205,7 @@ func (p *pool) transport() *http.Transport {
 	e := p.entry
 	var protos http.Protocols
 	tr := &http.Transport{
-		DialContext:            p.dial,
+		DialContext:            p.opening(p.dial),
 		DisableCompression:     true,
 		MaxIdleConnsPerHost:    max(e.maxConns, 1),
 		IdleConnTimeout:        IdleConnTimeout,
@@ -217,16 +222,34 @@ func (p *pool) transport() *http.Transport {
 	switch {
 	case e.version == v1alpha1.UpstreamHTTPVersionH2C:
 		protos.SetUnencryptedHTTP2(true)
-		tr.DialContext = p.dialH2C
+		tr.DialContext = p.opening(p.dialH2C)
 	case e.cfg != nil:
 		protos.SetHTTP1(true)
 		protos.SetHTTP2(!e.http1)
-		tr.DialTLSContext = p.dialTLS
+		tr.DialTLSContext = p.opening(p.dialTLS)
 	default:
 		protos.SetHTTP1(true)
-		tr.DialContext = p.dialHTTP1
+		tr.DialContext = p.opening(p.dialHTTP1)
 	}
 	return tr
+}
+
+// opening returns dial for net/http, which opens a connection on a goroutine of its
+// own for whichever request comes first. A panic in there is a dial that failed, and
+// the log has it (docs/architecture/03-data-plane.md "Goroutines").
+func (p *pool) opening(dial discovery.DialFunc) discovery.DialFunc {
+	return func(ctx context.Context, network, addr string) (c net.Conn, err error) {
+		defer goroutine.Catch(func(f goroutine.Fault) {
+			p.broke(f)
+			c, err = nil, &dialError{err: errFault}
+		})
+		return dial(ctx, network, addr)
+	}
+}
+
+// broke logs a panic on a goroutine of a connection, which ends that connection alone.
+func (p *pool) broke(f goroutine.Fault) {
+	p.rt.m.log.Error("Upstream connection panic recovered", append([]any{catalog.KeyUpstream, p.rt.name}, faultlog.Attrs(f)...)...)
 }
 
 // take holds the pool for an attempt, until done; false once the pool is
@@ -342,6 +365,9 @@ func (p *pool) dialTLS(ctx context.Context, network, addr string) (net.Conn, err
 // errNoH2 is a TLS server of a grpc Upstream that did not agree on HTTP/2.
 var errNoH2 = errors.New("the server did not negotiate HTTP/2")
 
+// errFault is why a connection did not open when the Node itself failed.
+var errFault = errors.New("a fault of the Node")
+
 // dialGRPC opens a connection of a grpc Upstream: HTTP/2 with prior knowledge in
 // cleartext, and over TLS the protocol the server must agree on in the
 // handshake.
@@ -370,6 +396,12 @@ func (p *pool) dialSecure(ctx context.Context, network, addr string, protos ...s
 	if err != nil {
 		return nil, err
 	}
+	secured := false
+	defer func() {
+		if !secured {
+			_ = raw.Close()
+		}
+	}()
 	cfg := p.entry.cfg.ForHost(p.st.net.Load().host)
 	cfg.NextProtos = protos
 	if p.entry.http1 {
@@ -382,12 +414,12 @@ func (p *pool) dialSecure(ctx context.Context, network, addr string, protos ...s
 	err = tc.HandshakeContext(hctx)
 	t.Stop()
 	if err != nil {
-		_ = raw.Close()
 		if errors.Is(context.Cause(hctx), errHandshakeTimeout) {
 			err = fmt.Errorf("%w: %w", errHandshakeTimeout, err)
 		}
 		return nil, &handshakeError{err: err}
 	}
+	secured = true
 	return tc, nil
 }
 

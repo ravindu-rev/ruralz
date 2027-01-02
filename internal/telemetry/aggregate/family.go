@@ -46,7 +46,7 @@ const (
 	// layoutListenerRequests: protocol x status_class x origin behind one
 	// ListenerRequests handle.
 	layoutListenerRequests
-	// layoutAttempts: five status classes with error="none" plus the four
+	// layoutAttempts: five status classes with error="none" plus the other
 	// errors with status_class="5xx".
 	layoutAttempts
 	// layoutResultCode: the first result value without a code, the second
@@ -80,6 +80,7 @@ const (
 const (
 	labelPhase       = "phase"
 	labelListener    = "listener"
+	labelProtocol    = "protocol"
 	labelStatusClass = "status_class"
 	labelError       = "error"
 	labelCode        = "code"
@@ -169,6 +170,9 @@ type family struct {
 	layout layout
 	hist   bool
 	gauge  bool
+	// optional is set for a gauge whose label sets are exported only while they have a
+	// value (emit.OptionalGauge).
+	optional bool
 	// labels are the labels a group's label sets have in common, which lead
 	// the family's: those that name the listener or the resources they
 	// belong to, one of keyLabels. A Node-wide family has none.
@@ -182,7 +186,11 @@ type family struct {
 	// layoutStatus, layoutListenerRequests), in catalog order.
 	enums []catalog.Label
 	// n is the number of fixed label sets per group.
-	n      int
+	n int
+	// kinds are the label sets that a listener of each kind has of a listener
+	// family, and byKind says that they differ.
+	kinds  [numListenerKinds]listenerSets
+	byKind bool
 	bounds *histBounds
 	// result is the result enumeration of layoutResultCode families.
 	result []string
@@ -321,6 +329,9 @@ func specialLayout(name string) (layout, bool) {
 	}
 }
 
+// isOptional reports whether a gauge has a series only while somebody knows its value.
+func isOptional(name string) bool { return name == catalog.IngressLagMessages }
+
 // keyLabels returns the lists of labels that the families of a role can
 // start with, the longest first: what the label sets of a group have in
 // common.
@@ -381,6 +392,7 @@ func newFamily(idx int, c catalog.Family) (*family, error) {
 		cat:      c,
 		hist:     c.Kind == catalog.Histogram,
 		gauge:    c.Kind == catalog.Gauge,
+		optional: isOptional(c.Name),
 		groups:   make(map[groupKey]*group),
 		overflow: make(map[groupKey]*group),
 	}
@@ -441,7 +453,135 @@ func newFamily(idx int, c catalog.Family) (*family, error) {
 	if isSpecial {
 		f.layout = special
 	}
-	return f, f.checkLayout()
+	if err := f.checkLayout(); err != nil {
+		return nil, err
+	}
+	if f.role == roleListener {
+		for k := range numListenerKinds {
+			f.kinds[k] = f.listenerSets(k)
+			f.byKind = f.byKind || f.kinds[k].lacks != nil
+		}
+	}
+	return f, nil
+}
+
+// listenerKind tells the listeners of a Shape apart by the label sets that they
+// have.
+type listenerKind int8
+
+const (
+	// requestListener is an http or https listener.
+	requestListener listenerKind = iota
+	// deviceListener is an mqtt or mqtts listener (emit.Shape.DeviceListeners).
+	deviceListener
+	// kafkaSource, natsSource and mqttSource are event sources
+	// (emit.Shape.EventSources), by the protocol of their messages.
+	kafkaSource
+	natsSource
+	mqttSource
+	numListenerKinds
+)
+
+// sourceKind returns the kind of an event source whose messages have protocol, an
+// index of emit, and false for a protocol that no broker speaks.
+func sourceKind(protocol int) (listenerKind, bool) {
+	switch protocol {
+	case emit.ProtoKafka:
+		return kafkaSource, true
+	case emit.ProtoNATS:
+		return natsSource, true
+	case emit.ProtoMQTT:
+		return mqttSource, true
+	default:
+		return requestListener, false
+	}
+}
+
+// isSource reports whether k is an event source.
+func (k listenerKind) isSource() bool { return k == kafkaSource || k == natsSource || k == mqttSource }
+
+// results returns how a message may end that comes in at a listener of kind k, some of
+// catalog.IngressResults.
+func (k listenerKind) results() []string {
+	switch {
+	case k == deviceListener:
+		return catalog.DeviceResults()
+	case k.isSource():
+		return catalog.EventSourceResults()
+	default:
+		return nil
+	}
+}
+
+// messages returns the protocol value of the messages that a listener of kind k
+// takes, "" for one that takes requests.
+func (k listenerKind) messages() string {
+	switch k {
+	case deviceListener, mqttSource:
+		return catalog.ProtocolMQTT
+	case kafkaSource:
+		return catalog.ProtocolKafka
+	case natsSource:
+		return catalog.ProtocolNATS
+	default:
+		return ""
+	}
+}
+
+// listenerSets are the label sets that a listener has of a family: n of them.
+// lacks marks the others, nil where it has all.
+type listenerSets struct {
+	n     int
+	lacks []bool
+}
+
+// listenerSets returns the label sets that a listener of kind k has of f.
+func (f *family) listenerSets(k listenerKind) listenerSets {
+	s := listenerSets{n: f.n}
+	for i := range f.n {
+		if k.has(f, i) {
+			continue
+		}
+		if s.lacks == nil {
+			s.lacks = make([]bool, f.n)
+		}
+		s.lacks[i] = true
+		s.n--
+	}
+	return s
+}
+
+// has reports whether a listener of kind k has label set i of family f. What
+// devices do is that of a device listener alone, the messages that wait or stop their
+// source are those of an event source, and that has no connections of clients. What takes
+// messages has the protocol of these, and every other listener has those of no message.
+// The messages of devices do not end as those of an event source do.
+func (k listenerKind) has(f *family, i int) bool {
+	switch f.cat.Name {
+	case catalog.MQTTConnections, catalog.MQTTConnectsTotal, catalog.MQTTDisconnectsTotal:
+		return k == deviceListener
+	case catalog.IngressLagMessages, catalog.IngressHoldsTotal, catalog.IngressHeldMessages, catalog.IngressPausedPartitions, catalog.IngressHoldExpiriesTotal:
+		if !k.isSource() {
+			return false
+		}
+	case catalog.ListenerOpenConnections, catalog.ListenerConnectionsTotal, catalog.ListenerTLSHandshakeDurationSeconds:
+		if k.isSource() {
+			return false
+		}
+	}
+	for e, v := range f.labelValues(i) {
+		switch f.enums[e].Name {
+		case labelProtocol:
+			if message := v == catalog.ProtocolMQTT || v == catalog.ProtocolKafka || v == catalog.ProtocolNATS; message && v != k.messages() || !message && k != requestListener {
+				return false
+			}
+		case labelResult:
+			if f.cat.Name == catalog.IngressMessagesTotal && !slices.Contains(k.results(), v) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // checkLayout verifies the label shapes the special layouts rely on.

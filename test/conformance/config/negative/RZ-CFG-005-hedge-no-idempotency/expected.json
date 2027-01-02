@@ -1,0 +1,28 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 26,
+    "column": 17,
+    "resource": {
+      "kind": "Upstream",
+      "name": "orders"
+    },
+    "path": [
+      "spec",
+      "retries",
+      "hedgeDelay"
+    ],
+    "message": "no unary method in the descriptors declares an idempotency_level, so no call would be hedged",
+    "hint": "give the methods that a server may get twice at the same time an idempotency_level of NO_SIDE_EFFECTS or IDEMPOTENT",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 23,
+        "column": 7,
+        "message": "descriptors pinned in"
+      }
+    ]
+  }
+]

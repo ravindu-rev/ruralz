@@ -4,6 +4,7 @@
 package main
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -62,12 +63,17 @@ func TestApplySpec(t *testing.T) {
 		".keyed null", ".keyed[].free whole", ".keyedInOrder null", ".keyedInOrder[].free whole", ".map null", ".maps null", ".maps{} null",
 		".objects null", ".objects{} whole", ".open whole",
 	}
+	free := slices.Concat([]string{".demanded whole", ".demandedKeyed null", ".demandedMap null"}, marked)
+	const some = `[{"required": ["demanded"]}, {"required": ["demandedMap"]}]`
 	for _, tc := range []struct {
 		name, required string
 		want           []string
 	}{
 		{"a spec that requires fields", `"required": ["demanded", "demandedKeyed", "demandedMap"], `, marked},
-		{"a spec that requires none", ``, slices.Concat([]string{" null", ".demanded whole", ".demandedKeyed null", ".demandedMap null"}, marked)},
+		{"a spec that requires none", ``, slices.Concat([]string{" null"}, free)},
+		{"a spec that requires one or more of several", `"allOf": [{"anyOf": ` + some + `}], `, free},
+		{"a spec that requires one of several", `"allOf": [{"oneOf": ` + some + `}], `, free},
+		{"a spec that takes one of several, or none", `"allOf": [{"not": {"required": ["demanded", "demandedMap"]}}], `, slices.Concat([]string{" null"}, free)},
 	} {
 		out, _, err := lowerNode(t, defs, `{"type": "object", "additionalProperties": false, `+tc.required+fields+`}`)
 		if err != nil {
@@ -128,8 +134,9 @@ func TestApplySpecRequiredField(t *testing.T) {
 //
 //   - an object has a required field that stays,
 //   - a list with a key and a map may be null, and nothing else may, but for
-//     the spec of a kind that requires no field.
+//     the spec of a kind that requires no field and none of several.
 func TestCRDsKeepWhatIsApplied(t *testing.T) {
+	oneOfSeveral := regexp.MustCompile(`^has\(self\.\w+\)( \|\| has\(self\.\w+\))+$`)
 	whole, null := map[string][]string{}, map[string][]string{}
 	eachCRD(t, func(t *testing.T, kind string, versions []string, doc map[string]any) {
 		for version, schema := range openAPISchemas(t, doc, versions) {
@@ -140,6 +147,10 @@ func TestCRDsKeepWhatIsApplied(t *testing.T) {
 				values, isMap := n["additionalProperties"].(map[string]any)
 				list, object, spec := n["x-kubernetes-list-type"], n["type"] == "object" && !isMap, at == kind+".spec"
 				demands := len(stringList(n["required"])) > 0
+				for _, rule := range asList(n["x-kubernetes-validations"]) {
+					text, _ := rule.(map[string]any)["rule"].(string)
+					demands = demands || spec && oneOfSeveral.MatchString(text)
+				}
 				if n["x-kubernetes-map-type"] != nil {
 					whole[version] = append(whole[version], at)
 				}
@@ -187,14 +198,18 @@ func TestCRDsKeepWhatIsApplied(t *testing.T) {
 				t.Errorf("%s: %s is not replaced whole, only %v are", version, at, whole[version])
 			}
 		}
-		// Lists with a key, maps and the one spec that requires no field.
+		// Lists with a key, maps and the one spec that may be empty.
 		for _, at := range []string{
 			"Route.spec.upstreams", "AIProvider.spec.pricing.models", "Environment.spec.variables", "Route.spec.composition.steps[].rename",
-			"Environment.spec",
+			"Environment.spec", "Gateway.spec.listeners",
 		} {
 			if !slices.Contains(null[version], at) {
 				t.Errorf("%s: %s takes no null, only %v do", version, at, null[version])
 			}
+		}
+		// A Gateway has listeners, event sources or both.
+		if slices.Contains(null[version], "Gateway.spec") {
+			t.Errorf("%s: Gateway.spec takes null, and a Gateway without a listener and without an event source is none", version)
 		}
 	}
 }

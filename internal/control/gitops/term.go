@@ -23,6 +23,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -47,8 +49,10 @@ const controlDirectory = "control"
 // term is the work of one leader term. Only its loop uses it.
 type term struct {
 	c *Controller
-	// polls stop the fetches of a tracked branch and wait for their end.
-	polls map[config.Repository]func()
+	// polling fetches the tracked branches, each on a goroutine of its own;
+	// polls stop the fetches of one and wait for their end.
+	polling *goroutine.Group
+	polls   map[config.Repository]func()
 
 	// cfg and trust are what the last pass applied, and round counts the
 	// changes of them.
@@ -202,6 +206,16 @@ func (t *term) look() (seen, error) {
 	return now, err
 }
 
+// try runs a step of a pass. One that panics has failed; attrs name its work in
+// the log.
+func (t *term) try(ctx context.Context, step func() error, attrs ...any) (err error) {
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		t.c.log.ErrorContext(ctx, "Git source panic recovered", append(attrs, faultlog.Attrs(f)...)...)
+		err = f.Err()
+	})
+	return step()
+}
+
 // pass brings the Control Store to what the configuration and the tracked
 // branches say. Its steps go on after one that failed where they do not
 // need it, and any error makes the whole pass run again.
@@ -214,11 +228,13 @@ func (t *term) pass(ctx context.Context, now seen) error {
 	// Every step sees the same commits, also when a fetch ends meanwhile: an
 	// Environment builds at a commit whose definitions the pass applied.
 	t.at, t.heads, t.made, t.unread = t.c.o.Clock.Now(), t.c.heads(), map[span][]fleet.Author{}, map[config.Repository]string{}
-	errs := []error{t.sources(ctx), t.resign(ctx, now.key)}
-	defined := t.define(ctx)
-	errs = append(errs, defined, t.builds(ctx, now.key != "", defined == nil), t.prune(ctx, now.builds))
+	sources := t.try(ctx, func() error { return t.sources(ctx) })
+	resigned := t.try(ctx, func() error { return t.resign(ctx, now.key) })
+	defined := t.try(ctx, func() error { return t.define(ctx) })
+	built := t.try(ctx, func() error { return t.builds(ctx, now.key != "", defined == nil) })
+	pruned := t.try(ctx, func() error { return t.prune(ctx, now.builds) })
 	t.c.read(t.unread)
-	return errors.Join(errs...)
+	return errors.Join(sources, resigned, defined, built, pruned)
 }
 
 // read records which tips the pass could not read, by their repository.
@@ -252,7 +268,18 @@ func (t *term) configure(ctx context.Context, cfg *config.Config) {
 			delete(t.polls, r)
 		}
 	}
+	t.track(ctx, want)
+	if err := Sweep(c.o.Dir, want); err != nil {
+		c.log.WarnContext(ctx, "old repositories were not deleted", slog.String(catalog.KeyError, err.Error()))
+	}
+}
+
+// track makes want the tracked branches and polls each. It has one fetched at once
+// whose last fetch failed.
+func (t *term) track(ctx context.Context, want []config.Repository) {
+	c := t.c
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	maps.DeleteFunc(c.branches, func(r config.Repository, _ *branch) bool { return !slices.Contains(want, r) })
 	for _, r := range want {
 		b := c.branches[r]
@@ -261,35 +288,24 @@ func (t *term) configure(ctx context.Context, cfg *config.Config) {
 			c.branches[r] = b
 		}
 		if t.polls[r] == nil {
-			t.polls[r] = c.start(ctx, b)
+			t.polls[r] = t.start(ctx, b)
 		} else if b.failure != "" {
 			wake(b.kick)
 		}
 	}
-	c.mu.Unlock()
-	if err := Sweep(c.o.Dir, want); err != nil {
-		c.log.WarnContext(ctx, "old repositories were not deleted", slog.String(catalog.KeyError, err.Error()))
-	}
 }
 
 // start polls a branch and returns what stops it and waits for its end.
-func (c *Controller) start(ctx context.Context, b *branch) func() {
+func (t *term) start(ctx context.Context, b *branch) func() {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
-	go func() {
+	t.polling.Go(func() {
 		defer close(done)
-		c.poll(ctx, b)
-	}()
+		t.c.poll(ctx, b)
+	})
 	return func() {
 		cancel()
 		<-done
-	}
-}
-
-// stop ends every fetch.
-func (t *term) stop() {
-	for _, stop := range t.polls {
-		stop()
 	}
 }
 
@@ -512,7 +528,7 @@ func (t *term) builds(ctx context.Context, signs, defined bool) error {
 		if now.tip == "" {
 			continue
 		}
-		err := t.build(ctx, name, r, now.repo, directory, now.tip)
+		err := t.try(ctx, func() error { return t.build(ctx, name, r, now.repo, directory, now.tip) }, catalog.KeyEnvironment, name)
 		if err == nil {
 			continue
 		}

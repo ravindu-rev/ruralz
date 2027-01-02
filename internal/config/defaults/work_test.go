@@ -20,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -507,6 +508,18 @@ func TestYieldBrackets(t *testing.T) {
 	var d v1alpha1.Duration
 	if err := c.unmarshaler(mustParse(t, `"5s"`), reflect.ValueOf(&d).Elem(), nil); err != nil || w.yields != 2 || w.unmarshals != 1 || d != v1alpha1.Duration(5*time.Second) {
 		t.Errorf("unmarshaler: %v, %d yields, %d calls, %v; want 2 yields around 1 call", err, w.yields, w.unmarshals, d)
+	}
+}
+
+// TestPanicOfTheClock: a panic in the clock of the yield timer goes on in the
+// caller of Run, whether a worker reads it in a resource or between two.
+func TestPanicOfTheClock(t *testing.T) {
+	src := route(`{"match": {}, "timeout": "5s"}`)
+	for _, workers := range []int{1, 3} {
+		goroutinetest.EachUse(t, func(use func()) {
+			s := stageWith(t, Options{Now: func() time.Time { use(); return time.Time{} }, YieldAfter: time.Hour})
+			_, _, _ = s.Run(t.Context(), []*tree.Resource{envelope(mustParse(t, src)), envelope(mustParse(t, src))}, nil, workers)
+		})
 	}
 }
 

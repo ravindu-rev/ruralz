@@ -4,10 +4,12 @@
 package stream
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -18,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
 	"github.com/ravindu-rev/ruralz/internal/nodecert"
+	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -59,8 +62,13 @@ func drain(t *testing.T, l *local, aggregate bool) (reports []report) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(raw) > frame-512 {
-			t.Fatalf("a report of %d bytes with %d Nodes, %d heartbeats and %d events", len(raw), len(b.report.Nodes), len(b.report.Beats), len(b.report.Events))
+		// A replica passes the report of a regional relay on within a message of its own.
+		relayed := must(json.Marshal(controlstore.RelayedRequest{
+			Relay: controlstore.ServerID(newNodeID(t)), Request: controlstore.StatusRequest{Kind: kindReport, Payload: raw},
+		}))(t)
+		whole := must(json.Marshal(controlstore.StatusRequest{Kind: controlstore.StatusRelayed, Payload: relayed}))(t)
+		if len(whole) > frame-512 {
+			t.Fatalf("a report of %d bytes with %d Nodes, %d heartbeats and %d events", len(whole), len(b.report.Nodes), len(b.report.Beats), len(b.report.Events))
 		}
 		l.confirm(b)
 		reports = append(reports, b.report)
@@ -70,13 +78,20 @@ func drain(t *testing.T, l *local, aggregate bool) (reports []report) {
 	}
 }
 
-// TestReportsFitAFrame: whatever the Nodes say, each report fits a
-// status-forwarding message, and together they carry every status, event
-// and heartbeat once.
+// TestReportsFitAFrame: whatever the Nodes say, each report of a replica, and each
+// of a regional relay with the proofs of its Nodes, fits a status-forwarding message,
+// and together they carry every status, event and heartbeat once.
 func TestReportsFitAFrame(t *testing.T) {
+	for name, proves := range map[string]bool{"a replica": false, "a regional relay": true} {
+		t.Run(name, func(t *testing.T) { testReportsFitAFrame(t, proves) })
+	}
+}
+
+func testReportsFitAFrame(t *testing.T, proves bool) {
 	const nodes = 300
 	clk := clocktest.New(testStart())
-	l := newLocal(clk)
+	l := newLocal(clk, proves)
+	largest := &ackProof{Certificate: bytes.Repeat([]byte{0xff}, maxProof-1), Ack: signed.Envelope{Payload: []byte("<")}}
 	hostile := strings.Repeat("\"\\<", maxEventDetail)
 	served := make([]fleet.ServedKey, maxServedText/64)
 	for i := range served {
@@ -92,6 +107,8 @@ func TestReportsFitAFrame(t *testing.T) {
 			})
 			l.record(event{Kind: eventNack, Cluster: prod, NodeID: sessions[i].peer.NodeID, Code: codeDigest, Digest: digestText, Detail: clean(hostile, maxEventDetail)})
 		}
+		l.prove(sessions[i], largest)
+		l.update(sessions[i], false, func(st *fleet.NodeStatus) { st.RevocationSeq = math.MaxUint64 })
 	}
 	seen, events := map[string]bool{}, uint64(0)
 	for _, r := range drain(t, l, false) {
@@ -102,6 +119,9 @@ func TestReportsFitAFrame(t *testing.T) {
 			}
 			if seen[n.Status.NodeID] {
 				t.Errorf("%s is reported twice", n.Status.NodeID)
+			}
+			if (n.Proof != nil) != proves {
+				t.Errorf("%s is reported with a proof: %t", n.Status.NodeID, n.Proof != nil)
 			}
 			seen[n.Status.NodeID] = true
 		}
@@ -167,7 +187,7 @@ func TestStatusIsCut(t *testing.T) {
 
 // TestEventsAreBounded: without a leader the newest events are kept.
 func TestEventsAreBounded(t *testing.T) {
-	l := newLocal(clocktest.New(testStart()))
+	l := newLocal(clocktest.New(testStart()), false)
 	for range maxEvents + 100 {
 		l.record(event{Kind: eventNack, Cluster: prod, NodeID: "n1", Code: codeDigest})
 	}
@@ -189,7 +209,7 @@ func TestEventsAreBounded(t *testing.T) {
 // leader knows, and without one keeps a bounded number.
 func TestEndedStreamsAreForgotten(t *testing.T) {
 	clk := clocktest.New(testStart())
-	l := newLocal(clk)
+	l := newLocal(clk, false)
 	enter(t, l, "stays")
 	leaves := enter(t, l, "leaves")
 	drain(t, l, false)
@@ -246,7 +266,7 @@ func TestAnsweredConnectedSince(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clk := clocktest.New(testStart().Add(opened))
-			l := newLocal(clk)
+			l := newLocal(clk, false)
 			s := enter(t, l, nodeOne)
 			if tc.ended {
 				l.leave(s, clk.Now())
@@ -357,6 +377,13 @@ func TestRefusals(t *testing.T) {
 	}
 	if got := coded(errors.New("secret detail")); code(got) != controlstream.CodeNoLeader || strings.Contains(got.Error(), "secret") {
 		t.Errorf("an error without a code reads %v", got)
+	}
+	// What the leader refuses the replica itself is no word about the Node.
+	if got := coded(&controlstore.StatusError{Code: "RZ-CP-007", Detail: "secret detail"}); code(got) != controlstream.CodeNoLeader || strings.Contains(got.Error(), "secret") {
+		t.Errorf("a refusal of the replica's request reads %v", got)
+	}
+	if got := coded(&controlstore.StatusError{Code: controlstream.CodeNoLeader, Detail: "the leader is starting"}); got.Error() != "RZ-CP-004: the leader is starting" {
+		t.Errorf("a leader that is not ready reads %v", got)
 	}
 	for _, c := range []string{controlstream.CodeToken, controlstream.CodeNodeTaken, controlstream.CodeIdentity} {
 		if got := (refusal{Code: c, Detail: "why"}).err(); code(got) != c || !strings.HasSuffix(got.Error(), "why") {

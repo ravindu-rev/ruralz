@@ -140,7 +140,7 @@ func TestRequestsAreTraced(t *testing.T) {
 		{"not there", http.MethodGet, "/api/v1/environments/s3cret", eve, 0, "environments.get", "/api/v1/environments/{name}", http.StatusNotFound, access.CodeInvalid, "4xx"},
 		{"no operation", http.MethodGet, "/api/v1/s3cret", eve, 0, "_unmatched", "", http.StatusNotFound, access.CodeInvalid, "4xx"},
 		{"another method", http.MethodPatch, "/api/v1/access/users/s3cret", eve, 0, "_unmatched", "", http.StatusMethodNotAllowed, access.CodeInvalid, "4xx"},
-		{"a body too long", http.MethodPost, "/api/v1/session", "", MaxBody + 1, "session.create", "/api/v1/session", http.StatusRequestEntityTooLarge, access.CodeInvalid, "4xx"},
+		{"a body too long", http.MethodPost, "/api/v1/session", "", maxSignInBody + 1, "session.create", "/api/v1/session", http.StatusRequestEntityTooLarge, access.CodeInvalid, "4xx"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := asked(t, tc.method, tc.path, tc.token, http.NoBody)
@@ -203,7 +203,7 @@ func TestRequestIDIsTheClientsTrace(t *testing.T) {
 // follow returns a rig that forwards to the leader r as a follower does.
 func (r *gitRig) follow(t *testing.T) (follower *gitRig, n *noting, counted func(operation string) string) {
 	t.Helper()
-	leader := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { r.serve(w, req, true) }))
+	leader := httptest.NewServer(r.forwarded)
 	t.Cleanup(leader.Close)
 	follower, n, counted = tracedRig(t)
 	follower.o.Store = followerStore{address: leader.Listener.Addr().String()}

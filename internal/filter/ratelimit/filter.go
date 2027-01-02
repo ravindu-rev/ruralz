@@ -285,6 +285,7 @@ type Filter struct {
 
 var (
 	_ filter.Consumptive = (*Filter)(nil)
+	_ filter.Withdrawer  = (*Filter)(nil)
 	_ filter.Finisher    = (*Filter)(nil)
 	_ filter.Closer      = (*Filter)(nil)
 )
@@ -303,7 +304,8 @@ type reqState struct {
 	out   [MaxLimits]statestore.GCRAOutcome
 	// local is the outcome of the Node-local steps.
 	local local
-	// took reports tokens taken from the buckets, which Undo returns.
+	// took reports tokens taken from the buckets, which Undo and Withdraw
+	// return.
 	took bool
 	// call and calls back Handle's own round trip.
 	call  statestore.Call
@@ -457,6 +459,18 @@ func (flt *Filter) Undo(x filter.Exchange) {
 	}
 	st.took = false
 	flt.table.returnTokens(flt.seed, &st.digest, st.specs[:st.n], st.cost, flt.clock.Now().UnixNano())
+}
+
+// Withdraw gives back the tokens that Prepare took for a request that leaves no
+// trace (filter.Withdrawer). The emission intervals that GCRA charged for it in
+// the State Store stay charged.
+func (flt *Filter) Withdraw(_ context.Context, x filter.Exchange) {
+	st, ok := (*x.PolicyState()).(*reqState)
+	if !ok || st == nil || !st.took {
+		return
+	}
+	st.took = false
+	flt.table.giveBack(flt.seed, &st.digest, st.specs[:st.n], st.cost, &st.local, flt.clock.Now().UnixNano())
 }
 
 // Finish returns the request's reqState to the pool (filter.Finisher).

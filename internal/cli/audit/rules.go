@@ -143,8 +143,15 @@ func (c *checker) locate(r *hub.Resource, path diag.Path) diag.Location {
 }
 
 // route reports a Route whose effective chain runs no Policy of Filter
-// class auth in its client leg.
+// class auth in its client leg. A Route with match.topic has nobody to ask for
+// a credential: a message of an event source comes from no client, and the
+// device of any other has signed in with its connection
+// (docs/architecture/07-multi-protocol.md "Routes of an event source" and
+// "MQTT listeners").
 func (c *checker) route(r *hub.Resource) {
+	if rt, ok := hub.Object[v1alpha1.Route](r); ok && rt.Spec.Match.Topic != "" {
+		return
+	}
 	chain := c.v.Chains[r.Name]
 	if chain != nil {
 		for _, entries := range chain.Client {
@@ -171,10 +178,15 @@ func (c *checker) gateway(r *hub.Resource) {
 		return
 	}
 	for _, l := range g.Spec.Listeners {
-		if l.Protocol == v1alpha1.ListenerProtocolHTTP {
-			c.add(RuleCleartextHop, r, spec(diag.Field("listeners"), diag.Keyed("name", l.Name), diag.Field("protocol")),
-				"listener "+strconv.Quote(l.Name)+" serves cleartext HTTP")
+		if hub.OverTLS(l.Protocol) {
+			continue
 		}
+		what := "HTTP"
+		if hub.TakesDevices(l.Protocol) {
+			what = "MQTT"
+		}
+		c.add(RuleCleartextHop, r, spec(diag.Field("listeners"), diag.Keyed("name", l.Name), diag.Field("protocol")),
+			"listener "+strconv.Quote(l.Name)+" serves cleartext "+what)
 	}
 	if t := g.Spec.Telemetry; t != nil && t.OTLP != nil && cleartextURL(t.OTLP.Endpoint) {
 		c.add(RuleCleartextHop, r, spec(diag.Field("telemetry"), diag.Field("otlp"), diag.Field("endpoint")),
@@ -246,7 +258,9 @@ func (c *checker) plugin(r *hub.Resource) {
 		case v1alpha1.CapabilityResponseSend:
 			c.add(RulePluginCanDenyTraffic, r, at, grant+": the Plugin can deny traffic")
 		case v1alpha1.CapabilityStateRead, v1alpha1.CapabilityStateWrite:
-			c.add(RulePluginStateRoundTrip, r, at, grant+": each call adds a State Store round trip")
+			if p.Spec.ABI != v1alpha1.PluginABIProxyWasm {
+				c.add(RulePluginStateRoundTrip, r, at, grant+": each call adds a State Store round trip")
+			}
 		case v1alpha1.CapabilityLogWrite, v1alpha1.CapabilityMetricsWrite:
 			for _, risk := range highRiskReads() {
 				if slices.Contains(p.Spec.Capabilities, risk) {
@@ -276,10 +290,11 @@ func (c *checker) policy(r *hub.Resource) {
 }
 
 // poolKey identifies an instance pool: Policies with an equal Plugin
-// digest, canonical config and limits share one.
+// digest, canonical config and limits share one, but for those of a filter
+// of the proxy-wasm ABI, whose pool has the name of its one Policy.
 type poolKey struct {
-	digest, config, timeout string
-	memory                  int64
+	digest, config, timeout, policy string
+	memory                          int64
 }
 
 // pools reports the pool sizing findings: each Plugin of a state.* pool
@@ -307,7 +322,13 @@ func (c *checker) pools() {
 			continue
 		}
 		memory, timeout := c.pluginLimits(p)
-		pools[poolKey{digest: digestOf(p.Spec.Image), config: c.canonicalConfig(name), timeout: timeout, memory: memory}] = true
+		key := poolKey{digest: digestOf(p.Spec.Image), config: c.canonicalConfig(name), timeout: timeout, memory: memory}
+		if p.Spec.ABI == v1alpha1.PluginABIProxyWasm {
+			key.policy = name
+			pools[key] = true
+			continue
+		}
+		pools[key] = true
 		if grantsAny(p, stateCapabilities()) && !slices.Contains(statePlugins, pr.Name) {
 			statePlugins = append(statePlugins, pr.Name)
 		}

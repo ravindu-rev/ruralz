@@ -136,6 +136,13 @@ func (b *Budget) Effective() int64 { return int64(b.lim.Load()>>32) * Increment 
 // rounded down to increments).
 func (b *Budget) StreamShare() int64 { return int64(b.lim.Load()&counterMask) * Increment }
 
+// Holds reports whether a gate of n bytes has room in the configured total when
+// nothing else is reserved. Where it has none, to wait for it would be in vain.
+func (b *Budget) Holds(n int64) bool {
+	total := b.Total()
+	return increments(n) <= min(total/Increment, counterMask)-StreamShareOf(total)/Increment
+}
+
 // Used returns the bytes reserved now, gates and streams together (the
 // handover usage report's bufferedBytes).
 func (b *Budget) Used() int64 {

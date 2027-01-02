@@ -34,7 +34,7 @@ func TestConsoleServed(t *testing.T) {
 		{"/consoles", http.StatusNotFound, "/consoles", false},
 		{"/api/v1/session", http.StatusUnauthorized, "/api/v1/session", false},
 	} {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+c.n.r.lns[0].Addr().String()+tc.path, nil)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+c.n.r.lns[PortAPI].Addr().String()+tc.path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -1,0 +1,36 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: events
+spec:
+  protocol: nats
+  endpoints:
+    - address: "broker.shop.svc:4222"
+  messaging:
+    topic: orders.created
+    key: request.pathParams.order
+    acks: leader
+    compression: zstd
+    partitioner: round-robin
+    retain: true
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: orders
+spec:
+  match:
+    path: {prefix: /orders}
+    methods: [POST]
+  upstreams:
+    - name: events

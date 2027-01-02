@@ -16,6 +16,8 @@ import (
 	"sync"
 
 	"github.com/coder/websocket"
+
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // session runs a websocket case: it opens a session, checks the status and the
@@ -53,12 +55,9 @@ func (p *prepared) session(ctx context.Context) []string {
 	}
 	conn.SetReadLimit(p.held)
 	in := newInbox(p.held)
-	ctx, cancel := context.WithCancel(ctx)
-	read := make(chan struct{})
-	go func() {
-		defer close(read)
-		in.fill(ctx, conn)
-	}()
+	reading, ctx := goroutine.NewGroup(ctx)
+	defer reading.Stop()
+	reading.Go(func() { in.fill(ctx, conn) })
 	defer func() {
 		// A target that left the session open gets the close frame. One that
 		// ended it or broke the protocol sends none in return, for which
@@ -66,8 +65,6 @@ func (p *prepared) session(ctx context.Context) []string {
 		if in.over() == nil {
 			_ = conn.Close(websocket.StatusNormalClosure, "")
 		}
-		cancel()
-		<-read
 	}()
 	for i := range p.steps {
 		if unmet := p.step(ctx, conn, in, i); len(unmet) > 0 {

@@ -44,7 +44,7 @@ func dashboardTitles() []string {
 func overviewDashboard() dashboardDef {
 	return dashboardDef{
 		uid: "ruralz-gateway-overview", title: dashOverview,
-		description: "Request rate, errors by origin, gateway-added latency and degraded states of every Node.",
+		description: "Request rate, errors by origin, gateway-added latency and degraded states of every Node, and the connections to its listeners, with the devices of MQTT listeners.",
 		panels: []panelDef{
 			ts("Requests by status class", unitReqps,
 				q(`sum by (status_class) (rate(ruralz_http_listener_requests_total`+rateWindow+`))`, "{{status_class}}")),
@@ -72,6 +72,18 @@ func overviewDashboard() dashboardDef {
 				q(`sum by (listener, protocol) (ruralz_listener_open_connections)`, "{{listener}} {{protocol}}")),
 			ts("Accepted and refused connections", unitOps,
 				q(`sum by (listener, result) (rate(ruralz_listener_connections_total`+rateWindow+`))`, "{{listener}} {{result}}")),
+			ts("Devices of MQTT listeners", unitShort,
+				q(`sum by (listener, version) (ruralz_mqtt_connections)`, "{{listener}} MQTT {{version}}")).
+				withDescription("The devices that are signed in, by the version of MQTT that they speak."),
+			ts("Sign-ins of devices by result", unitOps,
+				q(`sum by (listener, result) (rate(ruralz_mqtt_connects_total`+rateWindow+`))`, "{{listener}} {{result}}")).
+				withDescription("denied: the Policy of mqtt.authentication refused the device; unavailable: nobody could decide, or the Node had no room; invalid: MQTT does not allow the CONNECT, or it asks for what a Node does not have; lost: the device left or took too long."),
+			ts("Ends of device connections by reason", unitOps,
+				q(`sum by (listener, reason) (rate(ruralz_mqtt_disconnects_total`+rateWindow+`))`, "{{listener}} {{reason}}")).
+				withDescription("revoked, withdrawn, expired and superseded: what signed the device in does not hold any more, since its credential was revoked, is none any more or expired, or since a new Revision changed it. resend: MQTT 3.1.1 can refuse a message in no other way."),
+			ts("Messages of devices by result", unitOps,
+				q(`sum by (listener, result) (rate(ruralz_ingress_messages_total`+rateWindow+`) and on (instance, listener) ruralz_mqtt_connections)`, "{{listener}} {{result}}")).
+				withDescription("refused: the device knows that the message failed, and may send it again; dropped: it does not learn of it."),
 		},
 	}
 }
@@ -146,7 +158,7 @@ func upstreamsDashboard() dashboardDef {
 	sel := `{upstream=~"$upstream"}`
 	return dashboardDef{
 		uid: "ruralz-upstreams", title: dashUpstreams,
-		description: "Attempts, retries, circuit breakers, Endpoints, ejections and connection pools of the selected Upstreams.",
+		description: "Attempts, retries, hedges, circuit breakers, Endpoints, ejections and connection pools of the selected Upstreams, the messages and sign-ins of those that are message brokers, and the messages of every event source, whichever Upstream it reads from.",
 		vars:        []queryVar{{name: "upstream", label: "Upstream", metric: catalog.UpstreamAttemptDurationSeconds + "_count"}},
 		panels: []panelDef{
 			ts("Attempts by status class", unitOps,
@@ -160,6 +172,9 @@ func upstreamsDashboard() dashboardDef {
 			ts("Retries and exhausted retry budgets", unitOps,
 				q(`sum by (upstream) (rate(ruralz_upstream_retries_total`+sel+rateWindow+`))`, "retries {{upstream}}"),
 				q(`sum by (upstream) (rate(ruralz_upstream_retry_budget_exhausted_total`+sel+rateWindow+`))`, "budget exhausted {{upstream}}")),
+			ts("Hedges by result", unitOps,
+				q(`sum by (upstream, result) (rate(ruralz_upstream_hedges_total`+sel+rateWindow+`))`, "{{upstream}} {{result}}")).
+				withDescription("Requests sent to a second Endpoint while the first one had not answered, which the retries count too: won, when the answer of the second one was used; lost, when it was not."),
 			ts("Circuit breakers not closed", unitShort,
 				q(`max by (upstream, state) (ruralz_upstream_breaker_state_info{upstream=~"$upstream",state!="closed"})`, "{{upstream}} {{state}}")),
 			ts("Healthy Endpoints", unitShort,
@@ -176,6 +191,32 @@ func upstreamsDashboard() dashboardDef {
 			ts("Mirrors by result", unitOps,
 				q(`sum by (route, upstream, result) (rate(ruralz_upstream_mirrors_total`+sel+rateWindow+`))`, "{{route}} to {{upstream}} {{result}}")).
 				withDescription("Copies of Route requests sent to the selected Upstreams as mirrors: sent got a response, which was discarded; dropped past maxInFlight or for want of a body copy; failed got no response."),
+			ts("Messages that no broker has confirmed", unitShort,
+				q(`max by (instance, upstream) (ruralz_upstream_unconfirmed_messages`+sel+`)`, "{{instance}} {{upstream}}")).
+				withDescription("A Node holds at most 1,024 of them for each Upstream and answers RZ-UP-012 beyond.").withWidth(gridColumns / 3),
+			ts("Age of the credentials for message brokers", unitSeconds,
+				q(`max by (upstream) (ruralz_upstream_token_age_seconds`+sel+`)`, "{{upstream}}")).
+				withDescription("The access token or the keyless AWS credentials of the last sign-in. A Node fetches the next ones at two thirds of their lifetime.").withWidth(gridColumns / 3),
+			ts("Failed fetches of credentials for message brokers", unitShort,
+				q(`sum by (upstream, reason) (increase(ruralz_upstream_token_refresh_failures_total`+sel+rateWindow+`)) > 0`, "{{upstream}} {{reason}}")).
+				withDescription("A Node signs in with the credentials it holds until they expire.").withWidth(gridColumns / 3),
+			ts("Messages of event sources by end", unitOps,
+				q(`sum by (listener, result) (rate(ruralz_ingress_messages_total`+rateWindow+`) and on (instance, listener) ruralz_ingress_held_messages)`, "{{listener}} {{result}}")).
+				withDescription("done: a Route took the message; dead_letter: its dead letter is at the Upstream of onPoison; skip: it was poison and is left out; dropped: an MQTT broker sent one that is too large to be read, which nobody gets. A message that goes back to its broker has not ended."),
+			ts("Lag of event sources", unitShort,
+				q(`sum by (listener) (`+catalog.IngressLagMessages+`{protocol="kafka"})`, "{{listener}}"),
+				q(`max by (listener) (`+catalog.IngressLagMessages+`{protocol="nats"})`, "{{listener}}")).
+				withDescription("Messages at the broker that no Node is done with. The Nodes of a Kafka source each count their own partitions, so they are added up; those of a NATS source all count the whole stream, so the greatest number holds. An MQTT broker never says how many wait, and a source that reads nothing has no number."),
+			ts("Paused partitions of event sources", unitShort,
+				q(`sum by (instance, listener) (ruralz_ingress_paused_partitions)`, "{{instance}} {{listener}}")).
+				withDescription("A poison message stops its partition, or a whole source of NATS or MQTT, which counts as one.").withWidth(gridColumns / 3),
+			ts("Messages of event sources that wait", unitShort,
+				q(`sum by (instance, listener) (ruralz_ingress_held_messages)`, "{{instance}} {{listener}}")).
+				withDescription("The Node holds them for room, for their Upstream or for the one of their dead letters, and tries again within 10 s.").withWidth(gridColumns / 3),
+			ts("Waits of messages of event sources", unitOps,
+				q(`sum by (listener) (rate(ruralz_ingress_holds_total`+rateWindow+`))`, "begun {{listener}}"),
+				q(`sum by (listener) (rate(ruralz_ingress_hold_expiries_total`+rateWindow+`))`, "given back {{listener}}")).
+				withDescription("given back: a message of JetStream that waited for 60 s goes back to its stream, for a Node with more room.").withWidth(gridColumns / 3),
 		},
 	}
 }
@@ -373,14 +414,14 @@ func pluginsDashboard() dashboardDef {
 
 // controlDashboard charts Ruralz Control: its leader and replicas, the
 // Rollouts, Drift and Node count of the selected Clusters, the audit export,
-// the revocation feeds, the REST API, Control Streams, the Plugin pull relay
-// and the conversion webhook. Leader series are read through max, so a former
-// leader's last samples never count twice.
+// the revocation feeds, the REST API, Control Streams, the connections to its
+// ports, the Plugin pull relay and the conversion webhook. Leader series are
+// read through max, so a former leader's last samples never count twice.
 func controlDashboard() dashboardDef {
 	sel := `{cluster=~"$cluster"}`
 	return dashboardDef{
 		uid: "ruralz-control", title: dashControl,
-		description: "Leader and replicas, Rollouts, NACKs, Drift and Node count of the selected Clusters, Revision builds, audit export, revocation feeds, REST API, Control Streams, Plugin pull relay and conversion webhook.",
+		description: "Leader and replicas, Rollouts, NACKs, Drift and Node count of the selected Clusters, Revision builds, audit export, revocation feeds, REST API, Control Streams, regional relays, connections to the ports, Plugin pull relay and conversion webhook.",
 		vars:        []queryVar{{name: "cluster", label: "Cluster", metric: catalog.ControlClusterNodes}},
 		panels: []panelDef{
 			ts("Leader", unitShort,
@@ -388,7 +429,7 @@ func controlDashboard() dashboardDef {
 				withDescription("1 on the replica that leads. RuralzControlNoLeader pages after a minute without one."),
 			ts("Time since the leader was heard", unitSeconds,
 				q(`max by (instance) (ruralz_control_leader_contact_age_seconds)`, "{{instance}}")).
-				withDescription("The line at 10 s is where RuralzControlReplicaStale tickets; at 30 s a stale replica sends its Nodes elsewhere.").
+				withDescription("The line at 10 s is where RuralzControlReplicaStale tickets; at 30 s a stale replica or regional relay sends its Nodes elsewhere.").
 				withThresholds(staleReplicaSeconds),
 			ts("Current Rollout state", unitShort,
 				q(`max by (cluster, state) (ruralz_control_rollout_state_info`+sel+`) > 0`, "{{cluster}} {{state}}")),
@@ -448,6 +489,22 @@ func controlDashboard() dashboardDef {
 			ts("Heartbeat aggregates dropped", unitOps,
 				q(`sum by (instance) (rate(ruralz_control_heartbeat_aggregates_dropped_total`+rateWindow+`))`, "{{instance}}")).
 				withDescription("Aggregates a replica dropped before it could forward them to the leader."),
+			ts("Regional relays", unitShort,
+				q(`max by (instance) (ruralz_control_feed_relays)`, "fed by {{instance}}"),
+				q(`max(ruralz_control_feed_silent_relays)`, "silent")).
+				withDescription("fed by: the relays that take their state from this replica; silent: those on record without a report of the last 15 s, which ticket after 5 minutes (RuralzControlRelaySilent)."),
+			ts("Whole states taken by a regional relay", unitShort,
+				q(`sum by (instance, reason) (increase(ruralz_control_feed_states_total`+rateWindow+`))`, "{{reason}} {{instance}}")).
+				withDescription("A relay takes the changes alone wherever it can. start: it had no state; epoch: a restore began another storeEpoch; sight: it may see something else than before; forgotten: it was away for too many changes, or could not take them as fast as they came; lost: the deployment lost a part of its history."),
+			ts("Messages of regional relays dropped", unitShort,
+				q(`max by (kind) (increase(ruralz_control_feed_dropped_total`+rateWindow+`))`, "{{kind}}")).
+				withDescription("What a relay said that it may not say, such as of a Node of another Cluster, or could not prove. A relay that works does neither: the leader's log names it."),
+			ts("Open connections by port", unitShort,
+				q(`max by (instance, port) (ruralz_control_connections)`, "{{port}} {{instance}}")).
+				withDescription("8090: REST API and Ruralz Console; 8091: Nodes; 8092: other replicas and regional relays; 8093: conversion webhook; 9902: health, metrics and profiles."),
+			ts("Connections refused at a ceiling", unitOps,
+				q(`sum by (instance, port) (rate(ruralz_control_connections_refused_total`+rateWindow+`))`, "{{port}} {{instance}}")).
+				withDescription("A port with as many connections as it takes closes the next one. The log of the replica says which ceiling it was."),
 			ts("Raft commit time p99", unitSeconds,
 				q(`histogram_quantile(0.99, sum by (le, instance) (rate(ruralz_control_raft_commit_duration_seconds_bucket`+rateWindow+`)))`, "{{instance}}")),
 			ts("Plugin pull relay requests", unitReqps,
@@ -466,7 +523,7 @@ func controlDashboard() dashboardDef {
 			ts("Process configuration", unitShort,
 				q(`max by (instance, digest) (ruralz_control_config_info) > 0`, "{{instance}} {{digest}}"),
 				q(`sum by (instance, result) (increase(ruralz_control_config_reloads_total`+rateWindow+`))`, "reload {{result}} {{instance}}")).
-				withDescription("The digest of the file each replica applies, which differs between replicas until all have reloaded, and the reloads."),
+				withDescription("The digest of the file each replica applies, which differs between replicas until all have reloaded, and the reloads. A regional relay has a file of its own."),
 			ts("Retired replicas", unitShort,
 				q(`max by (instance) (ruralz_control_retired_info)`, "{{instance}}")).
 				withDescription("1 on a replica that serves no more because a restored deployment replaced its own."),

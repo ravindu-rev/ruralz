@@ -5,6 +5,7 @@ package planner
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/graphql/supergraph"
+	"github.com/ravindu-rev/ruralz/internal/graphql/syntax"
 )
 
 // TestTransport looks at what a Leg is sent, and that its answer is taken as it
@@ -112,6 +114,59 @@ func TestRequestOf(t *testing.T) {
 	}
 	if n, body := RequestOf(&http.Request{Body: http.NoBody}); n != -1 || body != nil {
 		t.Errorf("a request of nobody's is number %d with %q", n, body)
+	}
+}
+
+// TestMutates: a request is a mutation where it runs the fields of one, also when it is
+// sent again. What a mutation or a query asks for of entities is a query.
+func TestMutates(t *testing.T) {
+	s := mustRead(t, fixture(t, "v2-three"))
+	for _, tc := range []struct {
+		document string
+		// want are the operations that the subgraphs get.
+		want []string
+	}{
+		{
+			`mutation { addBook(book: {isbn: "1", title: "A"}) { title loans { id } } lend(isbn: "1", to: "2") { id borrower { name } } }`,
+			[]string{"mutation addBook", "mutation lend", "query _entities", "query _entities"},
+		},
+		{`{ book(isbn: "1") { title loans { id } } me { name } }`, []string{"query _entities", "query book", "query me"}},
+	} {
+		w := newWorld(t, s)
+		var mu sync.Mutex
+		var got []string
+		p := mustPlanner(t, s, answers(func(r *http.Request) (*http.Response, error) {
+			_, body := RequestOf(r)
+			var sent struct{ Query string }
+			if err := json.Unmarshal(body, &sent); err != nil {
+				return nil, err
+			}
+			d, err := syntax.ParseExecutable(sent.Query, 0)
+			if err != nil {
+				return nil, err
+			}
+			o := &d.Operations[0]
+			mu.Lock()
+			defer mu.Unlock()
+			got = append(got, string(o.Type)+" "+o.Selections[0].Name)
+			again := r.Clone(r.Context())
+			if again.Body, err = r.GetBody(); err != nil {
+				return nil, err
+			}
+			if want := o.Type == syntax.Mutation; Mutates(r) != want || Mutates(again) != want {
+				t.Errorf("Mutates of %s = %t, and %t once it is sent again, want %t", body, Mutates(r), Mutates(again), want)
+			}
+			return w.RoundTrip(again)
+		}), nil)
+		if _, err := resolved(t, newResolver(t), mustCall(t, p, tc.document, "")); err != nil {
+			t.Fatal(err)
+		}
+		if slices.Sort(got); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: the subgraphs got %q, want %q", tc.document, got, tc.want)
+		}
+	}
+	if Mutates(&http.Request{Body: http.NoBody}) {
+		t.Error("a request of nobody's is a mutation")
 	}
 }
 

@@ -1,0 +1,112 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+  eventSources:
+    - name: orders
+      upstream: shop-kafka
+      topics: [orders.created]
+      group: shop
+  policies:
+    - name: p-api-key
+    - name: p-quota
+    - name: p-ip
+    - name: p-geoip
+    - name: p-cors
+    - name: p-reply
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: shop-kafka
+spec:
+  protocol: kafka
+  endpoints:
+    - address: "kafka.shop.svc:9092"
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: orders
+spec:
+  protocol: http
+  endpoints:
+    - address: "orders.shop.svc:8080"
+---
+apiVersion: ruralz/v1alpha1
+kind: Consumer
+metadata:
+  name: partner
+spec:
+  credentials:
+    apiKeys:
+      - {name: primary, hash: "sha256:d1bec0f9342e5607570b2636ed0256023b13be7d7d4bb45e1bed3cfee80dc1b6"}
+  quotas:
+    - {name: daily, unit: requests, limit: 1000, window: 24h}
+    - {name: tokens, unit: tokens, limit: 1000, window: 24h}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: p-api-key
+spec:
+  overridable: false
+  type: auth.api-key
+  config: {}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: p-quota
+spec:
+  type: quota
+  config: {consumerQuota: daily}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: p-ip
+spec:
+  overridable: false
+  type: authz.ip
+  config: {allow: ["10.0.0.0/8"]}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: p-geoip
+spec:
+  type: authz.geoip
+  config: {deny: [AQ]}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: p-cors
+spec:
+  overridable: false
+  type: cors
+  config: {allowOrigins: ["https://www.shop.example"]}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: p-reply
+spec:
+  type: transform.response
+  config: {set: [{target: header, name: x-seen, valueExpression: "\"yes\""}]}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: messages
+spec:
+  match: {topic: orders.created}
+  eventSources: [orders]
+  upstreams:
+    - name: orders

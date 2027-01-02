@@ -14,9 +14,30 @@ import (
 // TestRouteWithoutAuth: a Route whose effective chain runs no Policy of
 // Filter class auth is a warning at the Route's start; an inherited
 // Gateway auth Policy counts, an excluded one does not, and authz is not
-// authentication.
+// authentication. A Route that takes messages has no client to ask for a
+// credential, and none that its device has not shown when it connected; that
+// says nothing of the other Routes of its Gateway.
 func TestRouteWithoutAuth(t *testing.T) {
 	plain := []string{gateway(""), orders()}
+	messages := append([]string{gateway(`    - name: meters
+      protocol: mqtt
+      port: 1883
+      mqtt: {authentication: key}
+  eventSources:
+    - {name: shop, upstream: broker, topics: [orders.created], group: billing}
+`), orders(), `apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata:
+  name: broker
+spec:
+  protocol: kafka
+  endpoints:
+    - address: kafka.internal:9093
+  tls: {}
+`}, apiKey()...)
+	takes := func(name, topic, tail string) string {
+		return strings.Replace(route(name, tail), "    path: {prefix: /"+name+"}\n", "    topic: "+topic+"\n", 1)
+	}
 	tests := []struct {
 		name string
 		docs []string
@@ -55,6 +76,17 @@ func TestRouteWithoutAuth(t *testing.T) {
 				pluginPolicy("login", "login", "  filterClass: auth\n  config: {}\n"),
 				route("orders", "  policies: [{name: login}]\n")),
 		},
+		{
+			name: "a Route for the messages of an event source, and one for those of devices",
+			docs: append(slices.Clone(messages),
+				takes("created", "orders.created", "  eventSources: [shop]\n"), takes("meters", "meters/{id}", "  listeners: [meters]\n")),
+		},
+		{
+			name: "a Route for requests beside them",
+			docs: append(slices.Clone(messages),
+				takes("created", "orders.created", "  eventSources: [shop]\n"), takes("meters", "meters/{id}", ""), route("orders", "")),
+			want: []string{`ruralz.yaml:80:1 warning route-without-auth Route/orders: Route "orders" runs no authentication Policy`},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -81,9 +113,9 @@ func TestRouteWithoutAuthIsResourceLevel(t *testing.T) {
 	}
 }
 
-// TestCleartextHop: http listeners, Upstreams without tls and an http OTLP
-// endpoint are cleartext hops; https and TLS ones are not, nor is an ai
-// Upstream or its AIProvider, which is called over https alone.
+// TestCleartextHop: http and mqtt listeners, Upstreams without tls and an http
+// OTLP endpoint are cleartext hops; https, mqtts and TLS ones are not, nor is an
+// ai Upstream or its AIProvider, which is called over https alone.
 func TestCleartextHop(t *testing.T) {
 	httpGateway := `apiVersion: ruralz/v1beta1
 kind: Gateway
@@ -96,6 +128,26 @@ spec:
       port: 8080
   telemetry:
     otlp: {endpoint: "http://otel.internal:4317"}
+`
+	deviceGateway := `apiVersion: ruralz/v1beta1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: meters
+      protocol: mqtt
+      port: 1883
+      mqtt: {authentication: key}
+    - name: sensors
+      protocol: mqtts
+      port: 8883
+      tls:
+        certificates:
+          - name: main
+            certificate: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.crt}}
+            privateKey: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.key}}
+      mqtt: {authentication: key}
 `
 	tlsGateway := gateway("  telemetry:\n    otlp: {endpoint: \"https://otel.internal:4317\"}\n")
 	cleartextUpstream := `apiVersion: ruralz/v1beta1
@@ -147,6 +199,13 @@ spec:
 			want: []string{
 				`ruralz.yaml:8:17 warning cleartext-hop Gateway/edge spec.listeners[name=plain].protocol: listener "plain" serves cleartext HTTP`,
 				`ruralz.yaml:11:22 warning cleartext-hop Gateway/edge spec.telemetry.otlp.endpoint: the OTLP endpoint is cleartext http`,
+			},
+		},
+		{
+			name: "an mqtt listener beside an mqtts one",
+			docs: append([]string{deviceGateway, orders()}, apiKey()...),
+			want: []string{
+				`ruralz.yaml:8:17 warning cleartext-hop Gateway/edge spec.listeners[name=meters].protocol: listener "meters" serves cleartext MQTT`,
 			},
 		},
 		{

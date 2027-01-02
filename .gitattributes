@@ -35,5 +35,6 @@ deploy/grafana/rules/*.yaml linguist-generated=true
 deploy/grafana/dashboards/*.json linguist-generated=true
 console/src/api/schema.gen.ts linguist-generated=true
 console/pnpm-lock.yaml linguist-generated=true
+sdk/dotnet/src/Ruralz.Pdk/Abi/Abi.g.cs linguist-generated=true
 sdk/typescript/src/abi/index.ts linguist-generated=true
 sdk/typescript/pnpm-lock.yaml linguist-generated=true

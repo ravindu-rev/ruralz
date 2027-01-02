@@ -17,7 +17,7 @@ import (
 func TestNotifyRealSIGTERM(t *testing.T) {
 	r := newRig(t)
 	r.run(t.Context())
-	stop := Notify(r.d)
+	stop := Notify(r.d, unheard(t))
 	defer stop()
 	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
 		t.Fatal(err)

@@ -42,7 +42,9 @@ func TestMarkers(t *testing.T) {
 // its own line with the members of "Handover protocol", a null
 // activeDigest for a new process without an active Revision, the usage
 // members on accepted and usage, watchdogUsec on accepted only while the
-// holder runs a watchdog, and nodeCount only while it has a Node count.
+// holder runs a watchdog, nodeCount only while it has a Node count, and
+// controlAbsence only while the first address of Ruralz Control does not serve
+// it.
 func TestEncodeMessages(t *testing.T) {
 	u := Usage{Connections: 3, InflightUnits: 4, BufferedBytes: 5, PluginMemoryBytes: 6, RSSBytes: 7}
 	usage := `"connections":3,"inflightUnits":4,"bufferedBytes":5,"pluginMemoryBytes":6,"rssBytes":7`
@@ -64,21 +66,31 @@ func TestEncodeMessages(t *testing.T) {
 		},
 		{name: "refused", v: refusedWire{Type: TypeRefused, Reason: ReasonBusy}, want: `{"type":"refused","reason":"busy"}`},
 		{name: "reload", v: reloadWire{Type: TypeReload, Digest: digestB}, want: `{"type":"reload","digest":"` + digestB.String() + `"}`},
-		{name: "accepted", v: acceptedMessage(u, 0, nil), want: `{"type":"accepted",` + usage + `}`},
+		{name: "accepted", v: acceptedMessage(u, 0, nil, nil), want: `{"type":"accepted",` + usage + `}`},
 		{
 			name: "accepted with the holder's watchdog interval",
-			v:    acceptedMessage(u, 30*time.Second, nil),
+			v:    acceptedMessage(u, 30*time.Second, nil, nil),
 			want: `{"type":"accepted",` + usage + `,"watchdogUsec":30000000}`,
 		},
 		{
 			name: "accepted with the published Node count",
-			v:    acceptedMessage(u, 0, &NodeCount{Count: 3}),
+			v:    acceptedMessage(u, 0, &NodeCount{Count: 3}, nil),
 			want: `{"type":"accepted",` + usage + `,"nodeCount":{"count":3}}`,
 		},
 		{
 			name: "accepted with a stale Node count of 0",
-			v:    acceptedMessage(u, 30*time.Second, &NodeCount{Stale: true}),
+			v:    acceptedMessage(u, 30*time.Second, &NodeCount{Stale: true}, nil),
 			want: `{"type":"accepted",` + usage + `,"watchdogUsec":30000000,"nodeCount":{"count":0,"stale":true}}`,
+		},
+		{
+			name: "accepted while the first address of Ruralz Control is absent",
+			v:    acceptedMessage(u, 0, nil, &ControlAbsence{Address: "relay.example:8091", Seconds: 90}),
+			want: `{"type":"accepted",` + usage + `,"controlAbsence":{"address":"relay.example:8091","seconds":90}}`,
+		},
+		{
+			name: "accepted of a holder that uses the second address",
+			v:    acceptedMessage(u, 0, &NodeCount{Count: 3}, &ControlAbsence{Address: "relay.example:8091", Seconds: 420, Second: true}),
+			want: `{"type":"accepted",` + usage + `,"nodeCount":{"count":3},"controlAbsence":{"address":"relay.example:8091","seconds":420,"second":true}}`,
 		},
 		{name: "usage", v: usageWire{Type: TypeUsage, Usage: u}, want: `{"type":"usage",` + usage + `}`},
 		{name: "listening", v: bareWire{Type: TypeListening}, want: `{"type":"listening"}`},
@@ -117,7 +129,7 @@ func TestAcceptedWatchdogRoundTrip(t *testing.T) {
 	u := Usage{Connections: 3, InflightUnits: 4, BufferedBytes: 5, PluginMemoryBytes: 6, RSSBytes: 7}
 	for _, iv := range []time.Duration{0, time.Microsecond, 30 * time.Second, time.Duration(maxWatchdogUsec) * time.Microsecond} {
 		t.Run(iv.String(), func(t *testing.T) {
-			b, err := encode(acceptedMessage(u, iv, nil))
+			b, err := encode(acceptedMessage(u, iv, nil, nil))
 			if err != nil {
 				t.Fatalf("encode: %v", err)
 			}
@@ -303,6 +315,44 @@ func TestDecodeAcceptedNodeCount(t *testing.T) {
 			}
 			if got := m.NodeCount; err == nil && (got == nil) != (tt.want == nil) || got != nil && tt.want != nil && *got != *tt.want {
 				t.Errorf("nodeCount = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestDecodeAcceptedControlAbsence checks how a successor reads controlAbsence:
+// an accepted without it, as a file-mode or older holder sends, or with null
+// hands over none, and a value that is no absence, or one no duration holds,
+// breaks the protocol.
+func TestDecodeAcceptedControlAbsence(t *testing.T) {
+	const address = `{"type":"accepted","controlAbsence":{"address":"relay.example:8091","seconds":`
+	for _, tt := range []struct {
+		name, line string
+		want       *ControlAbsence
+		wantErr    error
+	}{
+		{name: "absent", line: `{"type":"accepted"}`},
+		{name: "null", line: `{"type":"accepted","controlAbsence":null}`},
+		{name: "at the first address", line: address + `90}}`, want: &ControlAbsence{Address: "relay.example:8091", Seconds: 90}},
+		{name: "at the second address", line: address + `420,"second":true}}`, want: &ControlAbsence{Address: "relay.example:8091", Seconds: 420, Second: true}},
+		{name: "a later member", line: address + `0,"asked":3}}`, want: &ControlAbsence{Address: "relay.example:8091"}},
+		{name: "the longest", line: address + strconv.FormatInt(maxAbsenceSeconds, 10) + `}}`, want: &ControlAbsence{Address: "relay.example:8091", Seconds: maxAbsenceSeconds}},
+		{name: "beyond a duration", line: address + strconv.FormatInt(maxAbsenceSeconds+1, 10) + `}}`, wantErr: ErrProtocol},
+		{name: "negative", line: address + `-1}}`, wantErr: ErrProtocol},
+		{name: "a part of a second", line: address + `1.5}}`, wantErr: ErrProtocol},
+		{name: "a string", line: `{"type":"accepted","controlAbsence":"relay.example:8091"}`, wantErr: ErrProtocol},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m, err := decode([]byte(tt.line))
+			var got *ControlAbsence
+			if err == nil {
+				got, err = m.absence()
+			}
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("reading controlAbsence = %v, want %v", err, tt.wantErr)
+			}
+			if (got == nil) != (tt.want == nil) || got != nil && *got != *tt.want {
+				t.Errorf("controlAbsence = %+v, want %+v", got, tt.want)
 			}
 		})
 	}

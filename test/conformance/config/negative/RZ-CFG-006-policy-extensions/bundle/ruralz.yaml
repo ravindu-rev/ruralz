@@ -1,0 +1,59 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: orders-token
+spec:
+  type: auth.upstream-oauth2
+  config:
+    tokenUrl: https://auth.shop.example/token
+    clientId: gateway
+    clientSecret: {secretRef: {provider: env, name: RURALZ_SECRET_ORDERS}}
+    extensions:
+      logicalCluster: lkc-1a2b3c
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: provider
+spec:
+  dialect: openai
+  credentials:
+    oauth2:
+      tokenUrl: https://auth.shop.example/token
+      clientId: gateway
+      clientSecret: {secretRef: {provider: env, name: RURALZ_SECRET_ORDERS}}
+      extensions:
+        logicalCluster: lkc-1a2b3c
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: orders
+spec:
+  protocol: http
+  endpoints:
+    - address: "orders.shop.svc:8443"
+  tls: {}
+  policies:
+    - name: orders-token
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: orders
+spec:
+  match:
+    path: {prefix: /orders}
+    methods: [POST]
+  upstreams:
+    - name: orders

@@ -49,22 +49,19 @@ func (f *form) converseRequest(w *writer) {
 			f.converseFormat(w)
 			f.anthropicEffort(func(effort string) { w.field("effort").string(effort) })
 		})
-		if f.x.Is(f.effort, "none") {
-			// Converse has no word for it, and Claude takes that of its own API
-			// (https://docs.aws.amazon.com/bedrock/latest/userguide/claude-messages-extended-thinking.html).
-			if !f.claude() {
-				f.cannot(f.effort)
-			}
-			w.field("additionalModelRequestFields").object(func() {
-				w.field("thinking").object(func() { w.field("type").string("disabled") })
-			})
+		// Converse has no word for thinking, and Claude takes that of its own API
+		// (https://docs.aws.amazon.com/bedrock/latest/userguide/claude-messages-extended-thinking.html).
+		if f.x.Is(f.effort, "none") && !f.claude() {
+			f.cannot(f.effort)
 		}
+		f.converseGuardrail(w)
+		w.someObject("additionalModelRequestFields", func() { f.claudeThinking(w) })
 	})
 }
 
 // claude reports whether the model is one of Anthropic, which the ID of a
 // model or of an inference profile across Regions says.
-func (f *form) claude() bool { return strings.Contains(f.target, "anthropic.claude") }
+func (f *form) claude() bool { return strings.Contains(f.target, claude) }
 
 // lastSpeaker returns the position of the last turn that says anything, and -1
 // if none does.
@@ -86,7 +83,7 @@ func (f *form) converseContent(w *writer, turns []turn, documents *int) {
 		case RoleSystem:
 			continue
 		case RoleTool:
-			f.converseResult(w, t)
+			f.converseResult(w, t, documents)
 			continue
 		default:
 		}
@@ -97,7 +94,7 @@ func (f *form) converseContent(w *writer, turns []turn, documents *int) {
 			case c.kind == pieceFile:
 				document = c.at
 				*documents++
-			case c.kind == pieceText && f.void(c.value):
+			case c.kind == pieceText && f.void(c.value), c.kind.silent():
 				continue
 			}
 			text = text || c.kind == pieceText
@@ -136,14 +133,47 @@ func (f *form) conversePiece(w *writer, c piece, n int) {
 		w.field("text").raw(f.x.Raw(c.value))
 	case pieceImage:
 		f.converseImage(w, c)
-	case pieceAudio:
+	case pieceAudio, pieceClip:
+		format, data := f.sound(c, converseSounds)
 		w.field("audio").object(func() {
-			w.field("format").string(f.audioFormat(c))
-			w.field("source").object(func() { w.field("bytes").base64(f.audioData(c)) })
+			w.field("format").string(format)
+			w.field("source").object(func() { w.field("bytes").base64(data) })
 		})
 	case pieceFile:
 		f.converseDocument(w, c, n)
+	case pieceThought:
+		f.converseThought(w, c)
+	case pieceLink:
+		f.refuse(c.value, "names a file elsewhere, and dialect bedrock takes none")
+	default:
+		f.cannot(c.at)
 	}
+}
+
+// converseSounds are the formats of sounds that Converse takes
+// (https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_AudioBlock.html).
+const converseSounds = "wav mp3 opus aac flac mp4 ogg mkv mka x-aac m4a mpeg mpga pcm webm"
+
+// converseThought writes a block of reasoning, with the text that it was signed with
+// (https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ReasoningContentBlock.html).
+func (f *form) converseThought(w *writer, c piece) {
+	s, _ := unseal(f.inside(c.value))
+	w.field("reasoningContent").object(func() {
+		if s.kind == sealRedacted {
+			w.field("redactedContent")
+			f.signed(w, c.value)
+			return
+		}
+		w.field("reasoningText").object(func() {
+			if w.field("text"); c.note != 0 {
+				w.raw(f.x.Raw(c.note))
+			} else {
+				w.string("")
+			}
+			w.field("signature")
+			f.signed(w, c.value)
+		})
+	})
 }
 
 // converseCalls writes a content block for every call in the turn t.
@@ -163,9 +193,10 @@ func (f *form) converseCalls(w *writer, t *turn) {
 	}
 }
 
-// converseResult writes the result of a tool, with one marker behind it for
-// those inside of it.
-func (f *form) converseResult(w *writer, t *turn) {
+// converseResult writes the result of a tool, which may show an image or a document but
+// has no block for a sound, with one marker behind it for those inside of it
+// (https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ToolResultContentBlock.html).
+func (f *form) converseResult(w *writer, t *turn, documents *int) {
 	marker := jsonval.Pos(0)
 	w.object(func() {
 		w.field("toolResult").object(func() {
@@ -178,9 +209,18 @@ func (f *form) converseResult(w *writer, t *turn) {
 					if c.marker != 0 {
 						marker = c.marker
 					}
-					if !f.void(c.value) {
-						w.object(func() { w.field("text").raw(f.x.Raw(c.value)) })
+					switch c.kind {
+					case pieceText:
+						if f.void(c.value) {
+							continue
+						}
+					case pieceFile:
+						*documents++
+					case pieceAudio, pieceClip:
+						f.cannot(c.at)
+					default:
 					}
+					w.object(func() { f.conversePiece(w, c, *documents) })
 				}
 			})
 		})

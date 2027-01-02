@@ -1,0 +1,24 @@
+frame 0 messageStart
+frame 1 contentBlockDelta, commits
+0.0 assistant text text at delta.text
+	text "Sorry, the shop cannot help with that."
+	output "Sorry, the shop cannot help with that.", end false
+frame 2 contentBlockStop
+frame 3 messageStop
+frame 4 metadata
+-1.0  other text guardrail at trace.guardrail
+	text "amber alarms"
+	text "DENY"
+	text "BLOCKED"
+	number "240"
+	number "1"
+	number "0"
+	number "0"
+	number "0"
+	number "0"
+	number "0"
+	number "39"
+	number "72"
+content true, ended true, complete true, refused false
+stop guardrail "guardrail_intervened"
+usage final: {Input:0 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:0 Reasoning:0 WebSearches:0 WebFetches:0}

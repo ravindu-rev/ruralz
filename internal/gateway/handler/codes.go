@@ -7,8 +7,10 @@ import (
 	"net/http"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
+	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
 	"github.com/ravindu-rev/ruralz/internal/gateway/executor"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
@@ -60,6 +62,11 @@ const (
 	// anything else did.
 	codeUpstreamTimeout = "RZ-UP-003"
 	codeUpstreamReset   = "RZ-UP-004"
+	// codeStepStatus is 502: a step of a composition failed by the status of its
+	// Upstream.
+	codeStepStatus = composition.CodeStepStatus
+	// codeRefused is 502: a message broker refused the message that the request became.
+	codeRefused = resilience.CodeRefused
 	// codeUnserved is 403: a request of an MCP Server that its ai.mcp Policy
 	// did not run on, because of the Policy's when
 	// (docs/architecture/06-ai-llm-gateway.md "MCP Server").
@@ -84,6 +91,9 @@ const (
 	protoWebSocket = "websocket"
 	protoGRPC      = "grpc"
 	protoGraphQL   = "graphql"
+	protoMQTT      = "mqtt"
+	protoKafka     = "kafka"
+	protoNATS      = "nats"
 )
 
 // statusOf returns the status a Node-generated response with code carries
@@ -123,6 +133,12 @@ func protoLabel(i int) string {
 		return protoGRPC
 	case emit.ProtoGraphQL:
 		return protoGraphQL
+	case emit.ProtoMQTT:
+		return protoMQTT
+	case emit.ProtoKafka:
+		return protoKafka
+	case emit.ProtoNATS:
+		return protoNATS
 	default:
 		return protoHTTP1
 	}

@@ -1,0 +1,2 @@
+ruralz.yaml:16:7 warning RZ-CFG-064 Gateway/edge spec.policies[name=trace-fields]: Policy "trace-fields" (headers) does nothing in onResponse on a Route with match.topic, since nobody gets the answer to a message (name it in spec.excludePolicies of such a Route that needs nothing else of it) (run by Route "messages" in ruralz.yaml:52:1)
+ruralz.yaml:63:7 warning RZ-CFG-064 Route/messages spec.policies[name=order-fields]: Policy "order-fields" (headers) does nothing in onResponse on a Route with match.topic, since nobody gets the answer to a message

@@ -301,3 +301,29 @@ func TestAllowedNotReserved(t *testing.T) {
 		t.Errorf("%d settlements of nothing", n)
 	}
 }
+
+// TestWithdraw: a request that leaves no trace has no onLog, and gives its reservation
+// back without it, once. One that the Policy did not decide about gives nothing.
+func TestWithdraw(t *testing.T) {
+	fx := newFixture(t)
+	f := fx.build(t, "budget", closed, limits(tokens(100_000, time.Hour)))
+	x := asks(t, nil)
+	r, _ := fx.admit(t, f, x)
+	admitted(t, r)
+	if got := fx.used(t, hourly("tokens"), ""); got != askTokens {
+		t.Fatalf("the window holds %d after the reservation, want %d", got, askTokens)
+	}
+	f.Withdraw(t.Context(), x)
+	f.Withdraw(t.Context(), x)
+	f.Finish(t.Context(), x)
+	if applied := fx.flush(t); applied != 1 {
+		t.Errorf("%d reservations settled, want 1", applied)
+	}
+	if got := fx.used(t, hourly("tokens"), ""); got != 0 {
+		t.Errorf("the window holds %d in the end, want 0", got)
+	}
+	f.Withdraw(t.Context(), asks(t, nil))
+	if got := fx.queue.waiting(); got != 0 {
+		t.Errorf("%d settlements for a request without a reservation", got)
+	}
+}

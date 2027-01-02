@@ -28,8 +28,8 @@ type callKey struct{}
 // errProcExit is the trap of WASI proc_exit.
 var errProcExit = errors.New("pluginhost: the guest called proc_exit")
 
-// call is the host state of one guest call: a Phase call or the
-// rz_configure of a new instance. It lives on the goroutine of that call.
+// call is the host state of one guest call: a Phase call or the start of a
+// new instance with its rz_configure. It lives on the goroutine of that call.
 type call struct {
 	e *Engine
 	// b is the Policy binding: its Capabilities, keys, state namespace,
@@ -47,6 +47,9 @@ type call struct {
 	reqCtx context.Context
 
 	hostCalls int
+	// worked is how much guest memory the call's Host Functions went through
+	// since one of them last looked at the deadline.
+	worked int
 	// sticky is the first sticky error (ERR_PHASE, ERR_BUDGET,
 	// ERR_DENIED), 0 when none: the call then fails with RZ-PLG-006.
 	sticky    int32
@@ -65,7 +68,7 @@ type call struct {
 	stateErr      *statestore.Error
 	parkedRefused bool
 
-	// logBytes is what the call logged so far.
+	// logBytes is what the call's guest log lines count for so far.
 	logBytes int
 
 	timer *callTimer
@@ -77,6 +80,10 @@ type call struct {
 	chunk     []byte
 	chunkOff  int
 	chunkSeen bool
+
+	// pw is set for a call into a filter of the proxy-wasm ABI, which has no
+	// req and no answer of Plugin ABI v1.
+	pw *pwCall
 }
 
 // stripe is the metric stripe of the call's request; an instantiation runs
@@ -115,6 +122,18 @@ func startTimer(clk clock.Clock, d time.Duration, cancel context.CancelFunc) *ca
 func (t *callTimer) expire() {
 	t.fired.Store(true)
 	t.cancel()
+}
+
+// over reports whether the deadline is past. It goes by the clock too and then
+// does what the timer is about to do, whose own goroutine may still wait for a
+// processor.
+func (t *callTimer) over() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.t != nil && t.clk.Since(t.started) >= t.remaining {
+		t.expire()
+	}
+	return t.fired.Load()
 }
 
 // pause stops the timer, keeping the time left; false when it already
@@ -186,18 +205,7 @@ type outcome struct {
 // bound's RZ-PLG-010, else RZ-PLG-011.
 func (c *call) classify(r int32, err error, refused bool) outcome {
 	if err != nil {
-		var exit *sys.ExitError
-		switch {
-		case c.timer != nil && c.timer.fired.Load():
-			return outcome{fault: true, code: CodeDeadline, err: err}
-		case errors.As(err, &exit) && (exit.ExitCode() == sys.ExitCodeContextCanceled || exit.ExitCode() == sys.ExitCodeDeadlineExceeded):
-			// The request ended the call: no Plugin fault.
-			return outcome{discard: true, code: CodeDeadline, err: err}
-		case refused && !errors.Is(err, errOutOfBounds) && !errors.Is(err, errProcExit):
-			return outcome{fault: true, code: CodeMemory, err: err}
-		default:
-			return outcome{fault: true, code: CodeTrap, err: err}
-		}
+		return c.trapped(err, refused)
 	}
 	if c.sticky != 0 {
 		return outcome{code: CodeMisuse, err: errors.New(c.stickyWhy)}
@@ -226,6 +234,22 @@ func (c *call) classify(r int32, err error, refused bool) outcome {
 		}
 	default:
 		return outcome{code: CodeInvalidResult, err: errors.New("an unknown Phase result")}
+	}
+}
+
+// trapped classifies a guest call that returned err, as classify describes it.
+func (c *call) trapped(err error, refused bool) outcome {
+	var exit *sys.ExitError
+	switch {
+	case c.timer != nil && c.timer.fired.Load():
+		return outcome{fault: true, code: CodeDeadline, err: err}
+	case errors.As(err, &exit) && (exit.ExitCode() == sys.ExitCodeContextCanceled || exit.ExitCode() == sys.ExitCodeDeadlineExceeded):
+		// The request ended the call: no Plugin fault.
+		return outcome{discard: true, code: CodeDeadline, err: err}
+	case refused && !errors.Is(err, errOutOfBounds) && !errors.Is(err, errProcExit):
+		return outcome{fault: true, code: CodeMemory, err: err}
+	default:
+		return outcome{fault: true, code: CodeTrap, err: err}
 	}
 }
 

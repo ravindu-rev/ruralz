@@ -241,6 +241,7 @@ func TestProcessCredentialHeaders(t *testing.T) {
 		"X-Api-Key":           {"k-0123456789012345678901"},
 		"X-Tenant-Credential": {"tc-value"},
 		"X-Session-Id":        {"session-value"},
+		"Ruralz-Client-Id":    {"meter-7"}, // what a device of MQTT calls itself
 		"Accept":              {"application/json"},
 	}
 	ctx := t.Context()
@@ -255,7 +256,7 @@ func TestProcessCredentialHeaders(t *testing.T) {
 	)
 	drain(s)
 	got := out.String()
-	for _, leak := range []string{"abc.def", "Zm9vOmJhcg", "s3cr3t", "k-0123", "tc-value", "session-value", "tok-value", "attr-value", "cookie-attr", "tc-attr"} {
+	for _, leak := range []string{"abc.def", "Zm9vOmJhcg", "s3cr3t", "k-0123", "tc-value", "session-value", "meter-7", "tok-value", "attr-value", "cookie-attr", "tc-attr"} {
 		if strings.Contains(got, leak) {
 			t.Errorf("credential %q leaked: %s", leak, got)
 		}
@@ -387,7 +388,7 @@ func TestProcessURLErrorPanics(t *testing.T) {
 		t.Fatalf("query leaked: %s", line)
 	}
 	m := object(t, line)
-	if m["nil_url_error"] != "<nil>" || m["panicking"] != "!PANIC: boom" || m["nil_inner"] != `Get "http://h/": <nil>` {
+	if m["nil_url_error"] != "<nil>" || m["panicking"] != "!PANIC: a value of type string" || m["nil_inner"] != `Get "http://h/": <nil>` {
 		t.Errorf("line = %s", line)
 	}
 }

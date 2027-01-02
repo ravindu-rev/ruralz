@@ -1,0 +1,52 @@
+[
+  {
+    "code": "RZ-CFG-023",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 65,
+    "column": 10,
+    "resource": {
+      "kind": "Route",
+      "name": "orders-again"
+    },
+    "path": [
+      "spec",
+      "match"
+    ],
+    "message": "match criteria are identical to those of Route \"orders\" on event source \"orders\"",
+    "hint": "give one of the Routes a distinguishing criterion or other event sources",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 55,
+        "column": 10,
+        "message": "first declared in"
+      }
+    ]
+  },
+  {
+    "code": "RZ-CFG-023",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 84,
+    "column": 10,
+    "resource": {
+      "kind": "Route",
+      "name": "devices-again"
+    },
+    "path": [
+      "spec",
+      "match"
+    ],
+    "message": "match criteria are identical to those of Route \"devices\" on listener \"devices\"",
+    "hint": "give one of the Routes a distinguishing criterion or other listeners",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 75,
+        "column": 10,
+        "message": "first declared in"
+      }
+    ]
+  }
+]

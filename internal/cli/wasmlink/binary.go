@@ -11,8 +11,8 @@ import (
 )
 
 // The binary format of WebAssembly 2.0
-// (https://www.w3.org/TR/wasm-core-2/#binary-format), as far as Link reads
-// it.
+// (https://www.w3.org/TR/wasm-core-2/#binary-format), as far as the linker
+// reads it.
 
 // header starts a module: the magic number and version 1.
 const header = "\x00asm\x01\x00\x00\x00"
@@ -42,16 +42,21 @@ const (
 	kindGlobal
 )
 
+// formFunction starts the type of a function.
+const formFunction byte = 0x60
+
 // Value types.
 const (
 	typeI32    byte = 0x7f
+	typeI64    byte = 0x7e
 	typeV128   byte = 0x7b
 	typeFunc   byte = 0x70
 	typeExtern byte = 0x6f
 )
 
-// Opcodes that Link reads or writes by name.
+// Opcodes that the linker reads or writes by name.
 const (
+	opUnreachable byte = 0x00
 	opBlock       byte = 0x02
 	opLoop        byte = 0x03
 	opIf          byte = 0x04
@@ -67,8 +72,16 @@ const (
 	opSelect      byte = 0x1b
 	opSelectTyped byte = 0x1c
 	opLocalGet    byte = 0x20
+	opLocalSet    byte = 0x21
+	opGlobalGet   byte = 0x23
+	opGlobalSet   byte = 0x24
 	opTableSet    byte = 0x26
 	opI32Load     byte = 0x28
+	opI64Load     byte = 0x29
+	opI32Load8U   byte = 0x2d
+	opI32Store    byte = 0x36
+	opI64Store    byte = 0x37
+	opI32Store8   byte = 0x3a
 	opI64Store32  byte = 0x3e
 	opMemorySize  byte = 0x3f
 	opMemoryGrow  byte = 0x40
@@ -77,6 +90,14 @@ const (
 	opF32Const    byte = 0x43
 	opF64Const    byte = 0x44
 	opI32Eqz      byte = 0x45
+	opI32Eq       byte = 0x46
+	opI64GtU      byte = 0x56
+	opI32Add      byte = 0x6a
+	opI32Sub      byte = 0x6b
+	opI64Add      byte = 0x7c
+	opI64DivU     byte = 0x80
+	opI64RemU     byte = 0x82
+	opI32WrapI64  byte = 0xa7
 	opI64Extend32 byte = 0xc4
 	opRefNull     byte = 0xd0
 	opRefIsNull   byte = 0xd1
@@ -318,21 +339,26 @@ func (r *reader) table() error {
 	return err
 }
 
-// global reads the type of a global, and reports whether it is an i32 that
-// never changes.
-func (r *reader) global() (bool, error) {
+// globalType is the type of a global.
+type globalType struct {
+	valType byte
+	mutable bool
+}
+
+// global reads the type of a global.
+func (r *reader) global() (globalType, error) {
 	t, err := r.valType()
 	if err != nil {
-		return false, err
+		return globalType{}, err
 	}
 	mutable, err := r.byte()
 	if err != nil {
-		return false, err
+		return globalType{}, err
 	}
 	if mutable > 1 {
-		return false, malformed("a global of mutability 0x%02x", mutable)
+		return globalType{}, malformed("a global of mutability 0x%02x", mutable)
 	}
-	return t == typeI32 && mutable == 0, nil
+	return globalType{valType: t, mutable: mutable == 1}, nil
 }
 
 // address returns the address that the constant expression at r is, or -1 when
@@ -495,7 +521,14 @@ func appendVector(out, b []byte) []byte {
 
 // appendI32Const appends the instruction i32.const v.
 func appendI32Const(out []byte, v int32) []byte {
-	out = append(out, opI32Const)
+	return appendSigned(append(out, opI32Const), int64(v))
+}
+
+// appendI64Const appends the instruction i64.const v.
+func appendI64Const(out []byte, v int64) []byte { return appendSigned(append(out, opI64Const), v) }
+
+// appendSigned appends the signed integer v.
+func appendSigned(out []byte, v int64) []byte {
 	for {
 		c := byte(v & 0x7f)
 		v >>= 7

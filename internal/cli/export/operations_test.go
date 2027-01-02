@@ -42,10 +42,11 @@ func keysOf(ops []Operation) []opKey {
 func TestOperationsQualify(t *testing.T) {
 	get := "    methods: [GET]\n"
 	tests := []struct {
-		name string
-		docs []string
-		want []opKey
-		skip string // "<route>: <reason>" of the Route skipped; "" for none
+		name    string
+		gateway string // what the Gateway has beside its listeners
+		docs    []string
+		want    []opKey
+		skip    string // "<route>: <reason>" of the Route skipped; "" for none
 	}{
 		{
 			name: "a template Route exports its template",
@@ -83,8 +84,12 @@ func TestOperationsQualify(t *testing.T) {
 			skip: "orders: match.graphql has no OpenAPI operation",
 		},
 		{
-			name: "match.topic has no operation",
-			docs: []string{upstreamYAML("orders", "http"), routeYAML("orders", "    path: {exact: /events}\n    topic: orders.created\n", toUpstream("orders"))},
+			name:    "match.topic has no operation",
+			gateway: "  eventSources:\n    - {name: shop, upstream: broker, topics: [orders.created], group: billing}\n",
+			docs: []string{
+				upstreamYAML("broker", "kafka"), upstreamYAML("orders", "http"),
+				routeYAML("orders", "    topic: orders.created\n", "  eventSources: [shop]\n"+toUpstream("orders")),
+			},
 			skip: "orders: match.topic has no OpenAPI operation",
 		},
 		{
@@ -106,6 +111,19 @@ func TestOperationsQualify(t *testing.T) {
 			name: "an exact path holding a brace has none",
 			docs: []string{upstreamYAML("orders", "http"), routeYAML("orders", "    path: {exact: \"/v1/{orders}\"}\n", toUpstream("orders"))},
 			skip: "orders: an exact path holding { or } has no OpenAPI path",
+		},
+		{
+			name: "a Route that publishes to a message broker exports its path",
+			docs: []string{
+				upstreamYAML("orders", "kafka") + "  messaging: {topic: orders}\n", routeYAML("orders", "    path: {template: \"/v1/orders/{id}/events\"}\n    methods: [POST]\n", toUpstream("orders")),
+				upstreamYAML("jobs", "nats") + "  messaging: {topic: jobs}\n", routeYAML("jobs", "    path: {exact: /v1/jobs}\n    methods: [POST]\n", toUpstream("jobs")),
+				upstreamYAML("lamps", "mqtt") + "  messaging: {topic: lamps}\n", routeYAML("lamps", "    path: {exact: /v1/lamps}\n    methods: [PUT]\n", toUpstream("lamps")),
+			},
+			want: []opKey{
+				{"jobs", "POST", "/v1/jobs", "", "jobs", false},
+				{"lamps", "PUT", "/v1/lamps", "", "lamps", false},
+				{"orders", "POST", "/v1/orders/{id}/events", "id", "orders", false},
+			},
 		},
 		{
 			name: "an Upstream of another protocol",
@@ -149,7 +167,7 @@ func TestOperationsQualify(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			v := validated(t, bundleOf(gatewayYAML(""), tc.docs...))
+			v := validated(t, bundleOf(gatewayYAML(tc.gateway), tc.docs...))
 			ops, skips := operationsOf(t, v)
 			if got := keysOf(ops); !slices.Equal(got, tc.want) {
 				t.Errorf("Operations() = %+v, want %+v", got, tc.want)

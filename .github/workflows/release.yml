@@ -28,12 +28,13 @@
 #               publishes the version of the Go PDK yet, its tag
 #               sdk/go/vX.Y.Z, pushed the same way, which is how Go modules
 #               are published. A re-run finds the tags and goes on.
-#   5. Crate    the audited ruralz-pdk crate on crates.io, and the audited
-#      and npm  @ruralz/pdk package on npm with its provenance, each through
-#               trusted publishing, unless the registry holds its version
-#               already; the npm package not while it is private. They come
-#               before the publish job, so no published CLI pins a PDK that
-#               its user cannot fetch.
+#   5. Crate,   the audited ruralz-pdk crate on crates.io, the audited
+#      npm and  @ruralz/pdk package on npm with its provenance and the audited
+#      NuGet    Ruralz.Pdk package on nuget.org, each through trusted
+#               publishing, unless the registry holds its version already; the
+#               npm package and the NuGet package not while they are private.
+#               They come before the publish job, so no published CLI pins a
+#               PDK that its user cannot fetch.
 #   6. Publish  the GitHub Release of the release directory, whose uploaded
 #               digests match SHA256SUMS, marked latest only when it is the
 #               highest published release; then each image's digest tagged
@@ -42,9 +43,9 @@
 # One release runs at a time and none is cancelled: a push while a release
 # runs waits, and a newer push replaces a waiting one, whose commits the
 # newer run releases with its own. Only the tag and publish jobs hold
-# contents: write. The crate and npm jobs hold id-token: write alone, the
-# identity crates.io and npm trust: the trusted publishers of ruralz-pdk and
-# @ruralz/pdk name this file, so the jobs stay in it.
+# contents: write. The crate, npm and NuGet jobs hold id-token: write alone,
+# the identity crates.io, npm and nuget.org trust: the trusted publishers of
+# ruralz-pdk, @ruralz/pdk and Ruralz.Pdk name this file, so the jobs stay in it.
 name: release
 
 on:
@@ -243,9 +244,35 @@ jobs:
       - name: Publish the audited npm package, unless it is private or npm holds its version
         run: go run ./internal/tool/releasekit publish-npm -package "$RUNNER_TEMP"/pdk/*.tgz
 
+  nuget:
+    name: NuGet
+    needs: [version, build, tag]
+    runs-on: ubuntu-latest
+    # nuget.org scans a package before it serves it, which takes up to an hour.
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      # The user of nuget.org who made the trusted publishing policy.
+      NUGET_USER: ${{ vars.NUGET_USER }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.pdk-artifact }}
+          path: ${{ runner.temp }}/pdk
+      - name: Publish the audited NuGet package, unless it is private or nuget.org holds its version
+        run: go run ./internal/tool/releasekit publish-nuget -package "$RUNNER_TEMP"/pdk/*.nupkg
+
   publish:
     name: Publish
-    needs: [version, build, tag, crate, npm]
+    needs: [version, build, tag, crate, npm, nuget]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

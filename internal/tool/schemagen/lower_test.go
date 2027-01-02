@@ -28,10 +28,10 @@ func jsonValue(t *testing.T, src string) map[string]any {
 func lowerNode(t *testing.T, defs, src string) (map[string]any, *checks, error) {
 	t.Helper()
 	found := &checks{}
-	l := &lowering{defs: jsonValue(t, defs), checks: found}
+	l := &lowering{defs: jsonValue(t, defs), checks: found, levels: "ruralz/v1test"}
 	out, err := l.value(jsonValue(t, src), "F.spec", 1)
-	if len(l.inside) != 0 {
-		t.Errorf("%v is still being inlined after the field", l.inside)
+	if len(l.inside) != 0 || l.level != 0 {
+		t.Errorf("%v is still being inlined at level %d after the field", l.inside, l.level)
 	}
 	return out, found, err
 }
@@ -326,8 +326,30 @@ func TestControlOnlyChecks(t *testing.T) {
 		{
 			"a schema level, once for a field and what is in it",
 			`{"type": "object", "additionalProperties": false, "x-ruralz-since": 2, "properties": {"a": {"type": "string", "x-ruralz-since": 2}}}`,
-			"Every Node of a target Cluster serves schema level 2, which added the field", "The API server does not know the schema level of the Nodes",
+			"Every Node of a target Cluster serves schema level 2 of `ruralz/v1test`, which added the field", "The API server does not know the schema level of the Nodes",
 			[]string{"F.spec"},
+		},
+		{
+			"a schema level, not that of an older field in it",
+			`{"type": "object", "additionalProperties": false, "x-ruralz-since": 2, "properties": {"a": {"type": "string", "x-ruralz-since": 1}}}`,
+			"Every Node of a target Cluster serves schema level 2 of `ruralz/v1test`, which added the field", "The API server does not know the schema level of the Nodes",
+			[]string{"F.spec"},
+		},
+		{
+			"the schema level of an enum value",
+			`{"type": "object", "additionalProperties": false, "x-ruralz-since": 1, "properties": {
+			  "a": {"type": "string", "enum": ["old", "new"], "x-ruralz-since": 1, "x-ruralz-since-values": {"new": 2}},
+			  "b": {"type": "string", "enum": ["old", "new"], "x-ruralz-since": 3, "x-ruralz-since-values": {"new": 2}}}}`,
+			"Every Node of a target Cluster serves schema level 2 of `ruralz/v1test`, which added the value `new`", "The API server does not know the schema level of the Nodes",
+			[]string{"F.spec.a"},
+		},
+		{
+			"the schema level of a variable",
+			`{"type": "object", "additionalProperties": false, "properties": {
+			  "a": {"type": "object", "x-ruralz-since": 1, "additionalProperties": {"type": "string", "x-ruralz-cel": {"variables": ["request", "region"], "result": "bool"}, "x-ruralz-since-variables": {"region": 2}}},
+			  "b": {"type": "string", "x-ruralz-cel": {"variables": ["request", "region"], "result": "bool"}, "x-ruralz-since": 3, "x-ruralz-since-variables": {"region": 2}}}}`,
+			"Every Node of a target Cluster serves schema level 2 of `ruralz/v1test`, which added the variable `region`", "The API server does not know the schema level of the Nodes",
+			[]string{"F.spec.a{}"},
 		},
 		{
 			"a set, whose values the API server does not compare", `{"type": "array", "items": {"type": "string"}, "x-ruralz-list": {"type": "set"}}`,

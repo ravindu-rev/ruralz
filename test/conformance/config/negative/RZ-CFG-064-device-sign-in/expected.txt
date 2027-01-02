@@ -1,0 +1,2 @@
+ruralz.yaml:66:7 error RZ-CFG-064 Route/one-listener spec.policies[name=caller-key]: Policy "caller-key" (auth.api-key) needs a credential in the request, and the device of a message has signed in by Policy "device-token" when it connected
+ruralz.yaml:78:7 error RZ-CFG-064 Route/two-listeners spec.policies[name=device-token]: Policy "device-token" (auth.jwt) needs a credential in the request, and a device signs in when it connects, by no Policy that all listeners of the Route name

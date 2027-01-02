@@ -234,6 +234,7 @@ func TestDraftsOfAnUpstream(t *testing.T) {
 	}{
 		{"the façade", facade, "", dialect.Drafts(openai, true, "")},
 		{"a path of the façade", facade, "/v1/embeddings", dialect.Drafts(openai, true, "/v1/embeddings")},
+		{"the façade, Responses", facade, "/v1/responses", dialect.Drafts(openai, true, "/v1/responses")},
 		{"a path that it does not serve", facade, "/api/chat", nil},
 		{"models of two APIs", native, "", slices.Concat(dialect.Drafts(mistral, false, ""), dialect.Drafts(openai, false, ""))},
 		{"a path of both", native, "/v1/chat/completions", slices.Concat(dialect.Drafts(mistral, false, "/v1/chat/completions"), dialect.Drafts(openai, false, "/v1/chat/completions"))},

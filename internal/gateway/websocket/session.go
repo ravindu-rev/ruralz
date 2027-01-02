@@ -6,7 +6,6 @@ package websocket
 import (
 	"context"
 	"errors"
-	"runtime/debug"
 	"sync"
 	"time"
 
@@ -14,6 +13,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // CloseTimeout is how long the two peers of a session that ends have, together,
@@ -243,7 +243,7 @@ func (s *Session) Run(ctx context.Context, tasks ...Task) End {
 		c.release()
 	}
 	if s.fault != nil {
-		panic(*s.fault)
+		s.fault.Raise()
 	}
 	return end
 }
@@ -258,47 +258,39 @@ func (s *Session) blame(f *snapshot.Fault) {
 
 // tell has decided get the end and recovers it.
 func (s *Session) tell(end End) (fault *snapshot.Fault) {
-	defer func() { fault = recovered(recover()) }()
+	defer goroutine.Catch(func(f goroutine.Fault) { fault = &f })
 	if s.decided != nil {
 		s.decided(end)
 	}
 	return nil
 }
 
-// recovered returns v, what recover returned to the function that calls it,
-// as a fault with the stack of the panic; nil for nil.
-func recovered(v any) *snapshot.Fault {
-	if v == nil {
-		return nil
-	}
-	return &snapshot.Fault{Value: v, Stack: debug.Stack()}
-}
-
 // perform runs t and recovers it.
 func perform(ctx context.Context, t Task) (o outcome) {
-	defer func() {
-		if f := recovered(recover()); f != nil {
-			o = outcome{fault: f}
-		}
-	}()
+	defer goroutine.Catch(func(f goroutine.Fault) { o = outcome{fault: &f} })
 	return outcome{end: t(ctx)}
 }
 
 // farewell closes c with what say says and recovers it: a hop that cannot be
 // closed in peace is cut. hasty is that of the End.
 func farewell(c *Conn, say Close, hasty bool) (fault *snapshot.Fault) {
-	defer func() {
-		if fault = recovered(recover()); fault != nil {
-			c.cut()
-		}
-	}()
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		fault = &f
+		c.cut()
+	})
 	c.goodbye(say, hasty)
 	return nil
 }
 
 // wait waits for the end of the session and returns it with the number of
-// Tasks that still run, of which there were left.
-func (s *Session) wait(ctx context.Context, done <-chan outcome, left int) (End, int) {
+// Tasks that still run, of which there were running. A panic in here ends the
+// session as one of a Task does.
+func (s *Session) wait(ctx context.Context, done <-chan outcome, running int) (end End, left int) {
+	left = running
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		s.blame(&f)
+		end = Both(CodeInternal, codeFault)
+	})
 	var (
 		// last is the end once limit is over, or nobody is left to find a
 		// better one.
@@ -382,8 +374,13 @@ func (s *Session) expired(ctx context.Context) End {
 }
 
 // close closes both hops as end says, at once, and within CloseTimeout. A hard
-// end cuts them, also one that came while something else ended the session.
+// end cuts them, also one that came while something else ended the session, and
+// so does a panic.
 func (s *Session) close(ctx context.Context, end End) {
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		s.blame(&f)
+		s.cut()
+	})
 	timer := s.e.clk.AfterFunc(CloseTimeout, s.cut)
 	defer timer.Stop()
 	over := make(chan struct{})

@@ -35,7 +35,7 @@ func TestLeaderChange(t *testing.T) {
 	d.pass(2, al, bl, cl)
 	waitFor(t, "the first leader to know every Node", func() bool { return complete(d.replicas[0]) })
 	d.pass(4, al, bl, cl)
-	if since := d.clk.Now().Sub(d.replicas[0].s.Steady()); since < 20*time.Second {
+	if since := d.clk.Now().Sub(d.replicas[0].s.Steady(prod)); since < 20*time.Second {
 		t.Errorf("the statuses moved %s ago without a change of the replicas", since)
 	}
 
@@ -46,7 +46,7 @@ func TestLeaderChange(t *testing.T) {
 	default:
 		t.Error("who waits for a change did not hear of the new leader")
 	}
-	if since := d.clk.Now().Sub(d.replicas[1].s.Steady()); since > time.Second {
+	if since := d.clk.Now().Sub(d.replicas[1].s.Steady(prod)); since > time.Second {
 		t.Errorf("the next leader calls its statuses complete since %s", since)
 	}
 	d.pass(1)
@@ -124,14 +124,14 @@ func TestSilentReplica(t *testing.T) {
 	n, l := d.running(r, ref)
 	waitFor(t, "the leader to know the Node", func() bool { return d.leader.known(n).Acked == ref })
 	d.pass(4, l)
-	if since := d.clk.Now().Sub(d.leader.s.Steady()); since < 4*reportInterval {
+	if since := d.clk.Now().Sub(d.leader.s.Steady(prod)); since < 4*reportInterval {
 		t.Fatalf("the statuses moved %s ago without a change of the replicas", since)
 	}
 	r.store.setCut(true)
 	cut := d.clk.Now()
 	d.pass(4, l)
-	waitFor(t, "the replica to be lost", func() bool { return d.leader.s.Steady().After(cut) })
-	if lost := d.leader.s.Steady().Sub(cut); lost < lostAfter-reportInterval || lost > lostAfter+reportInterval {
+	waitFor(t, "the replica to be lost", func() bool { return d.leader.s.Steady(prod).After(cut) })
+	if lost := d.leader.s.Steady(prod).Sub(cut); lost < lostAfter-reportInterval || lost > lostAfter+reportInterval {
 		t.Errorf("the replica was lost after %s, want about %s", lost, lostAfter)
 	}
 	if !d.leader.known(n).Connected {
@@ -142,7 +142,7 @@ func TestSilentReplica(t *testing.T) {
 	r.store.setCut(false)
 	back := d.clk.Now()
 	d.pass(2, l)
-	waitFor(t, "the replica to come back", func() bool { return d.leader.known(n).Connected && !d.leader.s.Steady().Before(back) })
+	waitFor(t, "the replica to come back", func() bool { return d.leader.known(n).Connected && !d.leader.s.Steady(prod).Before(back) })
 }
 
 // TestManyStreams: a replica admits a fleet of 1,000 Nodes that dial at

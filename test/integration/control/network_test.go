@@ -118,9 +118,9 @@ func (l *link) mend() {
 	l.cut = false
 }
 
-// front is the address one Node knows Ruralz Control by, as a load balancer
-// before the 8091 of the replicas is: a connection goes to the next target
-// that takes it.
+// front is a load balancer, such as the address by which one Node knows Ruralz
+// Control and that leads to the 8091 of the replicas: a connection goes to the
+// next target that takes it.
 type front struct {
 	ln net.Listener
 

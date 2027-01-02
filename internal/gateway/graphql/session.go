@@ -20,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/websocket"
 	"github.com/ravindu-rev/ruralz/internal/gateway/websocket/handshake"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	gql "github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -145,7 +146,7 @@ type session struct {
 	held chan struct{}
 
 	// mu guards the operations that go on or that end, by their ids, whether the session
-	// is over, when none begins any more, and the first fault of an operation.
+	// is over, when none begins any more, and the first fault of a goroutine.
 	mu         sync.Mutex
 	operations map[string]*operation
 	over       bool
@@ -153,6 +154,8 @@ type session struct {
 	// running are the goroutines of the operations. One is added under mu only, while
 	// the session is not over.
 	running sync.WaitGroup
+	// cut ends the context of every operation, whose service then gets no goodbye.
+	cut context.CancelFunc
 }
 
 // Serve implements snapshot.Server.
@@ -207,15 +210,18 @@ func (s *session) run(ctx context.Context) websocket.End {
 		s.c.Messages(s.in, s.out.Load())
 		s.c.Count(s.conn.Traffic())
 	}()
+	running, cut := context.WithCancel(ctx)
+	defer cut()
+	s.cut = cut
 	s.loop, s.began = s.of.feeds.sockets.NewSession(s.conn, nil, s.c), s.of.feeds.clk.Now()
 	if s.known && !s.speak.legacy {
 		initial := s.of.feeds.clk.AfterFunc(initTimeout, func() { s.loop.End(*closing(codeInitLate, "Connection initialisation timeout")) })
 		defer initial.Stop()
 		s.initial = initial
 	}
-	end := s.loop.Run(ctx, func(work context.Context) websocket.End { return s.listen(ctx, work) }, s.reap)
+	end := s.loop.Run(ctx, func(work context.Context) websocket.End { return s.listen(running, work) }, s.reap)
 	if s.fault != nil {
-		panic(*s.fault)
+		s.fault.Raise()
 	}
 	return end
 }
@@ -248,17 +254,23 @@ func (s *session) listen(ctx, work context.Context) websocket.End {
 }
 
 // reap is the Task that ends the operations with the session, whose silence it breaks until
-// then.
+// then. It waits for them whatever happens to it.
 func (s *session) reap(work context.Context) websocket.End {
 	// A client that takes no sign of life holds up keepAlive, and none of the operations.
 	left := make(chan struct{})
 	context.AfterFunc(work, func() {
 		defer close(left)
+		defer goroutine.Catch(func(f goroutine.Fault) {
+			// Not every operation may have heard that it has to end.
+			s.cut()
+			s.broke(f)
+		})
 		s.leave()
 	})
+	defer s.running.Wait()
+	defer func() { <-left }()
+	defer goroutine.Catch(s.broke)
 	s.keepAlive(work)
-	<-left
-	s.running.Wait()
 	return websocket.End{}
 }
 
@@ -315,8 +327,8 @@ func (s *session) keepAlive(work context.Context) {
 	}
 }
 
-// broke keeps the first fault of an operation, and ends the session.
-func (s *session) broke(fault snapshot.Fault) {
+// broke keeps the first fault of a goroutine of the session, and ends the session.
+func (s *session) broke(fault goroutine.Fault) {
 	s.mu.Lock()
 	if s.fault == nil {
 		s.fault = &fault
@@ -592,8 +604,8 @@ func (s *session) begin(ctx, work context.Context, m *gql.Message, asked time.Ti
 // finish ends op, whose context is ctx, as the Policies learn it, once nothing of it runs
 // any more. It holds nothing of the Node from then on.
 func (s *session) finish(ctx context.Context, op snapshot.SessionOperation, status int, code string) {
+	defer func() { <-s.held }()
 	op.End(ctx, status, code)
-	<-s.held
 }
 
 // active returns how many operations go on.

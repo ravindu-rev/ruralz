@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,8 +24,11 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/completion"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
+	"github.com/ravindu-rev/ruralz/internal/control/join"
+	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
 	pluginv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/plugin/v1"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
@@ -173,8 +177,7 @@ func TestRegistryRunsTheReleasedCommands(t *testing.T) {
 
 // TestPreviewRunsTheBuiltCommands pins what a build that serves the
 // milestone in progress runs beside the released commands: every command of
-// it that is built, none while the release runs them all. The table stays
-// valid with them.
+// it that is built. The table stays valid with them.
 func TestPreviewRunsTheBuiltCommands(t *testing.T) {
 	specs := registry(testOptions(), milestone.Preview())
 	if err := command.Check(specs); err != nil {
@@ -186,8 +189,8 @@ func TestPreviewRunsTheBuiltCommands(t *testing.T) {
 			built = append(built, s.Name())
 		}
 	}
-	if len(built) > 0 {
-		t.Errorf("the preview build runs %q beside the released commands, want none", built)
+	if want := []string{"control allow"}; !slices.Equal(built, want) {
+		t.Errorf("the preview build runs %q beside the released commands, want %q", built, want)
 	}
 }
 
@@ -549,6 +552,45 @@ func TestPluginLanguages(t *testing.T) {
 	}
 }
 
+// TestControlJoinOfARelay: ruralz control join takes the token of a regional
+// relay, as the table takes its commands, where the build serves relays. Any
+// other build refuses it with the tag and dials nobody.
+func TestControlJoinOfARelay(t *testing.T) {
+	token := join.Token{
+		ID: "01JTOKEN", Secret: make([]byte, 32), Peer: "control.example.com:8092", PeerCA: "sha256:" + strings.Repeat("0", 64),
+		Expires: epoch().Add(time.Hour), Role: controlstore.RoleRelay, Clusters: []string{"prod-eu"},
+	}
+	file := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(file, []byte(token.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name  string
+		s     milestone.Serving
+		dials int
+		want  string
+	}{
+		{"M3", milestone.Serving{Release: 3}, 0, "Planned (M4: Multi-region)"},
+		{"the preview build", milestone.Preview(), 1, "nobody answers"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			o, dials := testOptions(), 0
+			o.Control.Dial = func(_ context.Context, _, address string) (net.Conn, error) {
+				if address != token.Peer {
+					t.Errorf("the join dialed %s, want %s", address, token.Peer)
+				}
+				dials++
+				return nil, errors.New("nobody answers")
+			}
+			r := executeOf(t, registry(o, c.s), "linux", "control", "join", "--data-dir", filepath.Join(t.TempDir(), "data"),
+				"--advertise", "control.eu.example.com:8091", "--join-token-file", file)
+			if r.code != ExitNoResult || r.stdout != "" || !strings.Contains(r.stderr, c.want) || dials != c.dials {
+				t.Errorf("join = exit %d, stdout %q, stderr %q after %d dials; want 2 and %q after %d", r.code, r.stdout, r.stderr, dials, c.want, c.dials)
+			}
+		})
+	}
+}
+
 // TestPlatformGates: dev run, control serve, control join and control
 // restore are not planned on Windows, node drain on macOS and Windows, each
 // exiting 2 with the reason; the others run there.
@@ -584,16 +626,19 @@ func TestPlatformGates(t *testing.T) {
 }
 
 // servedLevel returns the schema level of ruralz/v1alpha1 the embedded
-// schema serves, its maximum x-ruralz-since.
-func servedLevel(t *testing.T) int {
+// schema serves, and servedLevelOf that of any apiVersion: the highest level
+// of a field and of an enum value.
+func servedLevel(t *testing.T) int { return servedLevelOf(t, "ruralz/v1alpha1") }
+
+func servedLevelOf(t *testing.T, apiVersion string) int {
 	t.Helper()
 	set, err := schemaidx.Embedded()
 	if err != nil {
 		t.Fatal(err)
 	}
-	idx, ok := set.Index("ruralz/v1alpha1")
+	idx, ok := set.Index(apiVersion)
 	if !ok {
-		t.Fatal("the embedded schemas serve no ruralz/v1alpha1")
+		t.Fatalf("the embedded schemas serve no %s", apiVersion)
 	}
 	return idx.Level()
 }
@@ -608,13 +653,13 @@ type build struct {
 
 // builds are a release build before milestone M3 exits, which serves
 // ruralz/v1alpha1 alone, and one that serves the whole milestone, ruralz/v1beta1
-// with it, whose schema is at level 0.
+// with it.
 func builds(t *testing.T) []build {
 	t.Helper()
 	level := servedLevel(t)
 	return []build{
 		{"a release before M3 exits", milestone.Serving{Release: 2}, map[string]int{"ruralz/v1alpha1": level}},
-		{"the preview build", milestone.Preview(), map[string]int{"ruralz/v1alpha1": level, "ruralz/v1beta1": 0}},
+		{"the preview build", milestone.Preview(), map[string]int{"ruralz/v1alpha1": level, "ruralz/v1beta1": servedLevelOf(t, "ruralz/v1beta1")}},
 	}
 }
 
@@ -739,6 +784,23 @@ func TestRunUsesTheRealTable(t *testing.T) {
 	errOut.Reset()
 	if code := Run(context.Background(), nil, &out, &errOut); code != ExitNoResult || out.Len() != 0 || !strings.HasPrefix(errOut.String(), "Usage: ruralz") {
 		t.Errorf("Run() = %d, stdout %q, stderr %q", code, out.String(), errOut.String())
+	}
+}
+
+// TestRunFault: a panic beside the command, here of what takes the signals, ends an
+// invocation with the message of an internal error and the exit code of no result, also
+// once the command has its result.
+func TestRunFault(t *testing.T) {
+	signals := func(ctx context.Context) (context.Context, context.CancelFunc) {
+		return ctx, goroutinetest.Panic
+	}
+	var out, errOut bytes.Buffer
+	code := run(t.Context(), []string{"version"}, &out, &errOut, signals)
+	if code != ExitNoResult || !strings.HasPrefix(out.String(), "version: ") {
+		t.Errorf("run(version) = %d, stdout %q; want %d after the version", code, out.String(), ExitNoResult)
+	}
+	if got := errOut.String(); !strings.HasPrefix(got, "ruralz: internal error: "+goroutinetest.Value+"\n") || !strings.Contains(got, goroutinetest.Place) {
+		t.Errorf("stderr is\n%s\nwant the internal error with the stack of the panic", got)
 	}
 }
 

@@ -37,6 +37,13 @@
 // exports batches of up to 512 spans or every second and counts failed
 // batches as export_error.
 //
+// An attempt of a message that is a request has a CONSUMER span in the place of the
+// server span (Tracer.StartMessage). Whether one of an event source was an attempt at
+// all, or a hold that leaves no trace, shows only at its end, and the spans of its
+// Policies and legs end before that. They wait until then, 8,192 on a Node at most, and
+// go to the Processor with the time at which they ended, or nowhere. The context says
+// which spans those are, so the spans of every other request pay nothing for it.
+//
 // The span of an attempt at an AIProvider takes the text of the call
 // (emit.ContentSpan, "Content capture"). It travels beside the SDK's span,
 // whose limit for strings would cut it, and becomes a structured attribute

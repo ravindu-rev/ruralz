@@ -12,7 +12,7 @@
 // Every replica runs a Service. Its streams read the replica's own Control
 // Store and keep every retry, timeout and window themselves, so a Node is
 // served while there is no leader; what only a leader may do, such as
-// consuming a token, goes to it over the status-forwarding class of 8092.
+// consuming a token, goes to it by status forwarding.
 // Nothing here decides which Revision a Node runs: a stream derives that
 // from the Cluster's fleet.Delivery, committed by the Rollout engine.
 package stream
@@ -36,6 +36,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
 	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/nodecert"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
@@ -90,11 +91,9 @@ type Options struct {
 	OnRetired func(record signed.Envelope)
 	// Accounts verifies Kubernetes service account tokens; nil admits none.
 	Accounts Accounts
-	// Kept is the retirement record the replica keeps in its data directory
-	// since a Node presented it, already verified to name this deployment;
-	// nil for none. With it the service starts retired, without a call of
-	// OnRetired, and has the leader commit the record.
-	Kept *signed.Envelope
+	// Relay says that the service runs on a regional relay, whose reports show the
+	// leader what each Node signed itself.
+	Relay bool
 	// Rand spreads the retries, between 0 and 1; nil is crypto/rand.
 	Rand func() float64
 }
@@ -142,8 +141,8 @@ type Service struct {
 	// often the replica became fresh again.
 	revoked, freshened atomic.Uint64
 	// kept is closed once Options.OnRetired has kept the record that retired
-	// the service, or at once for one that needs no keeping; from then on
-	// presented may hold a record for the leader.
+	// the service, or at once for one that needs no keeping, as Retire's; from
+	// then on presented may hold a record for the leader.
 	kept      chan struct{}
 	presented chan presented
 }
@@ -168,7 +167,7 @@ func New(o Options) (*Service, error) {
 	}
 	s := &Service{
 		o: o, clk: o.Clock, log: o.Logger, instance: id.String(),
-		local: newLocal(o.Clock), contents: newContents(o.Store, o.Clock, o.Logger),
+		local: newLocal(o.Clock, o.Relay), contents: newContents(o.Store, o.Clock, o.Logger),
 		sources: newEnrollLimits(o.Clock), opens: newOpenLimits(o.Clock),
 		forwards: make(chan struct{}, maxForwards), verifications: make(chan struct{}, maxVerifications),
 		snapshots: newGate(maxSnapshots, maxSnapshotBytes), deltas: newGate(0, maxDeltaBytes),
@@ -177,11 +176,19 @@ func New(o Options) (*Service, error) {
 	if s.met, err = newMeters(o.Meter, s); err != nil {
 		return nil, err
 	}
-	if o.Kept != nil {
-		s.presented <- presented{Record: *o.Kept}
-		s.retire(nil)
-	}
 	return s, nil
+}
+
+// Retire has the service start retired, without a call of Options.OnRetired,
+// and has the leader commit record: the retirement record that the replica
+// keeps in its data directory since a Node presented it, already verified to
+// name this deployment. It comes before Run and before the handler serves.
+func (s *Service) Retire(record signed.Envelope) {
+	select {
+	case s.presented <- presented{Record: record}:
+	default: // One is on its way already.
+	}
+	s.retire(nil)
 }
 
 // randomFraction returns a random number in [0, 1).
@@ -203,24 +210,22 @@ func (s *Service) Handler() (string, http.Handler) {
 	return controlstream.NewHandler(traced{s: s, t: s.o.Tracer})
 }
 
-// StatusHandler answers a status-forwarding request of a replica on the
-// leader.
-type StatusHandler func(ctx context.Context, from controlstore.PeerIdentity, payload json.RawMessage) (json.RawMessage, error)
-
-// Status returns the leader's handlers of the kinds this service forwards.
-func (s *Service) Status() map[string]StatusHandler {
-	return map[string]StatusHandler{
-		kindEnroll:  s.leading((*term).enroll),
-		kindRenew:   s.leading((*term).renew),
-		kindReport:  s.leading((*term).report),
-		kindRetired: s.leading((*term).retired),
+// Status returns what the leader does with the kinds that this service forwards.
+// A regional relay runs the service too, so it sends each of them, and the leader
+// takes of it what relayed.go says.
+func (s *Service) Status() map[string]controlstore.StatusKind {
+	return map[string]controlstore.StatusKind{
+		kindEnroll:  {Answer: s.leading((*term).enroll), Relays: true},
+		kindRenew:   {Answer: s.leading((*term).renew), Relays: true},
+		kindReport:  {Answer: s.leading((*term).report), Relays: true},
+		kindRetired: {Answer: s.leading((*term).retired), Relays: true},
 	}
 }
 
 // leading returns the handler that answers with the current term, or that
 // this replica does not lead: a refusal travels in the answer, since an
 // error of the handler would reach the caller without its code.
-func (s *Service) leading(fn func(*term, context.Context, controlstore.PeerIdentity, json.RawMessage) (any, error)) StatusHandler {
+func (s *Service) leading(fn func(*term, context.Context, controlstore.PeerIdentity, json.RawMessage) (any, error)) func(context.Context, controlstore.PeerIdentity, json.RawMessage) (json.RawMessage, error) {
 	return func(ctx context.Context, from controlstore.PeerIdentity, payload json.RawMessage) (json.RawMessage, error) {
 		t := s.term.Load()
 		if t == nil {
@@ -236,15 +241,15 @@ func (s *Service) leading(fn func(*term, context.Context, controlstore.PeerIdent
 
 // Run runs what every replica does beside its streams until ctx ends: it
 // loads their content, wakes them when what they act on changes, and
-// reports them to the leader.
+// reports them to the leader. A panic of one ends them all and goes on in Run.
 func (s *Service) Run(ctx context.Context) {
 	began := s.clk.Now()
-	var wg sync.WaitGroup
+	loops, ctx := goroutine.NewGroup(ctx)
 	for _, fn := range []func(context.Context){s.contents.run, s.watch, s.pulse, s.forwardRetirement} {
-		wg.Go(func() { fn(ctx) })
+		loops.Go(func() { fn(ctx) })
 	}
-	wg.Go(func() { s.report(ctx, began) })
-	wg.Wait()
+	loops.Go(func() { s.report(ctx, began) })
+	loops.Wait()
 }
 
 // Lead runs what the leader does until its term, ctx, ends.
@@ -419,12 +424,12 @@ func (s *Service) Nodes(cluster string) []fleet.NodeStatus {
 	return s.local.list(cluster)
 }
 
-// Steady returns the last time Nodes may have been on their way from one
-// replica to another, now on a replica that does not lead, which cannot
-// tell.
-func (s *Service) Steady() time.Time {
+// Steady returns the last time Nodes of a Cluster may have been on their way from
+// one replica or regional relay to another, now on a replica that does not lead,
+// which cannot tell.
+func (s *Service) Steady(cluster string) time.Time {
 	if t := s.term.Load(); t != nil {
-		return t.table.steadySince()
+		return t.table.steadySince(cluster)
 	}
 	return s.clk.Now()
 }

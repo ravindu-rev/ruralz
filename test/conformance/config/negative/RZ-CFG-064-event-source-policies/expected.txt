@@ -1,0 +1,16 @@
+ruralz.yaml:207:7 error RZ-CFG-064 Route/api-key spec.policies[name=p-api-key]: Policy "p-api-key" (auth.api-key) needs the credential of a client, which no message of an event source has
+ruralz.yaml:219:7 error RZ-CFG-064 Route/basic spec.policies[name=p-basic]: Policy "p-basic" (auth.basic) needs the credential of a client, which no message of an event source has
+ruralz.yaml:231:7 error RZ-CFG-064 Route/jwt spec.policies[name=p-jwt]: Policy "p-jwt" (auth.jwt) needs the credential of a client, which no message of an event source has
+ruralz.yaml:243:7 error RZ-CFG-064 Route/mtls spec.policies[name=p-mtls]: Policy "p-mtls" (auth.mtls) needs the credential of a client, which no message of an event source has
+ruralz.yaml:255:7 error RZ-CFG-064 Route/quota spec.policies[name=p-quota]: Policy "p-quota" (quota) needs the Consumer of a request, which no message of an event source has
+ruralz.yaml:267:7 error RZ-CFG-064 Route/ip spec.policies[name=p-ip]: Policy "p-ip" (authz.ip) needs the address of a client, which no message of an event source has
+ruralz.yaml:279:7 error RZ-CFG-064 Route/geoip spec.policies[name=p-geoip]: Policy "p-geoip" (authz.geoip) needs the address of a client, which no message of an event source has
+ruralz.yaml:291:7 error RZ-CFG-064 Route/cors spec.policies[name=p-cors]: Policy "p-cors" (cors) answers browsers, and no message comes from one
+ruralz.yaml:303:7 error RZ-CFG-064 Route/cache spec.policies[name=p-cache]: Policy "p-cache" (cache) needs a response to cache, and nobody gets the answer to a message
+ruralz.yaml:315:7 error RZ-CFG-064 Route/sign spec.policies[name=p-sign]: Policy "p-sign" (auth.jwt-sign) runs for responses alone, and nobody gets the answer to a message
+ruralz.yaml:327:7 error RZ-CFG-064 Route/reply spec.policies[name=p-reply]: Policy "p-reply" (transform.response) runs for responses alone, and nobody gets the answer to a message
+ruralz.yaml:339:7 error RZ-CFG-064 Route/budget spec.policies[name=p-budget]: Policy "p-budget" (ai.token-budget) reads ai requests, but the Route has no ai Upstream
+ruralz.yaml:351:7 error RZ-CFG-064 Route/documents spec.policies[name=p-documents]: Policy "p-documents" (validation.graphql) reads graphql requests, but the Route has no graphql Upstream and no supergraph
+ruralz.yaml:363:7 error RZ-CFG-064 Route/guardrail spec.policies[name=p-guardrail]: Policy "p-guardrail" (ai.guardrail) reads ai requests, but the Route has no ai Upstream
+ruralz.yaml:375:7 error RZ-CFG-064 Route/answers spec.policies[name=p-answers]: Policy "p-answers" (ai.semantic-cache) reads ai requests, but the Route has no ai Upstream
+ruralz.yaml:385:7 error RZ-CFG-064 Route/tools spec.policies[name=p-tools]: Policy "p-tools" (ai.mcp) answers MCP clients, and no message comes from one

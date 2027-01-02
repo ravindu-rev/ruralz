@@ -54,7 +54,7 @@ const (
 // echoed, since it may carry the token, and a secret is never part of
 // one.
 var (
-	errNoSecret      = upstreamcred.Failure(emit.AIRefreshSecret, errors.New("the credential secret has no resolved value"))
+	errNoSecret      = upstreamcred.Failure(emit.RefreshSecret, errors.New("the credential secret has no resolved value"))
 	errMalformed     = invalid("token response is not a JSON object")
 	errNoAccessToken = invalid("token response has no access_token")
 	errTokenChars    = invalid("token response access_token is not visible ASCII")
@@ -64,7 +64,7 @@ var (
 
 // invalid returns the failure of a fetch whose response holds no usable token.
 func invalid(text string) error {
-	return upstreamcred.Failure(emit.AIRefreshInvalid, errors.New(text))
+	return upstreamcred.Failure(emit.RefreshInvalid, errors.New(text))
 }
 
 // token is an obtained access or ID token. It never prints its value.
@@ -111,7 +111,7 @@ const (
 // reason returns the reason that the fetch counts as.
 func (e *statusError) reason() int {
 	if e.code == codeServerError || e.code == codeUnavailable {
-		return emit.AIRefreshUnavailable
+		return emit.RefreshUnavailable
 	}
 	return upstreamcred.ReasonOfStatus(e.status)
 }

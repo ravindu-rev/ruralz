@@ -6,6 +6,7 @@ package composition
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -17,6 +18,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -250,6 +253,57 @@ func TestStepPanicRecovered(t *testing.T) {
 				t.Errorf("log = %q, want the fault with its type and no panic text", out)
 			}
 		})
+	}
+}
+
+// TestStepPanicOfAnotherGoroutine: a fault that a leg carries from a goroutine
+// of its own is logged with the type and the stack that it had there.
+func TestStepPanicOfAnotherGoroutine(t *testing.T) {
+	f := newFixture(t, "a")
+	var logged strings.Builder
+	f.e.log = newTextLogger(&logged)
+	f.leg("a").fn = func(context.Context, upstream.Target) (*snapshot.UpstreamResponse, error) {
+		var inner goroutine.Group
+		inner.Go(goroutinetest.Panic)
+		inner.Wait()
+		return nil, nil
+	}
+	comp := f.compile(composition(v1alpha1.CompositionModeAggregate, stepTo("a", "a", "/a")))
+	if _, err := f.forward(comp); codeOf(err) != CodeStepFailed {
+		t.Errorf("Forward = %v, want RZ-RT-015", err)
+	}
+	if out := logged.String(); !strings.Contains(out, "panic_type=string") || !strings.Contains(out, goroutinetest.Place) || strings.Contains(out, goroutinetest.Value) {
+		t.Errorf("log = %q, want the type and the stack of the place and not the value", out)
+	}
+}
+
+// TestPanicOutsideAStep: a panic of an aggregate step's goroutine that is not
+// the step's own cancels the siblings and goes on in Forward, with every
+// in-flight unit and byte given back.
+func TestPanicOutsideAStep(t *testing.T) {
+	f := newFixture(t, "a", "b")
+	f.e.log = goroutinetest.Logger(slog.DiscardHandler, "composition step panic recovered")
+	f.leg("a").fn = func(context.Context, upstream.Target) (*snapshot.UpstreamResponse, error) { panic("step exploded") }
+	f.leg("b").fn = func(ctx context.Context, _ upstream.Target) (*snapshot.UpstreamResponse, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	comp := f.compile(composition(v1alpha1.CompositionModeAggregate, stepTo("a", "a", "/a"), stepTo("b", "b", "/b")))
+	goroutinetest.Check(t, goroutinetest.Caught(func() { _, _ = f.forward(comp) }))
+	if n := f.units.InUse(); n != 0 {
+		t.Errorf("%d in-flight units are held after the panic", n)
+	}
+	if n := f.budget.Used(); n != 0 {
+		t.Errorf("%d bytes of the budget are held after the panic", n)
+	}
+	f.leg("a").fn = answer(func() *snapshot.UpstreamResponse { return jsonResp(200, `{"a":1}`) })
+	f.leg("b").fn = answer(func() *snapshot.UpstreamResponse { return jsonResp(200, `{"b":1}`) })
+	resp, err := f.forward(comp)
+	if err != nil {
+		t.Fatalf("the next request: %v", err)
+	}
+	if got := read(t, resp); got != `{"a":1,"b":1}` {
+		t.Errorf("the next request got %s", got)
 	}
 }
 

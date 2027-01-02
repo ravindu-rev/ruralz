@@ -22,6 +22,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -115,7 +116,8 @@ type session struct {
 	config   configuration
 	feed     feed
 	renewals renewals
-	wg       sync.WaitGroup
+	// parts are the goroutines beside the handler's while the stream is open.
+	parts *goroutine.Group
 }
 
 // admitKey changes whenever Admit may answer otherwise.
@@ -269,7 +271,7 @@ func (s *Service) Stream(ctx context.Context, p controlstream.Peer, conn control
 	if after, ok := s.opens.take(); !ok {
 		s.met.shed()
 		if after == 0 {
-			return errcode.Errorf(controlstream.CodeShed, "the replica takes no more new streams now; try again later")
+			return errFull()
 		}
 		return x.finish(&reconnectError{after: after, reason: controlv1.ReconnectReason_RECONNECT_REASON_SHED})
 	}
@@ -280,7 +282,8 @@ func (s *Service) Stream(ctx context.Context, p controlstream.Peer, conn control
 	return x.finish(err)
 }
 
-// serve opens the stream and runs it.
+// serve opens the stream and runs it. A panic of what the stream does, on any
+// goroutine, ends this stream alone and goes on in the RPC's.
 func (x *session) serve(ctx context.Context) error {
 	hello, err := x.hello()
 	if err != nil {
@@ -299,20 +302,22 @@ func (x *session) serve(ctx context.Context) error {
 	if !ok {
 		return errCopied()
 	}
+	defer x.leave(ctx)
 	if old != nil {
 		old.end(errSuperseded())
 	}
 	x.s.met.admitted()
 	x.s.log.DebugContext(ctx, "Node connected", slog.String(catalog.KeyNodeID, x.peer.NodeID), slog.String(catalog.KeyCluster, x.peer.Cluster))
-	var reader sync.WaitGroup
-	reader.Go(x.receive)
-	ctx, cancel := context.WithCancel(ctx)
-	err = x.run(ctx)
-	cancel()
-	x.release()
-	x.ender.StopReceiving()
-	reader.Wait()
-	x.wg.Wait()
+	x.parts, ctx = goroutine.NewGroup(ctx)
+	defer x.parts.Stop()
+	defer x.ender.StopReceiving()
+	defer x.release()
+	x.parts.Go(x.receive)
+	return x.run(ctx)
+}
+
+// leave records the end of the stream once nothing of it runs any longer.
+func (x *session) leave(ctx context.Context) {
 	x.mu.Lock()
 	seen, unknown := x.received, x.inbox.unknown
 	x.mu.Unlock()
@@ -321,12 +326,12 @@ func (x *session) serve(ctx context.Context) error {
 		x.s.log.WarnContext(ctx, "the Node sent messages of a kind this release does not know", slog.String(catalog.KeyNodeID, x.peer.NodeID),
 			slog.String(catalog.KeyCluster, x.peer.Cluster), slog.Int(catalog.KeyCount, unknown))
 	}
-	return err
 }
 
 // hello receives the Node's first message, which is a Hello.
 func (x *session) hello() (helloMsg, error) {
 	guard := x.s.clk.AfterFunc(helloTimeout, x.ender.StopReceiving)
+	defer guard.Stop()
 	m, err := x.conn.Receive()
 	fired := !guard.Stop()
 	switch {
@@ -399,20 +404,23 @@ func (x *session) start(h helloMsg) {
 
 // receive receives the Node's messages until the stream ends.
 func (x *session) receive() {
-	for {
-		m, err := x.conn.Receive()
-		x.mu.Lock()
-		if err == nil {
-			x.received = x.s.clk.Now()
-			err = x.inbox.put(m)
-		}
-		x.readErr = err
-		x.mu.Unlock()
+	for more := true; more; {
+		more = x.got(x.conn.Receive())
 		x.wake()
-		if err != nil {
-			return
-		}
 	}
+}
+
+// got leaves what the stream gave for the session, and reports whether there may be
+// more.
+func (x *session) got(m *controlv1.StreamRequest, err error) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if err == nil {
+		x.received = x.s.clk.Now()
+		err = x.inbox.put(m)
+	}
+	x.readErr = err
+	return err == nil
 }
 
 // pull takes what other goroutines left for the session.
@@ -663,6 +671,27 @@ func (s *Service) serving() error {
 		return errcode.Wrap(controlstream.CodeNoLeader, errRetired)
 	case s.draining.Load():
 		return errcode.Errorf(controlstream.CodeNoLeader, "the replica is stopping")
+	}
+	return nil
+}
+
+// errFull refuses a new stream of a replica that takes no more of them now.
+func errFull() error {
+	return errcode.Errorf(controlstream.CodeShed, "the replica takes no more new streams now; try again later")
+}
+
+// Serving says why this replica would not keep a new stream of an enrolled Node
+// now, nil while it would: it is retired or stopping, it heard no leader for so
+// long that it sends its Nodes away, or it sheds new streams.
+func (s *Service) Serving() error {
+	if err := s.serving(); err != nil {
+		return err
+	}
+	if s.rebalancing.Load() {
+		return errcode.Errorf(controlstream.CodeNoLeader, "the replica heard no leader for too long")
+	}
+	if !s.opens.open() {
+		return errFull()
 	}
 	return nil
 }

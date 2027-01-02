@@ -49,36 +49,37 @@ func TestRequestTexts(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		dialect v1alpha1.AIDialect
+		path    string
 		body    string
 		read    []string
 		want    string
 	}{
 		{
-			"the façade", "",
+			"the façade", "", "",
 			`{"model":"chat", "messages":[{"role":"system","content":"a secret"},{"role":"user","content":[{"type":"text","text":"caf\u00e9 secret"}]}], "x":1}`,
 			[]string{"a secret", "café secret"},
 			`{"model":"chat", "messages":[{"role":"system","content":"a [X]"},{"role":"user","content":[{"type":"text","text":"café [X]"}]}], "x":1}`,
 		},
 		{
-			"arguments of a tool call", v1alpha1.AIDialectOpenAI,
+			"arguments of a tool call", v1alpha1.AIDialectOpenAI, "",
 			`{"model":"chat","messages":[{"role":"assistant","tool_calls":[{"id":"1","type":"function","function":{"name":"f","arguments":"{\"q\":\"secret\"}"}}]}]}`,
 			[]string{"1", "f", `{"q":"secret"}`},
 			`{"model":"chat","messages":[{"role":"assistant","tool_calls":[{"id":"1","type":"function","function":{"name":"f","arguments":"{\"q\":\"[X]\"}"}}]}]}`,
 		},
 		{
-			"Messages", v1alpha1.AIDialectAnthropic,
+			"Messages", v1alpha1.AIDialectAnthropic, "",
 			`{"model":"chat","max_tokens":5,"system":"secret","messages":[{"role":"user","content":"secret two"}]}`,
 			[]string{"secret", "secret two"},
 			`{"model":"chat","max_tokens":5,"system":"[X]","messages":[{"role":"user","content":"[X] two"}]}`,
 		},
 		{
-			"generateContent", v1alpha1.AIDialectGemini,
+			"generateContent", v1alpha1.AIDialectGemini, "",
 			`{"contents":[{"role":"user","parts":[{"text":"secret"}]}]}`,
 			[]string{"secret"},
 			`{"contents":[{"role":"user","parts":[{"text":"[X]"}]}]}`,
 		},
 		{
-			"generateContent, with a string of arguments in pieces", v1alpha1.AIDialectGemini,
+			"generateContent, with a string of arguments in pieces", v1alpha1.AIDialectGemini, "",
 			`{"contents":[{"role":"model","parts":[{"functionCall":{"name":"f","partialArgs":[{"jsonPath":"$.q","stringValue":"caf\u00e9 se","willContinue":true},{"jsonPath":"$.n","numberValue":5}],"willContinue":true}}]},` +
 				`{"role":"model","parts":[{"functionCall":{"partialArgs":[{"jsonPath":"$.q","stringValue":"c","willContinue":true},{"jsonPath":"$.q","stringValue":"ret \"b\""},{"jsonPath":"$.r","stringValue":"sec"}]}},{"functionCall":{"partialArgs":[{"jsonPath":"$.r","stringValue":"ret"}]}}]}]}`,
 			[]string{"f", "$.q", `café secret "b"`, "$.n", "5", "$.q", "$.q", "$.r", "sec", "$.r", "ret"},
@@ -86,20 +87,26 @@ func TestRequestTexts(t *testing.T) {
 				`{"role":"model","parts":[{"functionCall":{"partialArgs":[{"jsonPath":"$.q","stringValue":"]","willContinue":true},{"jsonPath":"$.q","stringValue":" \"b\""},{"jsonPath":"$.r","stringValue":"sec"}]}},{"functionCall":{"partialArgs":[{"jsonPath":"$.r","stringValue":"ret"}]}}]}]}`,
 		},
 		{
-			"Converse, with a document as the result of a tool", v1alpha1.AIDialectBedrock,
+			"Converse, with a document as the result of a tool", v1alpha1.AIDialectBedrock, "",
 			`{"messages":[{"role":"user","content":[{"toolResult":{"toolUseId":"1","content":[{"json":{"k":"secret","n":5}}]}}]}]}`,
 			[]string{"k", "secret", "n", "5", "1"},
 			`{"messages":[{"role":"user","content":[{"toolResult":{"toolUseId":"1","content":[{"json":{"k":"[X]","n":5}}]}}]}]}`,
 		},
 		{
-			"Ollama", v1alpha1.AIDialectOllama,
+			"Ollama", v1alpha1.AIDialectOllama, "",
 			`{"model":"chat","messages":[{"role":"user","content":"secret"}]}`,
 			[]string{"secret"},
 			`{"model":"chat","messages":[{"role":"user","content":"[X]"}]}`,
 		},
+		{
+			"InvokeModel", v1alpha1.AIDialectBedrock, "/model/chat/invoke",
+			`{"anthropic_version":"bedrock-2023-05-31","max_tokens":5,"system":"secret","messages":[{"role":"user","content":"secret two"}]}`,
+			[]string{"secret", "secret two"},
+			`{"anthropic_version":"bedrock-2023-05-31","max_tokens":5,"system":"[X]","messages":[{"role":"user","content":"[X] two"}]}`,
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			x := modelcalltest.New(t, modelcalltest.Request{Dialect: c.dialect, Body: c.body, Options: modelcall.Options{Budgeted: true}})
+			x := modelcalltest.New(t, modelcalltest.Request{Dialect: c.dialect, Path: c.path, Body: c.body, Options: modelcall.Options{Budgeted: true}})
 			r, err := x.Call.Request(t.Context(), x)
 			if err != nil {
 				t.Fatal(err)
@@ -408,15 +415,15 @@ func TestTextFields(t *testing.T) {
 	}
 }
 
-// TestTextSigned: of all texts only the thinking of Anthropic Messages is one that its
-// provider has signed and takes back empty: in a request, in an answer that is a document
-// or a stream that the Node holds, and in every piece of a stream, the empty last one
-// included.
+// TestTextSigned: of all texts only the thinking of Anthropic Messages, which InvokeModel
+// has as well, is one that its provider has signed and takes back empty: in a request, in
+// an answer that is a document or a stream that the Node holds, and in every piece of a
+// stream, the empty last one included.
 func TestTextSigned(t *testing.T) {
 	wantSigned := func(t *testing.T, what string, texts *modelcall.Texts, api dialect.API) (n int) {
 		t.Helper()
 		for text := range texts.All() {
-			want := api == dialect.APIMessages && text.Kind == dialect.KindReasoning
+			want := (api == dialect.APIMessages || api == dialect.APIInvoke) && text.Kind == dialect.KindReasoning
 			if n++; text.Signed() != want {
 				t.Errorf("%s: the %s %q is signed: %v, want %v", what, text.Kind, text.Bytes(), text.Signed(), want)
 			}
@@ -426,30 +433,36 @@ func TestTextSigned(t *testing.T) {
 	for _, c := range []struct {
 		name          string
 		dialect       v1alpha1.AIDialect
+		path          string
 		body, answers string
 	}{
 		{
-			"Messages", v1alpha1.AIDialectAnthropic,
+			"Messages", v1alpha1.AIDialectAnthropic, "",
 			`{"model":"chat","max_tokens":5,"messages":[{"role":"user","content":"a"},{"role":"assistant","content":[{"type":"thinking","thinking":"a","signature":"c2ln"},{"type":"text","text":"a"}]}]}`,
 			`{"id":"m1","type":"message","role":"assistant","model":"m","content":[{"type":"thinking","thinking":"a","signature":"c2ln"},{"type":"text","text":"a"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2}}`,
 		},
 		{
-			"Converse", v1alpha1.AIDialectBedrock,
+			"Converse", v1alpha1.AIDialectBedrock, "",
 			`{"messages":[{"role":"assistant","content":[{"reasoningContent":{"reasoningText":{"text":"a","signature":"c2ln"}}},{"text":"a"}]}]}`,
 			`{"output":{"message":{"role":"assistant","content":[{"reasoningContent":{"reasoningText":{"text":"a","signature":"c2ln"}}},{"text":"a"}]}},"stopReason":"end_turn","usage":{"inputTokens":1,"outputTokens":2,"totalTokens":3}}`,
 		},
 		{
-			"generateContent", v1alpha1.AIDialectGemini,
+			"generateContent", v1alpha1.AIDialectGemini, "",
 			`{"contents":[{"role":"model","parts":[{"text":"a","thought":true,"thoughtSignature":"c2ln"},{"text":"a"}]}]}`,
 			`{"candidates":[{"content":{"role":"model","parts":[{"text":"a","thought":true,"thoughtSignature":"c2ln"},{"text":"a"}]},"finishReason":"STOP","index":0}],"modelVersion":"m"}`,
 		},
 		{
-			"Mistral", v1alpha1.AIDialectMistral,
+			"Mistral", v1alpha1.AIDialectMistral, "",
 			`{"model":"chat","messages":[{"role":"assistant","content":[{"type":"thinking","thinking":[{"type":"text","text":"a"}],"signature":"c2ln"},{"type":"text","text":"a"}]}]}`,
 			`{"id":"c1","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":[{"type":"thinking","thinking":[{"type":"text","text":"a"}],"signature":"c2ln"},{"type":"text","text":"a"}]},"finish_reason":"stop"}]}`,
 		},
+		{
+			"InvokeModel", v1alpha1.AIDialectBedrock, "/model/chat/invoke",
+			`{"anthropic_version":"bedrock-2023-05-31","max_tokens":5,"messages":[{"role":"user","content":"a"},{"role":"assistant","content":[{"type":"thinking","thinking":"a","signature":"c2ln"},{"type":"text","text":"a"}]}]}`,
+			`{"id":"m1","type":"message","role":"assistant","model":"m","content":[{"type":"thinking","thinking":"a","signature":"c2ln"},{"type":"text","text":"a"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2}}`,
+		},
 	} {
-		x := modelcalltest.New(t, modelcalltest.Request{Dialect: c.dialect, Body: c.body})
+		x := modelcalltest.New(t, modelcalltest.Request{Dialect: c.dialect, Path: c.path, Body: c.body})
 		r, err := x.Call.Request(t.Context(), x)
 		if err != nil {
 			t.Fatal(err)
@@ -587,10 +600,13 @@ func TestTextSet(t *testing.T) {
 	if want := strings.Replace(chat, "hello", "two", 1); x.Body(t) != want {
 		t.Errorf("the body is %s, want %s", x.Body(t), want)
 	}
+	if r, err = x.Call.Request(t.Context(), x); err != nil {
+		t.Fatal(err)
+	}
 	texts = r.Texts()
 	for text := range texts.All() {
 		text.Set([]byte("other"))
-		text.Set([]byte("hello"))
+		text.Set([]byte("two"))
 	}
 	if texts.Changed() {
 		t.Error("the same content again is a change")

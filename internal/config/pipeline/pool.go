@@ -12,6 +12,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // worker is the yield timer of one goroutine of a run. The units of the
@@ -72,6 +74,9 @@ func (p *unitPanic) Unwrap() error {
 	return err
 }
 
+// Fault returns the panic value and the worker's stack (goroutine.Recovered).
+func (p *unitPanic) Fault() (value any, stack []byte) { return p.value, p.stack }
+
 // parallel calls fn(w, i) for every i in [0, n) on at most p.workers
 // goroutines it starts and waits for, each with its own yield timer. Items
 // are handed out in order. When ctx ends no new item starts and parallel
@@ -88,7 +93,7 @@ func (p *Pipeline) parallel(ctx context.Context, n int, fn func(w *worker, i int
 		stop  atomic.Bool
 		mu    sync.Mutex
 		first *unitPanic
-		wg    sync.WaitGroup
+		wg    goroutine.Group
 	)
 	record := func(u *unitPanic) {
 		stop.Store(true)

@@ -85,6 +85,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/corpus"
+	"github.com/ravindu-rev/ruralz/internal/testkit/unserved"
 )
 
 // update regenerates the corpus (see the package documentation).
@@ -96,13 +97,14 @@ const (
 	// REST example Bundle, the worked example, the diagnostics and the
 	// diff example.
 	configModelDoc = "docs/architecture/02-configuration-model.md"
-	// examplesDir holds the example Bundles beside controlDir.
+	// examplesDir holds the example Bundles, each beside a controlDir.
 	examplesDir = "examples"
-	// controlDir is the directory beside the Bundles under examples/ that
-	// holds the Environment and Cluster files (configuration model "Bundle
-	// layout and merge": control/ sits outside the Bundle).
+	// controlDir is the directory beside a Bundle under examples/ that holds
+	// its Environment and Cluster files (configuration model "Bundle layout and
+	// merge": control/ sits outside the Bundle), the same one for the Bundles
+	// of one directory.
 	controlDir = "control"
-	// environmentsName is the environments file of examples/control.
+	// environmentsName is the environments file of a controlDir.
 	environmentsName = "environments.yaml"
 	// bundleRoot is the file that marks a Bundle root.
 	bundleRoot = "ruralz.yaml"
@@ -141,6 +143,9 @@ type suite struct {
 	control *control
 	// diff compares rendered states as ruralz bundle diff does.
 	diff *diff.Engine
+	// inProcess leaves the built programs out of the runners: the suite is of
+	// another build than theirs (unservingSuite).
+	inProcess bool
 }
 
 // sharedSuite builds the suite once: compiling the schema views takes a
@@ -206,6 +211,41 @@ func mustSuite(t testing.TB) *suite {
 	return s
 }
 
+// unservingSuite is the suite of a build of milestone M3: the pipelines of
+// ruralz and of ruralzd do not serve the features of unserved.Registry, whatever
+// this release serves. ruralz-control says nothing of them.
+var unservingSuite = sync.OnceValues(func() (*suite, error) {
+	release, err := sharedSuite()
+	if err != nil {
+		return nil, err
+	}
+	s := *release
+	s.inProcess = true
+	o := pipeline.Options{
+		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), GRPCMethods: checks.GRPCMethods(), CEL: s.cel,
+		Schemas: s.cli.Schemas(), Registry: unserved.Registry(milestone.Serving{Release: 3}),
+	}
+	if s.node, err = pipeline.New(o); err != nil {
+		return nil, err
+	}
+	o.WarnUnserved, o.Workers = true, runtime.GOMAXPROCS(0)
+	if s.cli, err = pipeline.New(o); err != nil {
+		return nil, err
+	}
+	s.commands = s.cli
+	return &s, nil
+})
+
+// mustUnservingSuite returns unservingSuite, failing t when it does not build.
+func mustUnservingSuite(t testing.TB) *suite {
+	t.Helper()
+	s, err := unservingSuite()
+	if err != nil {
+		t.Fatalf("build the conformance suite of a build that serves less: %v", err)
+	}
+	return s
+}
+
 // path returns the absolute path of a slash path relative to the
 // repository root.
 func (s *suite) path(rel string) string { return filepath.Join(s.root, filepath.FromSlash(rel)) }
@@ -223,7 +263,7 @@ func (s *suite) levels() []int { return []int{s.cli.HubIndex().Level()} }
 // readEnvironments returns the Environments of an environments file in file
 // order, failing t on any finding but the warning of a deprecated apiVersion,
 // which each run that reads the file is held to (pins): the corpus and
-// examples/control hold only files that pass.
+// examples/ hold only files that pass.
 func (s *suite) readEnvironments(t testing.TB, p *pipeline.Pipeline, file string) []string {
 	t.Helper()
 	envs, err := p.ReadEnvironments(context.Background(), environmentsSource(file))
@@ -239,6 +279,23 @@ func (s *suite) readEnvironments(t testing.TB, p *pipeline.Pipeline, file string
 		}
 	}
 	return envs.FileOrder()
+}
+
+// overlays returns the overlay that each Environment of an environments file
+// selects, by the name of the Environment.
+func (s *suite) overlays(t testing.TB, file string) map[string]string {
+	t.Helper()
+	envs, err := s.cli.ReadEnvironments(context.Background(), environmentsSource(file))
+	if err != nil {
+		t.Fatalf("read %s: %v", file, err)
+	}
+	out := map[string]string{}
+	for _, name := range envs.FileOrder() {
+		if e, _ := envs.Select(name); e != nil {
+			out[name] = e.Overlay
+		}
+	}
+	return out
 }
 
 // renders returns the renders of an entry with the environments file

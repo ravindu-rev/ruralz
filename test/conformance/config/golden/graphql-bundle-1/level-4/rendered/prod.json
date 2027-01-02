@@ -1,0 +1,224 @@
+[
+  {
+    "apiVersion": "ruralz/v1beta1",
+    "kind": "Gateway",
+    "metadata": {
+      "name": "edge"
+    },
+    "spec": {
+      "listeners": [
+        {
+          "name": "https",
+          "protocol": "https",
+          "port": 8443,
+          "hostnames": [
+            "api.shop.example"
+          ],
+          "tls": {
+            "certificates": [
+              {
+                "name": "api-shop",
+                "certificate": {
+                  "secretRef": {
+                    "provider": "file",
+                    "name": "/etc/ruralz/tls/tls.crt"
+                  }
+                },
+                "privateKey": {
+                  "secretRef": {
+                    "provider": "file",
+                    "name": "/etc/ruralz/tls/tls.key"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "admin": {
+        "port": 9901
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1beta1",
+    "kind": "Upstream",
+    "metadata": {
+      "name": "products"
+    },
+    "spec": {
+      "protocol": "graphql",
+      "endpoints": [
+        {
+          "address": "products.shop.svc:4001"
+        }
+      ],
+      "timeout": "2s",
+      "retries": {
+        "retryOn": "error != null ? error.kind in [\"connect\", \"reset\"] : response.status == 503"
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1beta1",
+    "kind": "Upstream",
+    "metadata": {
+      "name": "reviews"
+    },
+    "spec": {
+      "protocol": "graphql",
+      "endpoints": [
+        {
+          "address": "reviews.shop.svc:4002"
+        }
+      ],
+      "timeout": "1s",
+      "retries": {
+        "retryOn": "error != null ? error.kind in [\"connect\", \"reset\"] : response.status == 503"
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1beta1",
+    "kind": "Policy",
+    "metadata": {
+      "name": "page-documents"
+    },
+    "spec": {
+      "type": "validation.graphql",
+      "config": {
+        "trustedDocuments": {
+          "file": "graphql/documents.json",
+          "digest": "sha256:bfaf660d1d8038db07ab18aa0c4f9bd518bbc94e408fdb80f96823e69f7cc864"
+        }
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1beta1",
+    "kind": "Policy",
+    "metadata": {
+      "name": "shop-cache"
+    },
+    "spec": {
+      "type": "cache",
+      "config": {}
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1beta1",
+    "kind": "Policy",
+    "metadata": {
+      "name": "shop-pages"
+    },
+    "spec": {
+      "type": "cors",
+      "config": {
+        "allowOrigins": [
+          "https://www.shop.example"
+        ],
+        "allowMethods": [
+          "GET",
+          "POST"
+        ],
+        "allowHeaders": [
+          "content-type"
+        ]
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1beta1",
+    "kind": "Route",
+    "metadata": {
+      "name": "product-rest"
+    },
+    "spec": {
+      "match": {
+        "hosts": [
+          "api.shop.example"
+        ],
+        "path": {
+          "template": "/v1/products/{productId}"
+        },
+        "methods": [
+          "GET"
+        ]
+      },
+      "policies": [
+        {
+          "name": "shop-cache"
+        }
+      ],
+      "graphql": {
+        "supergraph": {
+          "file": "graphql/shop.supergraph.graphql",
+          "digest": "sha256:50a505380a3db675bf6f639b74c94c2b74896e4dc20547f798818a041e6409ce"
+        },
+        "subgraphs": [
+          {
+            "name": "products",
+            "upstream": "products"
+          },
+          {
+            "name": "reviews",
+            "upstream": "reviews"
+          }
+        ],
+        "operation": {
+          "document": "query GetProduct($id: ID!) { product(id: $id) { id name price reviews(first: 3) { stars text } } }",
+          "variables": {
+            "id": "request.pathParams.productId"
+          },
+          "target": "product"
+        }
+      },
+      "timeout": "3s"
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1beta1",
+    "kind": "Route",
+    "metadata": {
+      "name": "shop-graph"
+    },
+    "spec": {
+      "match": {
+        "hosts": [
+          "api.shop.example"
+        ],
+        "path": {
+          "exact": "/graphql"
+        }
+      },
+      "policies": [
+        {
+          "name": "shop-pages"
+        },
+        {
+          "name": "shop-cache"
+        },
+        {
+          "name": "page-documents"
+        }
+      ],
+      "graphql": {
+        "supergraph": {
+          "file": "graphql/shop.supergraph.graphql",
+          "digest": "sha256:50a505380a3db675bf6f639b74c94c2b74896e4dc20547f798818a041e6409ce"
+        },
+        "subgraphs": [
+          {
+            "name": "products",
+            "upstream": "products"
+          },
+          {
+            "name": "reviews",
+            "upstream": "reviews"
+          }
+        ]
+      },
+      "timeout": "5s"
+    }
+  }
+]

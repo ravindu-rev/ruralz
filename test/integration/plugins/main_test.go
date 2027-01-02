@@ -15,6 +15,9 @@
 // registry's CA and holding a trust policy with the signing key. The
 // Plugin and Policy resources are the YAML of each example's README, with
 // the pushed image, so the documented resources are the ones that run.
+// Filters of the proxy-wasm corpus
+// (test/conformance/plugin/proxywasm/testdata/filters) run there too, as
+// signed artifacts with Policies of their own.
 //
 // A language whose toolchain is missing skips unless
 // RURALZ_TEST_PDK_TOOLCHAINS is required, as in CI; consumer-counter's
@@ -39,6 +42,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/binaries"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pluginbuild"
 )
@@ -73,8 +77,9 @@ func TestMain(m *testing.M) {
 	os.Exit(runMain(m))
 }
 
-// runMain builds the controllable-clock ruralzd, or takes the build
-// RURALZ_TEST_BIN_DIR names, and the example modules, and runs the tests.
+// runMain builds the controllable-clock preview build of ruralzd, or takes
+// the build RURALZ_TEST_BIN_DIR names, and the example modules, and runs the
+// tests.
 func runMain(m *testing.M) int {
 	ctx := context.Background()
 	dir, err := os.MkdirTemp("", "rz-plugins-")
@@ -88,7 +93,7 @@ func runMain(m *testing.M) int {
 		return 1
 	}
 	bins, err = binaries.Build(ctx, root, filepath.Join(dir, "bin"), binaries.BuildOptions{
-		TestClock: true, Commands: []string{binaries.Ruralzd},
+		TestClock: true, Preview: true, Commands: []string{binaries.Ruralzd},
 	})
 	if err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, "plugins: building ruralzd:", err)
@@ -122,15 +127,22 @@ func buildExamples(ctx context.Context, dir string) map[string]*build {
 }
 
 // revisionDigest returns the Revision digest the configuration pipeline
-// computes for a one-file Bundle, as a file-mode Node loads it without
-// ${VAR} values. A Bundle the pipeline rejects has no Revision: its test
-// render is named by the SHA-256 of its bytes instead.
+// computes for a one-file Bundle, as a file-mode Node of the build under
+// test loads it without ${VAR} values. A Bundle the pipeline rejects has no
+// Revision: its test render is named by the SHA-256 of its bytes instead.
 func revisionDigest() (func([]byte) (string, error), error) {
 	celc, err := cel.New()
 	if err != nil {
 		return nil, err
 	}
-	p, err := pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: celc, Now: time.Now})
+	serving := milestone.Released()
+	if bins.Preview {
+		serving = milestone.Preview()
+	}
+	p, err := pipeline.New(pipeline.Options{
+		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: celc,
+		Serving: &serving, Now: time.Now,
+	})
 	if err != nil {
 		return nil, err
 	}

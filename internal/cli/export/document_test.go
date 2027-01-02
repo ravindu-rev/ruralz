@@ -11,8 +11,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // goldenBundle is the Bundle of the golden files: Gateway edge with the
@@ -251,6 +253,31 @@ func TestPostmanShape(t *testing.T) {
 	}
 	if len(c.Variable) != 1 || c.Variable[0]["key"] != "baseUrl" || c.Variable[0]["value"] != "https://localhost:8443" {
 		t.Errorf("variable = %v, want baseUrl https://localhost:8443 (secure sorts before web)", c.Variable)
+	}
+}
+
+// TestPostmanBaseURL: baseUrl is where the Gateway takes requests, so never a
+// listener for devices, whatever its name; it is empty where there is no other.
+func TestPostmanBaseURL(t *testing.T) {
+	devices := func(name, protocol string) v1alpha1.Listener {
+		return v1alpha1.Listener{Name: name, Protocol: v1alpha1.ListenerProtocol(protocol), Port: 1883}
+	}
+	for _, tc := range []struct {
+		name      string
+		listeners []v1alpha1.Listener
+		want      string
+	}{
+		{"devices first", []v1alpha1.Listener{devices("a", "mqtt"), devices("b", "mqtts"), {Name: "web", Protocol: "http", Port: 8080}}, "http://localhost:8080"},
+		{"the first by name", []v1alpha1.Listener{{Name: "web", Protocol: "http", Port: 8080}, devices("a", "mqtt"), {Name: "secure", Protocol: "https", Port: 8443}}, "https://localhost:8443"},
+		{"devices alone", []v1alpha1.Listener{devices("a", "mqtt")}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := &v1alpha1.Gateway{Spec: v1alpha1.GatewaySpec{Listeners: tc.listeners}}
+			v := &hub.Validated{Bundle: hub.NewBundle([]*hub.Resource{{ID: hub.ID{Kind: v1alpha1.KindGateway, Name: "edge"}, Object: g}})}
+			if got := baseURL(v); got != tc.want {
+				t.Errorf("baseURL = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

@@ -29,7 +29,8 @@ const (
 	// without hashKey.
 	codeSchema = "RZ-CFG-005"
 	// codeUnserved is a feature this Node release does not serve: a
-	// protocol other than http, websocket, grpc and graphql.
+	// protocol other than http, websocket, grpc and graphql, and than that of a
+	// broker for which the Node has a client.
 	codeUnserved = "RZ-CFG-040"
 )
 
@@ -51,13 +52,27 @@ type Config struct {
 	// HashKey is the compiled loadBalancing.hashKey; required with
 	// ring-hash.
 	HashKey expr.Program
+	// Repeatable says of a method at a grpc Upstream, by its path
+	// "/<service>/<method>", whether the Upstream may get the same call twice, which a
+	// hedge and the default of RetryOn ask: the Upstream's own descriptors tell. nil
+	// means that it has none.
+	Repeatable func(path string) bool
 	// RetryOn is the compiled retries.retryOn; nil runs the native form of
 	// expr.DefaultRetryOn (resilience.DefaultRetryOn), which
-	// TestNativeDefaultsEqualCEL holds equal to the compiled default.
+	// TestNativeDefaultsEqualCEL holds equal to the compiled default, and repeats a
+	// unary call that the Upstream may get twice as well (legState.retryAsGet).
 	RetryOn expr.Program
 	// FailureWhen is the compiled circuitBreaker.failureWhen; nil runs the
 	// native form of expr.DefaultFailureWhen, held equal the same way.
 	FailureWhen expr.Program
+	// Messaging are the compiled expressions of messaging; nil for an Upstream
+	// without any.
+	Messaging *Messaging
+	// Read is set for a broker Upstream that an event source reads (Set.SourceWay), and
+	// ReadOnly for one that nothing publishes to. That one needs no client which
+	// publishes, whether it has a topic or not, so it is never broker_unreachable. A dead
+	// letter still gets its message there where nobody publishes it (snapshot.Letter.Take).
+	Read, ReadOnly bool
 	// Metrics are the Upstream's handles from the Revision's admission
 	// plan (emit.Plan.Upstream); nil records nothing.
 	Metrics *emit.UpstreamMetrics
@@ -95,7 +110,13 @@ type settings struct {
 	// protocol, httpVersion, whether WebSocket sessions share a connection, TLS
 	// settings, connection bounds and Endpoint).
 	poolKey string
+	// broker is set for an Upstream with a broker's protocol (parseBroker), which has
+	// only name, runtime, protocol, res, tls and conn beside it.
+	broker *brokerSettings
 }
+
+// key returns the key of the Upstream's runtime.
+func (st *settings) key() runtimeKey { return runtimeKey{name: st.runtime, broker: st.broker != nil} }
 
 // connBounds are the per-connection bounds of an Upstream's pools
 // (docs/architecture/09-traffic-management-and-resilience.md "Deadlines"
@@ -112,17 +133,26 @@ type connBounds struct {
 	ping      time.Duration
 }
 
-// Check reports whether Manager.Compile can serve c with secrets, without
-// creating a runtime, a source or a pool: the settings Compile converts
-// (RZ-CFG-040 for an unserved feature, RZ-CFG-005 for a shape validation
-// rejects first) and the TLS client configuration it builds from secrets
-// (the tlsconf codes, RZ-CFG-026 for a certificate or key that does not
-// load). The snapshot compiler checks every Upstream so it reports each
-// one Compile would refuse, not only the first.
-func Check(c *Config, secrets secret.Store) error {
-	st, err := parseSettings(c)
+// Check reports whether Compile can serve c with secrets, without creating a
+// runtime, a source, a pool or the client of a broker: the settings Compile
+// converts (RZ-CFG-040 for an unserved feature, RZ-CFG-005 for a shape
+// validation rejects first), the TLS client configuration it builds from
+// secrets (the tlsconf codes, RZ-CFG-026 for a certificate or key that does
+// not load) and the credentials for a broker. The snapshot compiler checks
+// every Upstream so it reports each one Compile would refuse, not only the
+// first.
+func (m *Manager) Check(c *Config, secrets secret.Store) error {
+	st, err := m.parse(c)
 	if err != nil {
 		return err
+	}
+	if st.broker != nil {
+		a, err := m.lend(&st, secrets, nil)
+		if err != nil {
+			return fmt.Errorf("upstream %q: %w", st.name, err)
+		}
+		a.close()
+		return nil
 	}
 	if st.tls == nil {
 		return nil
@@ -281,9 +311,8 @@ func algorithm(lb *v1alpha1.LoadBalancing) (balance.Algorithm, error) {
 func resilienceConfig(sp *v1alpha1.UpstreamSpec, c *Config) resilience.Config {
 	rc := resilience.DefaultConfig()
 	rc.Timeout = duration(sp.Timeout, 0)
-	if r := sp.Retries; r != nil {
-		rc.Retry.Attempts = count(r.Attempts, rc.Retry.Attempts)
-		rc.Retry.PerTryTimeout = duration(r.PerTryTimeout, 0)
+	if sp.Retries != nil {
+		setRetries(&rc.Retry, sp.Retries)
 	}
 	rc.Retry.RetryOn = c.RetryOn
 	if b := sp.CircuitBreaker; b != nil {
@@ -295,6 +324,23 @@ func resilienceConfig(sp *v1alpha1.UpstreamSpec, c *Config) resilience.Config {
 	rc.Breaker.FailureWhen = c.FailureWhen
 	rc.Normalize()
 	return rc
+}
+
+// setRetries overrides rc, which holds the defaults, with the fields of r that are
+// present. backoff, budget and hedgeDelay take their defaults one by one, so
+// budget: {min: 10} keeps the 20 percent.
+func setRetries(rc *resilience.RetryConfig, r *v1alpha1.Retries) {
+	rc.Attempts = count(r.Attempts, rc.Attempts)
+	rc.PerTryTimeout = duration(r.PerTryTimeout, rc.PerTryTimeout)
+	if b := r.Backoff; b != nil {
+		rc.Backoff.Base = duration(b.Base, rc.Backoff.Base)
+		rc.Backoff.Max = duration(b.Max, rc.Backoff.Max)
+	}
+	if b := r.Budget; b != nil {
+		rc.Budget.Percent = count(b.Percent, rc.Budget.Percent)
+		rc.Budget.Min = count(b.Min, rc.Budget.Min)
+	}
+	rc.HedgeDelay = duration(r.HedgeDelay, rc.HedgeDelay)
 }
 
 // passivePolicy converts healthCheck.passive.

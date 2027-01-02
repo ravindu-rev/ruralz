@@ -10,7 +10,7 @@
 // Each Cluster has one feed: signed entries whose sequences follow each
 // other without a gap, and a head that names the last sequence and holds
 // the high-water mark signed with it. Both are records of the Control
-// Store, written in one Raft entry with their audit entry. An entry whose
+// Store, written in one entry with their audit entry. An entry whose
 // work is done is replaced, at its original sequence, by a signed collected
 // item that covers every neighbor whose work is done too, so a feed never
 // has an unsigned gap and holds at most a few records more than live
@@ -30,7 +30,7 @@
 // entries operators add, the certificates of revoked Nodes, collections,
 // tombstones, and every entry signed anew after the online key or the
 // storeEpoch changed. It also signs a high-water mark every 10 seconds,
-// which never enters the Raft log: followers fetch the marks with a
+// which never enters the log: followers fetch the marks with a
 // status-forwarding message.
 package revocation
 
@@ -47,6 +47,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/revocation"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
@@ -92,6 +93,10 @@ const (
 	// of the JWKS refresh and the maximum token lifetime, 30 hours
 	// (target).
 	KeyUnseen = 6*time.Hour + revocation.MaxTokenLifetime
+	// ackGrace is how long a connected Node may take to acknowledge a key entry
+	// before it counts as one that cannot tell whether the key is served
+	// (target). Each new stream of a Node begins without an acknowledgment.
+	ackGrace = time.Minute
 	// passInterval is how often the leader looks for entries to collect.
 	passInterval = time.Minute
 	// expiryMargin is how long after its end an entry is collected, so a
@@ -217,15 +222,16 @@ func New(o Options) (*Service, error) {
 }
 
 // Run keeps the copy, the credentials of the recorded Revisions and, on a
-// follower, the leader's marks current until ctx is done.
+// follower, the leader's marks current until ctx is done. A panic of one loop
+// ends the others, and goes on in Run.
 func (s *Service) Run(ctx context.Context) {
-	var wg sync.WaitGroup
-	wg.Go(func() { s.loop(ctx, 0, 0, s.follow) })
-	wg.Go(func() { s.loop(ctx, holdingsSpacing, holdingsRetry, s.readHoldings) })
+	loops, ctx := goroutine.NewGroup(ctx)
+	loops.Go(func() { s.loop(ctx, 0, 0, s.follow) })
+	loops.Go(func() { s.loop(ctx, holdingsSpacing, holdingsRetry, s.readHoldings) })
 	if s.o.SendStatus != nil {
-		wg.Go(func() { s.fetchLoop(ctx) })
+		loops.Go(func() { s.fetchLoop(ctx) })
 	}
-	wg.Wait()
+	loops.Wait()
 }
 
 // loop calls step at once, again after each change of the Control Store or

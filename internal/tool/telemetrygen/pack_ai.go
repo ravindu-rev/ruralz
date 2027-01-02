@@ -89,9 +89,9 @@ func aiDashboard() dashboardDef {
 				q(`sum by (aimodel, from, to, error_class) (increase(`+catalog.AIFallbacksTotal+sel(`aimodel=~"$aimodel",from=~"$provider"`)+`)) > 0`,
 					"{{aimodel}} {{from}} to {{to}} {{error_class}}")).
 				withDescription("From the AIProvider that failed to the one that followed."),
-			ts("Candidates that cannot express the request", unitShort,
+			ts("Candidates that cannot take the request", unitShort,
 				q(`sum by (aimodel, provider, model) (increase(`+catalog.AIUnfitCandidatesTotal+sel(called)+`)) > 0`, "{{aimodel}} {{provider}} {{model}}")).
-				withDescription("The API of the candidate has no place for something that the client asks for, so the request went on to the next one. Where no candidate has, the client gets RZ-AI-002."),
+				withDescription("The API of the candidate has no place for something that the client asks for, or its model does not go with InvokeModel of Bedrock, so the request went on to the next one. Where no candidate can take it, the client gets RZ-AI-002."),
 			ts("Share of attempts that failed", unitPercent,
 				q(`sum by (provider, model) (rate(`+catalog.AIFailedAttemptsTotal+sel(provider)+`)) / sum by (provider, model) (rate(`+
 					catalog.AIRequestDurationSeconds+`_count`+sel(provider)+`))`, "{{provider}} {{model}}")),

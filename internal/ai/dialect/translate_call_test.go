@@ -35,18 +35,26 @@ func describeCall(t *testing.T, c *Call) string {
 	if c.DroppedMarkers > 0 {
 		fmt.Fprintf(&out, "(%d markers dropped)\n", c.DroppedMarkers)
 	}
-	if c.Body != nil {
-		if err := json.Indent(&out, c.Body, "", "  "); err != nil {
+	show := func(text []byte) {
+		if err := json.Indent(&out, text, "", "  "); err != nil {
 			t.Fatal(err)
 		}
 		out.WriteByte('\n')
+	}
+	if c.Body != nil {
+		show(c.Body)
+	}
+	if c.Echo != nil {
+		out.WriteString("(the answer repeats)\n")
+		show(echoOf(c))
 	}
 	return out.String()
 }
 
 // TestTranslatedCalls sends whole requests to every dialect and compares all of
-// each call with a golden file: path, query, header fields and body. Of the
-// client's header fields only the betas that the operator allows go on.
+// each call with a golden file: path, query, header fields and body, and what the
+// answer repeats of the request. Of the client's header fields only the betas that
+// the operator allows go on.
 func TestTranslatedCalls(t *testing.T) {
 	header := http.Header{
 		"Authorization":  {"Bearer client"},
@@ -55,9 +63,11 @@ func TestTranslatedCalls(t *testing.T) {
 		"X-Trace":        {"7"},
 	}
 	limit := int64(500)
-	for _, name := range []string{"conversation", "structured", "functions"} {
+	for name, path := range map[string]string{
+		"conversation": chatPath, "structured": chatPath, "functions": chatPath, "agent": responsesPath,
+	} {
 		t.Run(name, func(t *testing.T) {
-			in := Input{Method: "POST", Path: "/v1/chat/completions", Body: readTestdata(t, "facade", name+".json")}
+			in := Input{Method: "POST", Path: path, Body: readTestdata(t, "facade", name+".json")}
 			r, err := DecodeFacade(in, Options{})
 			if err != nil {
 				t.Fatal(err)
@@ -174,15 +184,25 @@ func TestEmbeddingsCall(t *testing.T) {
 // TestPromptCacheKeys: the key that keeps callers apart goes to the dialects
 // that have a field for it, in place of the client's.
 func TestPromptCacheKeys(t *testing.T) {
+	const mine = `"prompt_cache_key":"k-1"`
 	for _, to := range targets() {
-		for _, body := range []string{cell{}.body(), cell{fields: `"prompt_cache_key":"k-1"`}.body()} {
-			_, c, err := facadeCall("/v1/chat/completions", body, to, func(a *Attempt) { a.PromptCacheKey = "of-the-caller" })
+		for _, r := range []struct{ path, body string }{
+			{chatPath, cell{}.body()},
+			{chatPath, cell{fields: mine}.body()},
+			{responsesPath, wish{}.body()},
+			{responsesPath, wish{fields: mine}.body()},
+		} {
+			_, c, err := facadeCall(r.path, r.body, to, func(a *Attempt) { a.PromptCacheKey = "of-the-caller" })
 			if err != nil {
 				t.Fatal(err)
 			}
 			takes := to.dialect == v1alpha1.AIDialectOpenAI || to.dialect == v1alpha1.AIDialectMistral
 			if got := strings.Contains(string(c.Body), `"prompt_cache_key":"of-the-caller"`); got != takes || strings.Contains(string(c.Body), "k-1") {
 				t.Errorf("%s: %s", to.dialect, c.Body)
+			}
+			// What the answer repeats is the key of the client.
+			if strings.Contains(string(c.Echo), "of-the-caller") || c.Echo != nil && strings.Contains(r.body, mine) != strings.Contains(string(c.Echo), mine) {
+				t.Errorf("%s: the answer says %s", to.dialect, c.Echo)
 			}
 		}
 	}
@@ -192,10 +212,11 @@ func TestPromptCacheKeys(t *testing.T) {
 // no others. The number of lost ones is counted, unless the configuration of
 // the model switches markers off.
 func TestMarkersOfTheFacade(t *testing.T) {
-	body := cell{
-		fields:   `"cache_control":{"type":"ephemeral"}`,
-		messages: user(`{"type":"text","text":"Hi","cache_control":{"type":"ephemeral","ttl":"1h"}}`),
-	}.body()
+	const top = `"cache_control":{"type":"ephemeral"}`
+	bodies := map[string]string{
+		chatPath:      cell{"", top, user(`{"type":"text","text":"Hi","cache_control":{"type":"ephemeral","ttl":"1h"}}`)}.body(),
+		responsesPath: wish{"", top, shows(`{"type":"input_text","text":"Hi","cache_control":{"type":"ephemeral","ttl":"1h"}}`)}.body(),
+	}
 	for _, c := range []struct {
 		target
 		off     bool
@@ -214,13 +235,15 @@ func TestMarkersOfTheFacade(t *testing.T) {
 		{targets()[4], false, 0, 2},
 		{targets()[5], false, 0, 2},
 	} {
-		_, call, err := facadeCall("/v1/chat/completions", body, c.target, func(a *Attempt) { a.DisablePromptCache = c.off })
-		if err != nil {
-			t.Fatal(err)
-		}
-		sent := strings.Count(string(call.Body), "cache_control") + strings.Count(string(call.Body), "cachePoint")
-		if sent != c.sent || call.DroppedMarkers != c.dropped {
-			t.Errorf("%s, switched off %v: %d markers sent and %d dropped, want %d and %d: %s", c.model, c.off, sent, call.DroppedMarkers, c.sent, c.dropped, call.Body)
+		for path, body := range bodies {
+			_, call, err := facadeCall(path, body, c.target, func(a *Attempt) { a.DisablePromptCache = c.off })
+			if err != nil {
+				t.Fatal(err)
+			}
+			sent := strings.Count(string(call.Body), "cache_control") + strings.Count(string(call.Body), "cachePoint")
+			if sent != c.sent || call.DroppedMarkers != c.dropped {
+				t.Errorf("%s, switched off %v, %s: %d markers sent and %d dropped, want %d and %d: %s", c.model, c.off, path, sent, call.DroppedMarkers, c.sent, c.dropped, call.Body)
+			}
 		}
 	}
 }
@@ -312,19 +335,27 @@ func TestCallIDs(t *testing.T) {
 			t.Errorf("%s takes %s as %q, and %q as %q", c.dialect, spelled, again, c.id, got)
 		}
 	}
-	for _, to := range targets()[1:] {
-		call := `{"role":"assistant","tool_calls":[{"id":"a.b","type":"function","function":{"name":"f"}}]},{"role":"tool","tool_call_id":"a.b","content":"1"}`
-		_, short, err := facadeCall("/v1/chat/completions", cell{fields: tools, messages: saysHi + "," + call}.body(), to, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, long, err := facadeCall("/v1/chat/completions", cell{fields: tools, messages: saysHi + "," + call + "," + saysHi}.body(), to, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		id := (&form{to: Endpoint{Dialect: to.dialect}}).fit([]byte("a.b"))
-		if n := bytes.Count(short.Body, id); n != 2 || bytes.Count(long.Body, id) != 2 {
-			t.Errorf("%s: %q is there %d times in %s\nand %s", to.dialect, id, n, short.Body, long.Body)
+	const (
+		call = `{"role":"assistant","tool_calls":[{"id":"a.b","type":"function","function":{"name":"f"}}]},{"role":"tool","tool_call_id":"a.b","content":"1"}`
+		item = `{"type":"function_call","call_id":"a.b","name":"f","arguments":""},{"type":"function_call_output","call_id":"a.b","output":"1"}`
+	)
+	for path, bodies := range map[string][2]string{
+		chatPath:      {cell{fields: tools, messages: saysHi + "," + call}.body(), cell{fields: tools, messages: saysHi + "," + call + "," + saysHi}.body()},
+		responsesPath: {wish{fields: twoTools, input: userHi + "," + item}.body(), wish{fields: twoTools, input: userHi + "," + item + "," + userHi}.body()},
+	} {
+		for _, to := range targets()[1:] {
+			short, err := facadeCallOf(path, bodies[0], to, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			long, err := facadeCallOf(path, bodies[1], to, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := (&form{to: Endpoint{Dialect: to.dialect}}).fit([]byte("a.b"))
+			if n := bytes.Count(short.Body, id); n != 2 || bytes.Count(long.Body, id) != 2 {
+				t.Errorf("%s, %s: %q is there %d times in %s\nand %s", to.dialect, path, id, n, short.Body, long.Body)
+			}
 		}
 	}
 }

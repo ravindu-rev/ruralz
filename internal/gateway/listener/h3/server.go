@@ -6,11 +6,9 @@ package h3
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
-	"runtime/debug"
 	"slices"
 	"sync"
 	"time"
@@ -19,6 +17,8 @@ import (
 	"github.com/quic-go/quic-go/http3"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -69,6 +69,10 @@ type Options struct {
 	Clock clock.Clock
 	// ErrorLog receives the errors of the HTTP/3 server; nil discards them.
 	ErrorLog slog.Handler
+	// Fault hears of a panic in the goroutine that ends the Server, whose
+	// connections may then not end in order. nil leaves the panic to Go, which
+	// ends the process.
+	Fault func(goroutine.Fault)
 }
 
 // Server is one server shard: it serves the connections it is given with one
@@ -101,6 +105,9 @@ func NewServer(o Options) *Server {
 	}
 	if s.clk == nil {
 		s.clk = clock.Real()
+	}
+	if s.opts.Fault == nil {
+		s.opts.Fault = goroutine.Fault.Raise
 	}
 	errLog := o.ErrorLog
 	if errLog == nil {
@@ -144,12 +151,13 @@ func (h atLeastWarn) WithGroup(name string) slog.Handler {
 // It closes a connection whose unread request data takes more than
 // MaxUnreadMemory.
 func (s *Server) Serve(c *Conn) bool {
-	var closing sync.WaitGroup
+	var closing goroutine.Group
 	c.unread.whenFull(func() { closing.Go(func() { s.closeFull(c) }) })
 	_ = s.srv.ServeQUICConn(c.qc)
 	c.unread.whenFull(nil)
+	taken := s.forget(c.qc)
 	closing.Wait()
-	if !s.forget(c.qc) {
+	if !taken {
 		// quic-go refused the connection before connContext saw it, as a
 		// server does that is shutting down.
 		return false
@@ -170,7 +178,7 @@ func (s *Server) closeFull(c *Conn) {
 // connContext is quic-go's ConnContext: it records a connection the server
 // took and puts its record in the context its requests derive from.
 func (s *Server) connContext(ctx context.Context, qc *quic.Conn) context.Context {
-	c := &served{opts: &s.opts, clk: s.clk, slots: make(chan struct{}, MaxStreams), qc: qc, unread: unreadOf(ctx)}
+	c := &served{opts: &s.opts, clk: s.clk, log: s.log, slots: make(chan struct{}, MaxStreams), qc: qc, unread: unreadOf(ctx)}
 	s.mu.Lock()
 	s.conns[qc] = c
 	leaving, closing := s.leaving, s.closing
@@ -239,6 +247,7 @@ func (s *Server) leave() {
 	// connection itself and wait for the handlers, however long they take.
 	go func() {
 		defer close(s.left)
+		defer goroutine.Catch(s.opts.Fault)
 		_ = s.srv.Shutdown(context.Background())
 	}()
 	for _, c := range conns {
@@ -252,17 +261,18 @@ func (s *Server) closeConns() {
 	s.closing = true
 	conns := slices.Collect(maps.Values(s.conns))
 	s.mu.Unlock()
-	var wg sync.WaitGroup
+	var closing goroutine.Group
 	for _, c := range conns {
-		wg.Go(func() { c.close("") })
+		closing.Go(func() { c.close("") })
 	}
-	wg.Wait()
+	closing.Wait()
 }
 
 // served is one connection the Server serves.
 type served struct {
 	opts *Options // the Server's
 	clk  clock.Clock
+	log  *slog.Logger
 	// slots holds one token per running handler.
 	slots chan struct{}
 
@@ -350,10 +360,17 @@ func (c *served) startQuiet() {
 func (c *served) closeIn(d time.Duration) {
 	round := c.round
 	c.quiet = c.clk.AfterFunc(d, func() {
+		defer goroutine.Catch(c.panicked)
 		if reason, ok := c.quietOver(round); ok {
 			c.close(reason)
 		}
 	})
+}
+
+// panicked ends the connection, whose quiet time ended in a panic.
+func (c *served) panicked(f goroutine.Fault) {
+	c.log.Error("HTTP/3 connection panicked", faultlog.Attrs(f)...)
+	c.close("")
 }
 
 // quietOver reports whether the connection is to close at the end of the
@@ -428,7 +445,7 @@ func (s *Server) run(x *exchange) {
 	completed := false
 	defer func() {
 		if v := recover(); v != nil && v != http.ErrAbortHandler { //nolint:errorlint // net/http compares the panic value too
-			s.log.Error("HTTP/3 handler panicked", catalog.KeyError, fmt.Sprint(v), catalog.KeyStack, string(debug.Stack()))
+			s.log.Error("HTTP/3 handler panicked", faultlog.Attrs(*goroutine.Recovered(v))...)
 		}
 		x.end(completed)
 	}()

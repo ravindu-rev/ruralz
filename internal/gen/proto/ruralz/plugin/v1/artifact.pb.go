@@ -31,20 +31,26 @@ const (
 // the artifact against Plugin.spec.
 type ArtifactConfig struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The Plugin ABI the guest targets, ruralz.plugin.v1, the value
-	// Plugin.spec.abi takes.
+	// The Plugin ABI the guest targets, ruralz.plugin.v1 or proxy-wasm, the
+	// value Plugin.spec.abi takes.
 	Abi string `protobuf:"bytes,1,opt,name=abi,proto3" json:"abi,omitempty"`
-	// The Phases the guest exports, by name, such as onRequestHeaders, the
-	// values Plugin.spec.phases takes.
+	// The Phases the guest exports, or has a callback for as a filter of the
+	// proxy-wasm ABI, by name, such as onRequestHeaders, the values
+	// Plugin.spec.phases takes.
 	Phases []string `protobuf:"bytes,2,rep,name=phases,proto3" json:"phases,omitempty"`
-	// The Capabilities the guest's imports need, by identifier, such as
-	// request.headers.read, the values Plugin.spec.capabilities takes.
+	// The Capabilities the guest's imports need, or could use in a filter of the
+	// proxy-wasm ABI, by identifier, such as request.headers.read, the values
+	// Plugin.spec.capabilities takes.
 	Capabilities []string `protobuf:"bytes,3,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
 	// The JSON Schema of the config of plugin Policies using the Plugin, as
 	// Plugin.spec.configSchema holds it.
 	ConfigSchema *structpb.Struct `protobuf:"bytes,4,opt,name=config_schema,json=configSchema,proto3" json:"config_schema,omitempty"`
-	// The version of the PDK that built the guest.
-	PdkVersion    string `protobuf:"bytes,5,opt,name=pdk_version,json=pdkVersion,proto3" json:"pdk_version,omitempty"`
+	// The version of the PDK that built the guest, empty for a filter of the
+	// proxy-wasm ABI.
+	PdkVersion string `protobuf:"bytes,5,opt,name=pdk_version,json=pdkVersion,proto3" json:"pdk_version,omitempty"`
+	// The root ID that the project gives its filter of the proxy-wasm ABI, the
+	// value Plugin.spec.rootId takes; empty without one.
+	RootId        string `protobuf:"bytes,6,opt,name=root_id,json=rootId,proto3" json:"root_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -114,18 +120,26 @@ func (x *ArtifactConfig) GetPdkVersion() string {
 	return ""
 }
 
+func (x *ArtifactConfig) GetRootId() string {
+	if x != nil {
+		return x.RootId
+	}
+	return ""
+}
+
 var File_ruralz_plugin_v1_artifact_proto protoreflect.FileDescriptor
 
 const file_ruralz_plugin_v1_artifact_proto_rawDesc = "" +
 	"\n" +
-	"\x1fruralz/plugin/v1/artifact.proto\x12\x10ruralz.plugin.v1\x1a\x1cgoogle/protobuf/struct.proto\"\xbd\x01\n" +
+	"\x1fruralz/plugin/v1/artifact.proto\x12\x10ruralz.plugin.v1\x1a\x1cgoogle/protobuf/struct.proto\"\xd6\x01\n" +
 	"\x0eArtifactConfig\x12\x10\n" +
 	"\x03abi\x18\x01 \x01(\tR\x03abi\x12\x16\n" +
 	"\x06phases\x18\x02 \x03(\tR\x06phases\x12\"\n" +
 	"\fcapabilities\x18\x03 \x03(\tR\fcapabilities\x12<\n" +
 	"\rconfig_schema\x18\x04 \x01(\v2\x17.google.protobuf.StructR\fconfigSchema\x12\x1f\n" +
 	"\vpdk_version\x18\x05 \x01(\tR\n" +
-	"pdkVersionBLZJgithub.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/plugin/v1;pluginv1b\x06proto3"
+	"pdkVersion\x12\x17\n" +
+	"\aroot_id\x18\x06 \x01(\tR\x06rootIdBLZJgithub.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/plugin/v1;pluginv1b\x06proto3"
 
 var (
 	file_ruralz_plugin_v1_artifact_proto_rawDescOnce sync.Once

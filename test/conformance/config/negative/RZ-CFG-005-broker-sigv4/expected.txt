@@ -1,0 +1,1 @@
+ruralz.yaml:26:18 error RZ-CFG-005 Upstream/events spec.messaging.credentials.sigv4.roleArn: messaging.credentials.sigv4.roleArn is not taken by source instance-metadata

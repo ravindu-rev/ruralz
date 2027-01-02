@@ -8,7 +8,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -37,7 +39,7 @@ import (
 // sources"): the resources of a Bundle and the Environments of its run,
 // applied to a fake API server as a client applies them, which the CRD
 // source follows with the client of the shipped binary. One path applies
-// them in the version that is stored, and one in a version that the
+// them in the version that is stored, and one in the earlier version that the
 // CustomResourceDefinitions serve beside it (webhook). The server checks no
 // schema, so what the definitions refuse reaches Ruralz Control as well.
 //
@@ -196,9 +198,9 @@ func objectOf(d profile.Document, apiVersion string) (string, error) {
 
 // fromNamespace builds a case as the CRD source does, from the objects of a
 // namespace bound to every Environment of the run that has no overlay. They
-// are applied in apiVersion: the stored one, which is the one version of the
-// cluster's definitions, or the later one, in a cluster whose definitions serve
-// both and whose API server converts every object through the webhook.
+// are applied in apiVersion. In the stored one no object goes through the
+// webhook, from the client to the conditions that the source writes. In the
+// earlier one the API server converts every object.
 func (c *control) fromNamespace(t testing.TB, apiVersion string) func(context.Context, controlCase, run) (map[string]outcome, error) {
 	var hook *webhook
 	return func(ctx context.Context, in controlCase, r run) (map[string]outcome, error) {
@@ -218,17 +220,12 @@ func (c *control) fromNamespace(t testing.TB, apiVersion string) func(context.Co
 			}
 		}
 		clk := clocktest.New(cliEpoch())
-		var api *kubeapi.Server
-		if apiVersion == storedVersion {
-			api, err = kubeapi.New(kubeapi.Options{Kinds: kubeapi.RuralzKinds(), Now: clk.Now}) //nolint:contextcheck // the API server runs until Close.
-		} else {
-			if hook == nil {
-				if hook, err = newWebhook(t); err != nil { //nolint:contextcheck // the webhook serves the later cases too.
-					return nil, err
-				}
+		if hook == nil {
+			if hook, err = newWebhook(t); err != nil { //nolint:contextcheck // the webhook serves the later cases too.
+				return nil, err
 			}
-			api, err = hook.cluster(clk) //nolint:contextcheck // the API server runs until Close.
 		}
+		api, err := hook.cluster(clk) //nolint:contextcheck // the API server runs until Close.
 		if err != nil {
 			return nil, err
 		}
@@ -266,7 +263,7 @@ func (c *control) fromNamespace(t testing.TB, apiVersion string) func(context.Co
 				if err != nil {
 					return nil, err
 				}
-				return client.Objects()
+				return client.Objects(crd.Group, path.Base(earlierVersion), path.Base(storedVersion))
 			},
 			Builder: crd.NewRevisions(store, b), Definer: definition.New(definition.Options{Store: store, Clock: clk}), Views: c.views,
 		})
@@ -291,6 +288,8 @@ func (c *control) fromNamespace(t testing.TB, apiVersion string) func(context.Co
 			if err := converted(api); err != nil {
 				return nil, err
 			}
+		} else if calls := api.Conversions(); len(calls) > 0 {
+			return nil, fmt.Errorf("%s goes through the conversion webhook, from %s to %s, though it was applied in the stored version", calls[0].Object, calls[0].From, calls[0].To)
 		}
 		for name, o := range out {
 			objects, err := outcomeOf(unplaced(o.list), o.digest)
@@ -319,8 +318,8 @@ func unplaced(ds diag.List) diag.List {
 }
 
 // unchosen returns ds without the warning that an apiVersion is deprecated.
-// An object has the version it is stored in, which its author did not choose,
-// so Ruralz Control does not warn of it; the API server warns of the one they
+// An object has the version it is read in, which its author did not choose, so
+// Ruralz Control does not warn of it; the API server warns of the one they
 // wrote (docs/architecture/02-configuration-model.md "Kubernetes mapping").
 func unchosen(ds diag.List) diag.List {
 	return slices.DeleteFunc(slices.Clone(ds), func(d diag.Diagnostic) bool {
@@ -345,6 +344,7 @@ func outOfNamespace() map[string]unreachable {
 		"RZ-CFG-004-tag-directive":                noText,
 		"RZ-CFG-005-graphql-operation-supergraph": noPinned,
 		"RZ-CFG-005-graphql-target-types":         noPinned,
+		"RZ-CFG-005-hedge-no-idempotency":         noPinned,
 		"RZ-CFG-005-missing-name":                 noName,
 		"RZ-CFG-005-overlay-patch":                noOverlay,
 		"RZ-CFG-005-root-not-mapping":             noText,
@@ -437,10 +437,13 @@ func TestNamespaceReach(t *testing.T) {
 
 	renders := func(t *testing.T, name, bundle, envFile string) {
 		t.Helper()
-		pins := slices.Contains(pinningBundles(), name)
+		pins, overlays := slices.Contains(pinningBundles(), name), map[string]string{}
+		if envFile != "" {
+			overlays = s.overlays(t, envFile)
+		}
 		for _, r := range s.renders(t, envFile) {
 			var want unreachable
-			if _, err := os.Stat(filepath.Join(bundle, "overlays", r)); err == nil {
+			if _, err := os.Stat(filepath.Join(bundle, "overlays", overlays[r])); err == nil && overlays[r] != "" {
 				want = noOverlay
 			} else if pins {
 				want = noPinned
@@ -464,7 +467,7 @@ func TestNamespaceReach(t *testing.T) {
 	}
 	for _, x := range exampleBundles(t, s) {
 		t.Run(examplesDir+" "+x, func(t *testing.T) {
-			renders(t, x, s.path(examplesDir+"/"+x), s.path(examplesDir+"/"+controlDir+"/"+environmentsName))
+			renders(t, exampleEntry(x), s.path(examplesDir+"/"+x), s.exampleEnvironments(x))
 		})
 	}
 }

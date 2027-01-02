@@ -19,9 +19,6 @@ import (
 const (
 	// codeDuplicate is two Routes with identical match criteria.
 	codeDuplicate = "RZ-CFG-023"
-	// codeUnserved is a criterion the Router does not serve: topic matching
-	// is about events and not about requests.
-	codeUnserved = "RZ-CFG-040"
 	// codeWhen is a match.when runtime error.
 	codeWhen = "RZ-RT-006"
 )
@@ -40,7 +37,7 @@ type Route struct {
 	When expr.Program
 }
 
-// Router is the compiled Router of one listener.
+// Router is the compiled Router of one listener for HTTP requests.
 type Router struct {
 	// gate holds the listener hostnames; nil accepts any host.
 	gate      *routematch.HostTable[struct{}]
@@ -66,21 +63,18 @@ func Compile(hostnames []string, routes []Route) (*Router, error) {
 		}
 	}
 	compiled := make([]*route, len(routes))
-	names := make(map[routematch.Key]string, len(routes))
 	for i := range routes {
 		rt, err := compileRoute(&routes[i])
 		if err != nil {
 			return nil, fmt.Errorf("router: route %q: %w", routes[i].Name, err)
 		}
-		if other, ok := names[rt.key]; ok {
-			return nil, errcode.Errorf(codeDuplicate, "router: routes %q and %q have identical match criteria",
-				min(other, rt.name), max(other, rt.name))
-		}
-		names[rt.key] = rt.name
 		compiled[i] = rt
 		if rt.tmpl != nil {
 			r.maxParams = max(r.maxParams, len(rt.tmpl.names))
 		}
+	}
+	if err := distinct(compiled, func(rt *route) *route { return rt }); err != nil {
+		return nil, err
 	}
 	// Two Routes in one list share their host entry and path, so the
 	// precedence order restricted to a list is ranks 5 to 8; adding the
@@ -92,6 +86,20 @@ func Compile(hostnames []string, routes []Route) (*Router, error) {
 		}
 	}
 	return r, nil
+}
+
+// distinct returns an error for two of routes with identical match criteria.
+func distinct[R any](routes []R, of func(R) *route) error {
+	names := make(map[routematch.Key]string, len(routes))
+	for _, r := range routes {
+		rt := of(r)
+		if other, ok := names[rt.key]; ok {
+			return errcode.Errorf(codeDuplicate, "router: routes %q and %q have identical match criteria",
+				min(other, rt.name), max(other, rt.name))
+		}
+		names[rt.key] = rt.name
+	}
+	return nil
 }
 
 // MaxParams returns the most captures of any template on the listener:
@@ -113,16 +121,7 @@ func (r *Router) Match(q *snapshot.MatchRequest, params []expr.Param) snapshot.M
 			return !e.match(&m)
 		})
 	}
-	if m.route < 0 {
-		m.setPathParams(m.params)
-		res := snapshot.MatchResult{Route: -1, Err: m.err}
-		if m.undecided != nil {
-			res.Undecided, res.Needs = true, m.undecided.needs
-		}
-		return res
-	}
-	m.setPathParams(m.won)
-	return snapshot.MatchResult{Route: m.route, Params: m.won}
+	return m.result()
 }
 
 // Fields of a CORS preflight, in canonical form, as net/http stores them.

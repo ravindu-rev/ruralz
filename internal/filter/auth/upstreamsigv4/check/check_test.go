@@ -143,14 +143,30 @@ func TestRuleErrorsUnwrap(t *testing.T) {
 	}
 }
 
-// TestCheckAIProvider: the credentials.sigv4 of an AIProvider follows the
-// credential source rules of a Policy's config
-// (docs/architecture/02-configuration-model.md "AIProvider"), reported on
-// the AIProvider at spec.credentials.sigv4 with its own field names, source
-// for credentials among them; ProviderProblem refuses the first of them
-// with the same text.
-func TestCheckAIProvider(t *testing.T) {
-	const at = "credentials.sigv4."
+// TestCheckAISigV4: the credentials.sigv4 of an AIProvider and the
+// messaging.credentials.sigv4 of an Upstream follow the credential source rules
+// of a Policy's config (docs/architecture/02-configuration-model.md
+// "AIProvider", docs/architecture/07-multi-protocol.md "Signing in to
+// brokers"), reported on their resource at their path with their own field
+// names, source for credentials among them; ProviderProblem and BrokerProblem
+// refuse the first of them with the same text.
+func TestCheckAISigV4(t *testing.T) {
+	sites := []struct {
+		at       string
+		id       hub.ID
+		object   func(*v1alpha1.AISigV4) any
+		problem  func(*v1alpha1.AISigV4) error
+		problems string
+	}{
+		{"credentials.sigv4.", hub.ID{Kind: v1alpha1.KindAIProvider, Name: "bedrock"}, func(c *v1alpha1.AISigV4) any {
+			return &v1alpha1.AIProvider{Spec: v1alpha1.AIProviderSpec{Dialect: v1alpha1.AIDialectBedrock, Credentials: &v1alpha1.AICredentials{SigV4: c}}}
+		}, ProviderProblem, "ProviderProblem"},
+		{"messaging.credentials.sigv4.", hub.ID{Kind: v1alpha1.KindUpstream, Name: "order-events"}, func(c *v1alpha1.AISigV4) any {
+			return &v1alpha1.Upstream{Spec: v1alpha1.UpstreamSpec{
+				Protocol: v1alpha1.UpstreamProtocolKafka, Messaging: &v1alpha1.Messaging{Credentials: &v1alpha1.MessagingCredentials{SigV4: c}},
+			}}
+		}, BrokerProblem, "BrokerProblem"},
+	}
 	valid := func(source v1alpha1.SigV4Credentials, mods ...func(*v1alpha1.AISigV4)) *v1alpha1.AISigV4 {
 		c := &v1alpha1.AISigV4{Region: "eu-central-1", Source: source}
 		switch source {
@@ -168,7 +184,7 @@ func TestCheckAIProvider(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		c    *v1alpha1.AISigV4
-		// want are "<field>: <message>" in order, @ standing for at.
+		// want are "<field>: <message>" in order, @ standing for the site.
 		want []string
 	}{
 		{"static", valid(v1alpha1.SigV4CredentialsStatic), nil},
@@ -207,39 +223,43 @@ func TestCheckAIProvider(t *testing.T) {
 			"roleArn: @roleArn is not taken by source instance-metadata",
 		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := &hub.Resource{ID: hub.ID{Kind: v1alpha1.KindAIProvider, Name: "bedrock"}, Object: &v1alpha1.AIProvider{Spec: v1alpha1.AIProviderSpec{
-				Dialect: v1alpha1.AIDialectBedrock, Credentials: &v1alpha1.AICredentials{SigV4: tc.c},
-			}}}
-			var got []string
-			Check(r, func(p diag.Path) diag.Location { return diag.Location{File: p.String()} }, func(d diag.Diagnostic) {
-				if d.Code != CodeConfig || d.Severity != diag.SeverityError || d.Resource == nil || *d.Resource != (diag.ResourceID{Kind: "AIProvider", Name: "bedrock"}) {
-					t.Errorf("diagnostic %+v, want an RZ-CFG-005 error of the AIProvider", d)
+		for _, site := range sites {
+			t.Run(string(site.id.Kind)+"/"+tc.name, func(t *testing.T) {
+				r := &hub.Resource{ID: site.id, Object: site.object(tc.c)}
+				var got []string
+				Check(r, func(p diag.Path) diag.Location { return diag.Location{File: p.String()} }, func(d diag.Diagnostic) {
+					if d.Code != CodeConfig || d.Severity != diag.SeverityError || d.Resource == nil || *d.Resource != (diag.ResourceID{Kind: string(site.id.Kind), Name: site.id.Name}) {
+						t.Errorf("diagnostic %+v, want an RZ-CFG-005 error of %s", d, site.id)
+					}
+					field, ok := strings.CutPrefix(d.Path.String(), "spec."+site.at)
+					if d.File != d.Path.String() || !ok {
+						t.Errorf("diagnostic at %s located %q, want it under spec.%s", d.Path, d.File, site.at)
+					}
+					got = append(got, field+": "+strings.ReplaceAll(d.Message, site.at, "@"))
+				})
+				if strings.Join(got, "\n") != strings.Join(tc.want, "\n") {
+					t.Errorf("Check =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
 				}
-				field, ok := strings.CutPrefix(d.Path.String(), "spec."+at)
-				if d.File != d.Path.String() || !ok {
-					t.Errorf("diagnostic at %s located %q, want it under spec.%s", d.Path, d.File, at)
+				err := site.problem(tc.c)
+				if len(tc.want) == 0 {
+					if err != nil {
+						t.Errorf("%s = %v, want none", site.problems, err)
+					}
+					return
 				}
-				got = append(got, field+": "+strings.ReplaceAll(d.Message, at, "@"))
+				_, text, _ := strings.Cut(tc.want[0], ": ")
+				if want := CodeConfig + ": " + strings.ReplaceAll(text, "@", site.at); err == nil || err.Error() != want {
+					t.Errorf("%s = %v, want %s", site.problems, err, want)
+				}
 			})
-			if strings.Join(got, "\n") != strings.Join(tc.want, "\n") {
-				t.Errorf("Check =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
-			}
-			err := ProviderProblem(tc.c)
-			if len(tc.want) == 0 {
-				if err != nil {
-					t.Errorf("ProviderProblem = %v, want none", err)
-				}
-				return
-			}
-			_, text, _ := strings.Cut(tc.want[0], ": ")
-			if want := CodeConfig + ": " + strings.ReplaceAll(text, "@", at); err == nil || err.Error() != want {
-				t.Errorf("ProviderProblem = %v, want %s", err, want)
-			}
-		})
+		}
 	}
 	for name, creds := range map[string]*v1alpha1.AICredentials{"no credentials": nil, "an API key": {APIKey: &v1alpha1.SecretValue{SecretRef: keyRef()}}} {
 		r := &hub.Resource{ID: hub.ID{Kind: v1alpha1.KindAIProvider, Name: "p"}, Object: &v1alpha1.AIProvider{Spec: v1alpha1.AIProviderSpec{Credentials: creds}}}
+		Check(r, nil, func(d diag.Diagnostic) { t.Errorf("%s: diagnostic %+v", name, d) })
+	}
+	for name, m := range map[string]*v1alpha1.Messaging{"no messaging": nil, "no credentials": {}, "a token": {Credentials: &v1alpha1.MessagingCredentials{Token: &v1alpha1.SecretValue{SecretRef: keyRef()}}}} {
+		r := &hub.Resource{ID: hub.ID{Kind: v1alpha1.KindUpstream, Name: "u"}, Object: &v1alpha1.Upstream{Spec: v1alpha1.UpstreamSpec{Messaging: m}}}
 		Check(r, nil, func(d diag.Diagnostic) { t.Errorf("%s: diagnostic %+v", name, d) })
 	}
 }

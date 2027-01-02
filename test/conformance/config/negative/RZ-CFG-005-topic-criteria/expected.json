@@ -1,0 +1,92 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 39,
+    "column": 42,
+    "resource": {
+      "kind": "Route",
+      "name": "hosts"
+    },
+    "path": [
+      "spec",
+      "match",
+      "hosts"
+    ],
+    "message": "match.hosts reads what an HTTP request has, and match.topic takes messages, which have a topic and headers",
+    "hint": "beside match.topic only headers and when can stand"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 49,
+    "column": 40,
+    "resource": {
+      "kind": "Route",
+      "name": "path"
+    },
+    "path": [
+      "spec",
+      "match",
+      "path"
+    ],
+    "message": "match.path reads what an HTTP request has, and match.topic takes messages, which have a topic and headers",
+    "hint": "beside match.topic only headers and when can stand"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 59,
+    "column": 46,
+    "resource": {
+      "kind": "Route",
+      "name": "methods"
+    },
+    "path": [
+      "spec",
+      "match",
+      "methods"
+    ],
+    "message": "match.methods reads what an HTTP request has, and match.topic takes messages, which have a topic and headers",
+    "hint": "beside match.topic only headers and when can stand"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 69,
+    "column": 40,
+    "resource": {
+      "kind": "Route",
+      "name": "grpc"
+    },
+    "path": [
+      "spec",
+      "match",
+      "grpc"
+    ],
+    "message": "match.grpc reads what an HTTP request has, and match.topic takes messages, which have a topic and headers",
+    "hint": "beside match.topic only headers and when can stand"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 79,
+    "column": 46,
+    "resource": {
+      "kind": "Route",
+      "name": "graphql"
+    },
+    "path": [
+      "spec",
+      "match",
+      "graphql"
+    ],
+    "message": "match.graphql reads what an HTTP request has, and match.topic takes messages, which have a topic and headers",
+    "hint": "beside match.topic only headers and when can stand"
+  }
+]

@@ -122,6 +122,9 @@ const (
 	ListenerOpenConnections             = "ruralz_listener_open_connections"
 	ListenerConnectionsTotal            = "ruralz_listener_connections_total"
 	ListenerTLSHandshakeDurationSeconds = "ruralz_listener_tls_handshake_duration_seconds"
+	MQTTConnections                     = "ruralz_mqtt_connections"
+	MQTTConnectsTotal                   = "ruralz_mqtt_connects_total"
+	MQTTDisconnectsTotal                = "ruralz_mqtt_disconnects_total"
 	FilterDurationSeconds               = "ruralz_filter_duration_seconds"
 	FilterShortCircuitsTotal            = "ruralz_filter_short_circuits_total"
 	FilterFailuresTotal                 = "ruralz_filter_failures_total"
@@ -142,6 +145,7 @@ const (
 	UpstreamAttemptDurationSeconds      = "ruralz_upstream_attempt_duration_seconds"
 	UpstreamRetriesTotal                = "ruralz_upstream_retries_total"
 	UpstreamRetryBudgetExhaustedTotal   = "ruralz_upstream_retry_budget_exhausted_total"
+	UpstreamHedgesTotal                 = "ruralz_upstream_hedges_total"
 	UpstreamBreakerStateInfo            = "ruralz_upstream_breaker_state_info"
 	UpstreamEjectionsTotal              = "ruralz_upstream_ejections_total"
 	UpstreamHealthyEndpoints            = "ruralz_upstream_healthy_endpoints"
@@ -149,6 +153,9 @@ const (
 	UpstreamDegradedInfo                = "ruralz_upstream_degraded_info"
 	UpstreamCELErrorsTotal              = "ruralz_upstream_cel_errors_total"
 	UpstreamPoolConnections             = "ruralz_upstream_pool_connections"
+	UpstreamUnconfirmedMessages         = "ruralz_upstream_unconfirmed_messages"
+	UpstreamSignInAgeSeconds            = "ruralz_upstream_token_age_seconds"
+	UpstreamRefreshFailuresTotal        = "ruralz_upstream_token_refresh_failures_total"
 	UpstreamMirrorsTotal                = "ruralz_upstream_mirrors_total"
 	StateCallDurationSeconds            = "ruralz_state_call_duration_seconds"
 	StateCallsTotal                     = "ruralz_state_calls_total"
@@ -167,6 +174,12 @@ const (
 	SSEBufferedTotal                    = "ruralz_sse_buffered_total"
 	GraphQLSessionOperationsTotal       = "ruralz_graphql_session_operations_total"
 	GraphQLSessionOperationSeconds      = "ruralz_graphql_session_operation_duration_seconds"
+	IngressMessagesTotal                = "ruralz_ingress_messages_total"
+	IngressLagMessages                  = "ruralz_ingress_lag_messages"
+	IngressHoldsTotal                   = "ruralz_ingress_holds_total"
+	IngressHeldMessages                 = "ruralz_ingress_held_messages"
+	IngressPausedPartitions             = "ruralz_ingress_paused_partitions"
+	IngressHoldExpiriesTotal            = "ruralz_ingress_hold_expiries_total"
 	ConfigRevisionInfo                  = "ruralz_config_revision_info"
 	ConfigActivationsTotal              = "ruralz_config_activations_total"
 	ConfigActivationDurationSeconds     = "ruralz_config_activation_duration_seconds"
@@ -198,6 +211,85 @@ const (
 
 // Enumerations used as label values.
 func statusClasses() []string { return []string{"1xx", "2xx", "3xx", "4xx", "5xx"} }
+
+// ConnectionProtocols returns, in label order, the protocol values of the
+// connections of the clients: the HTTP versions, and MQTT for a device, whose
+// messages are requests of that protocol.
+func ConnectionProtocols() []string { return []string{"http1", "http2", "http3", ProtocolMQTT} }
+
+// Protocol values of messages. What comes in at an mqtt or mqtts listener is of
+// mqtt alone, and an event source has the protocol of its broker.
+const (
+	ProtocolMQTT  = "mqtt"
+	ProtocolKafka = "kafka"
+	ProtocolNATS  = "nats"
+)
+
+// RequestProtocols returns, in label order, the protocol values of a request:
+// those of the connection that it came over, then those of a session, then those of
+// the messages that only a broker sends.
+func RequestProtocols() []string {
+	return slices.Concat(ConnectionProtocols(), SessionProtocols(), []string{ProtocolKafka, ProtocolNATS})
+}
+
+// MQTTVersions returns the version values of ruralz_mqtt_connections and
+// ruralz_mqtt_connects_total in label order: the versions of MQTT that a
+// listener speaks.
+func MQTTVersions() []string { return []string{"3.1.1", "5.0"} }
+
+// MQTTConnectResults returns the result values of ruralz_mqtt_connects_total
+// in label order: the device was told that it is connected; the Policy of
+// mqtt.authentication refused it; nobody could decide, or the Node had no room;
+// its CONNECT is not as MQTT has it, or asks for what there is not; or it left,
+// or was silent, before it had its answer
+// (docs/architecture/07-multi-protocol.md "Sign-in").
+func MQTTConnectResults() []string {
+	return []string{"accepted", "denied", "unavailable", "invalid", "lost"}
+}
+
+// MQTTDisconnectReasons returns the reason values of
+// ruralz_mqtt_disconnects_total in label order. The device ended the connection
+// itself; is gone without a word; sent what it may not send; or connected again.
+// Its credential was revoked; is no credential any more, as after the rotation
+// of a secret; or expired; or a new Revision changed what signed it in. A message
+// has to come again, which MQTT 3.1.1 has no other answer for; the Node drains; or
+// the Node had a fault as it served the connection
+// (docs/architecture/07-multi-protocol.md "Life of a connection").
+func MQTTDisconnectReasons() []string {
+	return []string{
+		"disconnected", "lost", "invalid", "taken_over",
+		"revoked", "withdrawn", "expired", "superseded",
+		"resend", "shutdown", "fault",
+	}
+}
+
+// MessageProtocols returns the protocol values of the ruralz_ingress families in
+// label order: those of the brokers that an event source reads from, of which
+// devices speak mqtt.
+func MessageProtocols() []string { return []string{ProtocolKafka, ProtocolNATS, ProtocolMQTT} }
+
+// LagProtocols returns, in the same order, those of MessageProtocols whose brokers say how
+// many messages wait at them, the protocol values of ruralz_ingress_lag_messages. No broker
+// of MQTT does.
+func LagProtocols() []string { return []string{ProtocolKafka, ProtocolNATS} }
+
+// IngressResults returns the result values of ruralz_ingress_messages_total in
+// label order: those of DeviceResults and of EventSourceResults.
+func IngressResults() []string {
+	return []string{"accepted", "refused", "dropped", "done", "dead_letter", "skip"}
+}
+
+// DeviceResults returns those of IngressResults that say of a message of a device
+// that an Upstream or a Policy accepted it; that it was refused, and the device knows
+// that; or that it was dropped, which the device does not learn
+// (docs/architecture/07-multi-protocol.md "Answers").
+func DeviceResults() []string { return []string{"accepted", "refused", "dropped"} }
+
+// EventSourceResults returns those of IngressResults that say of a message of an event
+// source that it was too large to be read, so that nobody gets it; that it is done; or
+// that it was poison, and became a dead letter or was skipped
+// (docs/architecture/07-multi-protocol.md "How a message ends").
+func EventSourceResults() []string { return []string{"dropped", "done", "dead_letter", "skip"} }
 
 // SessionProtocols returns, in label order, the protocol values of the
 // requests that last as long as their client and Upstream talk, which
@@ -263,6 +355,12 @@ func CacheRevalidationResults() []string { return []string{"refreshed", "ended",
 // (docs/architecture/09-traffic-management-and-resilience.md "Mirroring").
 func MirrorResults() []string { return []string{"sent", "dropped", "failed"} }
 
+// HedgeResults returns the result values of ruralz_upstream_hedges_total in
+// label order: the leg took the answer of the hedge, or it did not, because the
+// first attempt answered or neither of the two got an answer worth taking
+// (docs/architecture/09-traffic-management-and-resilience.md "Hedging").
+func HedgeResults() []string { return []string{"won", "lost"} }
+
 // SessionOperationResults returns the result values of
 // ruralz_graphql_session_operations_total in label order: the operation came to
 // its end, the errors of its services included; it was refused before a leg of it
@@ -314,6 +412,16 @@ func phaseLabel() Label {
 	}}
 }
 
+// Help returns what the reader of the metric called name has to know that its name and its
+// unit do not say: its HELP line in /metrics, and its description in OTLP. It is empty for a
+// metric that needs none.
+func Help(name string) string {
+	if name == IngressLagMessages {
+		return "Messages at the broker that no Node of the event source is done with. For Kafka each Node counts the partitions that it has, so add the Nodes up. For NATS every Node says the same number, so take the greatest."
+	}
+	return ""
+}
+
 // Families returns the metric families (docs/architecture/10-observability.md
 // "Ruralz Gateway metrics", then "AI metrics").
 func Families() []Family { return slices.Concat(gatewayFamilies(), aiFamilies()) }
@@ -324,9 +432,11 @@ func gatewayFamilies() []Family {
 	up := Label{Name: "upstream"}
 	pol := Label{Name: "policy"}
 	lis := Label{Name: "listener"}
-	proto := Label{Name: "protocol", Values: []string{"http1", "http2", "http3"}}
+	proto := Label{Name: "protocol", Values: ConnectionProtocols()}
 	session := Label{Name: proto.Name, Values: SessionProtocols()}
-	reqProto := Label{Name: proto.Name, Values: slices.Concat(proto.Values, session.Values)}
+	reqProto := Label{Name: proto.Name, Values: RequestProtocols()}
+	msgProto := Label{Name: proto.Name, Values: MessageProtocols()}
+	version := Label{Name: "version", Values: MQTTVersions()}
 	sc := Label{Name: "status_class", Values: statusClasses()}
 	ph := phaseLabel()
 	code := Label{Name: "code", Code: true}
@@ -344,6 +454,9 @@ func gatewayFamilies() []Family {
 		{ListenerOpenConnections, Gauge, BoundsNone, "{connections}", []Label{lis, proto}, ClassListener, false},
 		{ListenerConnectionsTotal, Counter, BoundsNone, "{connections}", []Label{lis, proto, {Name: "result", Values: []string{"accepted", "tls_failure", "refused"}}}, ClassListener, false},
 		{ListenerTLSHandshakeDurationSeconds, Histogram, BoundsRequest, "s", []Label{lis}, ClassListener, false},
+		{MQTTConnections, Gauge, BoundsNone, "{connections}", []Label{lis, version}, ClassListener, false},
+		{MQTTConnectsTotal, Counter, BoundsNone, "{connects}", []Label{lis, version, {Name: "result", Values: MQTTConnectResults()}}, ClassListener, false},
+		{MQTTDisconnectsTotal, Counter, BoundsNone, "{disconnects}", []Label{lis, {Name: "reason", Values: MQTTDisconnectReasons()}}, ClassListener, false},
 		{FilterDurationSeconds, Histogram, BoundsFast, "s", []Label{pol, ph}, ClassPolicy, true},
 		{FilterShortCircuitsTotal, Counter, BoundsNone, "{responses}", []Label{pol, ph, sc}, ClassPolicy, true},
 		{FilterFailuresTotal, Counter, BoundsNone, "{failures}", []Label{pol, ph, {Name: "mode", Values: []string{"open", "closed"}}}, ClassPolicy, false},
@@ -360,17 +473,21 @@ func gatewayFamilies() []Family {
 		{CacheStoreSkippedTotal, Counter, BoundsNone, "{stores}", []Label{pol, {Name: "reason", Values: []string{"size_limit", "buffer_budget", "memory"}}}, ClassPolicy, false},
 		{CacheRevalidationsTotal, Counter, BoundsNone, "{revalidations}", []Label{route, {Name: "result", Values: CacheRevalidationResults()}}, ClassRoute, false},
 		{CacheRevalidationDropsTotal, Counter, BoundsNone, "{revalidations}", []Label{{Name: "reason", Values: CacheRevalidationDropReasons()}}, ClassListener, false},
-		{UpstreamAttemptsTotal, Counter, BoundsNone, "{attempts}", []Label{up, sc, {Name: "error", Values: []string{"none", "connect", "timeout", "reset", "tls"}}}, ClassUpstream, true},
+		{UpstreamAttemptsTotal, Counter, BoundsNone, "{attempts}", []Label{up, sc, {Name: "error", Values: []string{"none", "connect", "timeout", "reset", "tls", "refused"}}}, ClassUpstream, true},
 		{UpstreamAttemptDurationSeconds, Histogram, BoundsRequest, "s", []Label{up}, ClassUpstream, true},
 		{UpstreamRetriesTotal, Counter, BoundsNone, "{retries}", []Label{up}, ClassUpstream, false},
 		{UpstreamRetryBudgetExhaustedTotal, Counter, BoundsNone, "{retries}", []Label{up}, ClassUpstream, false},
+		{UpstreamHedgesTotal, Counter, BoundsNone, "{hedges}", []Label{up, {Name: "result", Values: HedgeResults()}}, ClassUpstream, false},
 		{UpstreamBreakerStateInfo, Gauge, BoundsNone, "1", []Label{up, {Name: "state", Values: []string{"closed", "open", "half_open"}}}, ClassUpstream, false},
 		{UpstreamEjectionsTotal, Counter, BoundsNone, "{ejections}", []Label{up, {Name: "reason", Values: []string{"passive", "active"}}}, ClassUpstream, false},
 		{UpstreamHealthyEndpoints, Gauge, BoundsNone, "{endpoints}", []Label{up}, ClassUpstream, false},
 		{UpstreamProbesSkippedTotal, Counter, BoundsNone, "{probes}", []Label{up}, ClassUpstream, false},
-		{UpstreamDegradedInfo, Gauge, BoundsNone, "1", []Label{up, {Name: "reason", Values: []string{"panic", "discovery_stale", "balancer_budget"}}}, ClassUpstream, false},
-		{UpstreamCELErrorsTotal, Counter, BoundsNone, "{errors}", []Label{up, {Name: "field", Values: []string{"hashKey", "retryOn", "failureWhen", "when"}}}, ClassUpstream, false},
+		{UpstreamDegradedInfo, Gauge, BoundsNone, "1", []Label{up, {Name: "reason", Values: []string{"panic", "discovery_stale", "balancer_budget", "broker_unreachable"}}}, ClassUpstream, false},
+		{UpstreamCELErrorsTotal, Counter, BoundsNone, "{errors}", []Label{up, {Name: "field", Values: []string{"hashKey", "retryOn", "failureWhen", "when", "topicExpression", "key", "headers", "messageId"}}}, ClassUpstream, false},
 		{UpstreamPoolConnections, Gauge, BoundsNone, "{connections}", []Label{up, {Name: "state", Values: []string{"idle", "active"}}}, ClassUpstream, false},
+		{UpstreamUnconfirmedMessages, Gauge, BoundsNone, "{messages}", []Label{up}, ClassUpstream, false},
+		{UpstreamSignInAgeSeconds, Gauge, BoundsNone, "s", []Label{up}, ClassUpstream, false},
+		{UpstreamRefreshFailuresTotal, Counter, BoundsNone, "{failures}", []Label{up, {Name: "reason", Values: RefreshFailureReasons()}}, ClassUpstream, false},
 		{UpstreamMirrorsTotal, Counter, BoundsNone, "{mirrors}", []Label{route, up, {Name: "result", Values: MirrorResults()}}, ClassRoute, false},
 		{StateCallDurationSeconds, Histogram, BoundsFast, "s", []Label{{Name: "op", Values: Ops()}, {Name: "zone", Values: Zones()}}, ClassListener, true},
 		{StateCallsTotal, Counter, BoundsNone, "{calls}", []Label{{Name: "op", Values: Ops()}, {Name: "result", Values: []string{"ok", "error", "timeout", "skipped"}}}, ClassListener, true},
@@ -389,6 +506,12 @@ func gatewayFamilies() []Family {
 		{SSEBufferedTotal, Counter, BoundsNone, "{responses}", []Label{route}, ClassRoute, false},
 		{GraphQLSessionOperationsTotal, Counter, BoundsNone, "{operations}", []Label{route, {Name: "result", Values: SessionOperationResults()}}, ClassRoute, false},
 		{GraphQLSessionOperationSeconds, Histogram, BoundsControl, "s", []Label{route, {Name: "type", Values: SessionOperationTypes()}}, ClassRoute, false},
+		{IngressMessagesTotal, Counter, BoundsNone, "{messages}", []Label{lis, msgProto, {Name: "result", Values: IngressResults()}}, ClassListener, false},
+		{IngressLagMessages, Gauge, BoundsNone, "{messages}", []Label{lis, {Name: proto.Name, Values: LagProtocols()}}, ClassListener, false},
+		{IngressHoldsTotal, Counter, BoundsNone, "{holds}", []Label{lis, msgProto}, ClassListener, false},
+		{IngressHeldMessages, Gauge, BoundsNone, "{messages}", []Label{lis, msgProto}, ClassListener, false},
+		{IngressPausedPartitions, Gauge, BoundsNone, "{partitions}", []Label{lis, msgProto}, ClassListener, false},
+		{IngressHoldExpiriesTotal, Counter, BoundsNone, "{holds}", []Label{lis, {Name: proto.Name, Values: []string{ProtocolNATS}}}, ClassListener, false},
 		{ConfigRevisionInfo, Gauge, BoundsNone, "1", []Label{{Name: "revision"}, {Name: "role", Values: []string{"active", "lkg"}}}, ClassListener, false},
 		{ConfigActivationsTotal, Counter, BoundsNone, "{activations}", []Label{{Name: "result", Values: []string{"activated", "rejected"}}, code}, ClassListener, false},
 		{ConfigActivationDurationSeconds, Histogram, BoundsControl, "s", []Label{{Name: "stage", Values: []string{"verify", "plugin_compile", "compile", "swap", "total"}}, {Name: "size_class", Values: []string{"le1000", "le10000", "gt10000"}}}, ClassListener, false},
@@ -438,6 +561,9 @@ const (
 	ControlRelayCacheBytes           = "ruralz_control_relay_cache_bytes"
 	ControlRevocationEntries         = "ruralz_control_revocation_entries"
 	ControlRevokedKeysServed         = "ruralz_control_revoked_keys_served"
+	// The connections to the ports of a replica.
+	ControlConnections             = "ruralz_control_connections"
+	ControlConnectionsRefusedTotal = "ruralz_control_connections_refused_total"
 	// The conversion webhook.
 	ControlCRDConversionsTotal          = "ruralz_control_crd_conversions_total"
 	ControlCRDConversionDurationSeconds = "ruralz_control_crd_conversion_duration_seconds"
@@ -458,7 +584,54 @@ const (
 	ControlConnectedNodes                  = "ruralz_control_connected_nodes"
 	ControlStreamReconnectsTotal           = "ruralz_control_stream_reconnects_total"
 	ControlHeartbeatAggregatesDroppedTotal = "ruralz_control_heartbeat_aggregates_dropped_total"
+	// The feed of the regional relays.
+	ControlFeedRelays       = "ruralz_control_feed_relays"
+	ControlFeedStatesTotal  = "ruralz_control_feed_states_total"
+	ControlFeedSilentRelays = "ruralz_control_feed_silent_relays"
+	ControlFeedDroppedTotal = "ruralz_control_feed_dropped_total"
 )
+
+// The kind values of ruralz_control_feed_dropped_total
+// (docs/architecture/04-control-plane-and-gitops.md "What the leader takes from a
+// relay").
+const (
+	// FeedDropEnroll is an Enroll request, and FeedDropRenew a renewal, that the
+	// leader refused for the relay that passed it on.
+	FeedDropEnroll = "enroll"
+	FeedDropRenew  = "renew"
+	// FeedDropReport is the status, the heartbeat or an event of a Node.
+	FeedDropReport = "report"
+	// FeedDropAck is what was to show that a Node acknowledged its revocations and
+	// does not.
+	FeedDropAck = "ack"
+)
+
+// FeedDropKinds returns the kind values of ruralz_control_feed_dropped_total in
+// label order.
+func FeedDropKinds() []string {
+	return []string{FeedDropAck, FeedDropEnroll, FeedDropRenew, FeedDropReport}
+}
+
+// FeedStateReasons returns the reason values of ruralz_control_feed_states_total in
+// label order: why a regional relay took the whole state of its Clusters and not
+// the changes alone. It had none yet; the storeEpoch is another one; it may see
+// something else than before; the replica does not know the changes any more; or the
+// deployment lost a part of the history that the relay had
+// (docs/architecture/04-control-plane-and-gitops.md "Relay feed").
+func FeedStateReasons() []string {
+	return []string{"start", "epoch", "sight", "forgotten", "lost"}
+}
+
+// ControlPorts returns the port values of ruralz_control_connections in
+// label order, the ports of a replica of Ruralz Control
+// (docs/_meta/foundation-pack.md section 2).
+func ControlPorts() []string { return []string{"8090", "8091", "8092", "8093", "9902"} }
+
+// ControlCeilingPorts returns the port values of
+// ruralz_control_connections_refused_total in label order, the ports that
+// close a connection over their ceiling: 8093 leaves it waiting
+// (docs/architecture/04-control-plane-and-gitops.md "Port limits").
+func ControlCeilingPorts() []string { return []string{"8090", "8091", "8092", "9902"} }
 
 // RelayKinds returns the kind values of the ruralz_control_relay_*
 // counters in label order: the objects the Plugin pull relay serves and
@@ -540,7 +713,7 @@ func ControlOperations() []string {
 		"access.get", "access.users.create", "access.users.delete", "access.enroll", "access.bindings.create", "access.bindings.delete",
 		"access.tokens.create", "access.tokens.delete", "audit.list", "audit.verify", "audit.export",
 		"nodes.list", "nodes.get", "nodes.revoke", "enrollment-tokens.create",
-		"replicas.list", "replicas.create", "replicas.delete", "replicas.transfer", "control-store.get", "control-store.finalize", "control-store.confirm",
+		"replicas.list", "replicas.create", "replicas.delete", "replicas.allow", "replicas.transfer", "control-store.get", "control-store.finalize", "control-store.confirm",
 		"backup.list", "backup.create", "backup.revocation-list",
 		"trust.get", "trust.rotate", "trust.anchor-sets.create", "trust.root-links.create",
 		"session.get", "replicas.health",
@@ -565,7 +738,7 @@ func ControlAuditActions() []string {
 		"writeback.submitted", "rollout.changed", "node.token.issued", "node.enrolled", "node.revoked", "node.quarantined",
 		"node.redelivered", "definition.changed", "credential.revoked", "control.confirmed",
 		"trust-policy.changed", "signature.failed", "control.backup.created", "control.restored", "control.config.applied",
-		"control.ca.created", "control.join-token.issued", "control.replica.joined", "control.replica.removed",
+		"control.ca.created", "control.join-token.issued", "control.replica.joined", "control.replica.changed", "control.replica.removed",
 		"control.leadership.transferred", "control.finalized", "sso.config.changed",
 	}
 }
@@ -578,7 +751,7 @@ func ControlLeaderFamilies() []string {
 		ControlGitFetchesTotal,
 		ControlRolloutsTotal, ControlRolloutStateInfo, ControlRolloutDurationSeconds, ControlDriftNodes,
 		ControlQuarantinedNodes, ControlClusterNodes, ControlSchemaSkewNodes, ControlNacksTotal, ControlEnrollmentsTotal,
-		ControlRevocationEntries, ControlRevokedKeysServed,
+		ControlRevocationEntries, ControlRevokedKeysServed, ControlFeedSilentRelays, ControlFeedDroppedTotal,
 	}
 }
 
@@ -598,6 +771,8 @@ func ControlFamilies() []Family {
 		{ControlAuditEventsTotal, Counter, BoundsNone, "{events}", []Label{{Name: "action", Values: ControlAuditActions()}, {Name: "result", Values: []string{"success", "failure"}}}, ClassListener, false},
 		{ControlAuditExportLagEntries, Gauge, BoundsNone, "{entries}", nil, ClassListener, false},
 		{ControlRetiredInfo, Gauge, BoundsNone, "1", nil, ClassListener, false},
+		{ControlConnections, Gauge, BoundsNone, "{connections}", []Label{{Name: "port", Values: ControlPorts()}}, ClassListener, false},
+		{ControlConnectionsRefusedTotal, Counter, BoundsNone, "{connections}", []Label{{Name: "port", Values: ControlCeilingPorts()}}, ClassListener, false},
 		{ControlRelayRequestsTotal, Counter, BoundsNone, "{requests}", []Label{{Name: "kind", Values: RelayKinds()}, {Name: "result", Values: RelayRequestResults()}}, ClassListener, false},
 		{ControlRelayFetchesTotal, Counter, BoundsNone, "{fetches}", []Label{{Name: "kind", Values: RelayKinds()}, {Name: "result", Values: RelayFetchResults()}}, ClassListener, false},
 		{ControlRelayCacheBytes, Gauge, BoundsNone, "By", nil, ClassListener, false},
@@ -618,9 +793,30 @@ func ControlFamilies() []Family {
 		{ControlConnectedNodes, Gauge, BoundsNone, "{nodes}", []Label{cluster}, ClassNamed, false},
 		{ControlStreamReconnectsTotal, Counter, BoundsNone, "{reconnects}", []Label{{Name: "result", Values: StreamAdmissions()}}, ClassListener, false},
 		{ControlHeartbeatAggregatesDroppedTotal, Counter, BoundsNone, "{aggregates}", nil, ClassListener, false},
+		{ControlFeedRelays, Gauge, BoundsNone, "{relays}", nil, ClassListener, false},
+		{ControlFeedStatesTotal, Counter, BoundsNone, "{states}", []Label{{Name: "reason", Values: FeedStateReasons()}}, ClassListener, false},
+		{ControlFeedSilentRelays, Gauge, BoundsNone, "{relays}", nil, ClassListener, false},
+		{ControlFeedDroppedTotal, Counter, BoundsNone, "{messages}", []Label{{Name: "kind", Values: FeedDropKinds()}}, ClassListener, false},
 		{ControlRevocationEntries, Gauge, BoundsNone, "{entries}", nil, ClassListener, false},
 		{ControlRevokedKeysServed, Gauge, BoundsNone, "{keys}", nil, ClassListener, false},
 	}
+}
+
+// ControlFamiliesOf returns the families of ControlFamilies that one process of
+// Ruralz Control has, in catalog order: a replica all but what only a regional relay
+// counts, and a relay all but the replica series of what it does not do. Those of the
+// leader it has like a follower, which exports none of them. A series at 0 of what a
+// process does not do would read as an outage, as that of ruralz_control_leader_info
+// does (docs/architecture/10-observability.md "Control plane observability").
+func ControlFamiliesOf(relay bool) []Family {
+	without := []string{ControlFeedStatesTotal}
+	if relay {
+		without = []string{
+			ControlLeaderInfo, ControlRaftCommitDurationSeconds, ControlAPIRequestsTotal, ControlAuthFailuresTotal,
+			ControlCRDConversionsTotal, ControlCRDConversionDurationSeconds, ControlFeedRelays,
+		}
+	}
+	return slices.DeleteFunc(ControlFamilies(), func(f Family) bool { return slices.Contains(without, f.Name) })
 }
 
 // processFamilyNames are the families of Families that both binaries
@@ -703,6 +899,12 @@ const (
 	ReasonDetached
 	ReasonStateStoreMemoryMultiNode
 	ReasonNodeCountUnknown
+	// ReasonBrokerUnreachable is raised for the Upstream of a message broker
+	// (docs/architecture/07-multi-protocol.md "Connections to brokers").
+	ReasonBrokerUnreachable
+	// ReasonEventSourceDown is raised for an event source that takes no messages
+	// (docs/architecture/07-multi-protocol.md "Limits of an event source").
+	ReasonEventSourceDown
 	NumReasons
 )
 
@@ -726,6 +928,7 @@ func ReasonNames() []string {
 		"plugin_parked_bound_low", "plugin_memlimit", "plugin_compiler_missing", "revision_signature_off",
 		"plugin_signature_off", "oci_sequence_mark_invalid", "revocation_sequence_gap", "revocation_write_failed",
 		"revocation_file_stale", "detached", "state_store_memory_multi_node", "node_count_unknown",
+		"broker_unreachable", "event_source_down",
 	}
 }
 
@@ -760,6 +963,11 @@ const (
 	SpanUpstreamPrefix = "ruralz.upstream."
 )
 
+// SpanProcess begins the name of the span of an attempt of a message that is a request,
+// "process <route>", and is its whole name without a Route
+// (docs/architecture/10-observability.md "Span model").
+const SpanProcess = "process"
+
 // SpanRolloutBatch names the span of one batch of a Rollout: the spans of
 // Ruralz Control are outside the registered names.
 const SpanRolloutBatch = "rollout batch"
@@ -787,6 +995,7 @@ const (
 	AttrStateDuration = "ruralz.state.duration"
 	AttrStateBatch    = "ruralz.state.batch"
 	AttrAttempt       = "ruralz.upstream.attempt"
+	AttrHedge         = "ruralz.upstream.hedge"
 	AttrCompStep      = "ruralz.composition.step"
 	// The span of an onChunk Policy covers a whole stream: the chunks it saw
 	// and the time its calls took.
@@ -827,6 +1036,20 @@ const RPCSystemGRPC = "grpc"
 const (
 	AttrGraphQLOperationType = "graphql.operation.type"
 	AttrGraphQLOperationName = "graphql.operation.name"
+)
+
+// Span attribute keys of the OpenTelemetry conventions for messaging, on the span of an
+// attempt to send a message to a broker, beside the system and the operation that
+// emit.UpstreamAttrs.Messaging gives it, and on that of an attempt of a message that is a
+// request (emit.MessageAttrs): the topic or the subject, the ID of the message, and the
+// partition and the offset at which a Kafka broker has it; on the latter also the consumer
+// group of the event source. Neither its key nor its value is on a span.
+const (
+	AttrMessagingDestination   = "messaging.destination.name"
+	AttrMessagingMessageID     = "messaging.message.id"
+	AttrMessagingPartition     = "messaging.destination.partition.id"
+	AttrMessagingOffset        = "messaging.kafka.offset"
+	AttrMessagingConsumerGroup = "messaging.consumer.group.name"
 )
 
 // EventStreamEnded names the event on the span of an onChunk Policy whose
@@ -873,10 +1096,12 @@ const (
 	KeyReason       = "reason"
 	KeyPhase        = "phase"
 	KeyPanicType    = "panic_type"
+	KeyPanicText    = "panic_text" // of an error that the Go runtime raised
 	KeyStack        = "stack"
 	KeyErrorType    = "error_type"
 	KeyMetric       = "metric" // a metric family name
 	KeyPlugin       = "plugin"
+	KeyFunctions    = "functions" // of a Plugin's host functions, by name
 	KeyGuestText    = "guest_text"
 	KeyTruncated    = "truncated"
 	KeyBytes        = "bytes"
@@ -893,12 +1118,13 @@ const (
 	KeyExternal         = "external"
 	KeyCount            = "count"
 	KeyKEKID            = "kek_id"
-	// Ruralz Control replicas: a server ID, a peer address, whether a
-	// start is the first serve of an empty data directory, a process
-	// configuration digest, the settings a reload applies only at
-	// restart, a local credential and a certificate's end of validity.
+	// Ruralz Control replicas and relays: a server ID, a peer address, a
+	// binary's version, whether a start is the first serve of an empty data
+	// directory, a process configuration digest, the settings a reload applies
+	// only at restart, a local credential and a certificate's end of validity.
 	KeyServerID   = "server_id"
 	KeyAddress    = "address"
+	KeyVersion    = "version"
 	KeyFirstServe = "first_serve"
 	KeyDigest     = "digest"
 	KeySettings   = "settings"
@@ -914,4 +1140,16 @@ const (
 	KeyAction      = "action"
 	KeyDetectors   = "detectors"
 	KeyUninspected = "uninspected"
+	// A message of an event source: where its broker has it, and how often it was tried
+	// with the status of the last time.
+	KeyEventSource = "event_source"
+	KeyTopic       = "topic"
+	KeyPosition    = "position"
+	KeyStatus      = "status"
+	KeyAttempts    = "attempts"
+	// A partition of Kafka beside its topic: its number, the offset that a consumer was
+	// at, and the one at which it goes on.
+	KeyPartition  = "partition"
+	KeyOffset     = "offset"
+	KeyNextOffset = "next_offset"
 )

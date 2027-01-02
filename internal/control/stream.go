@@ -16,24 +16,20 @@ const componentStream = "stream"
 // streamService is the Control Stream: what 8091 serves the Nodes, what the
 // leader does for them, and what they report. It comes after the
 // revocation feeds, which it delivers, and before the services that read
-// the Nodes from the replica.
+// the Nodes, or whether it serves them, from the replica.
 func (r *replica) streamService() (service, error) {
 	s, err := stream.New(stream.Options{
 		Store: r.store, CA: r.ca, Limits: func() stream.Limits { return r.cfg.Load() },
-		Revocations: r.revocations, Accounts: r.serviceAccounts(), OnRetired: r.onRetired, Kept: r.retirement.kept,
+		Revocations: r.revocations, Accounts: r.serviceAccounts(), OnRetired: r.onRetired, Relay: r.isRelay(),
 		Clock: r.clk, Logger: r.rt.Logger(componentStream), Meter: r.rt.Meter(), Tracer: r.rt.Tracer(),
 	})
 	if err != nil {
 		return service{}, err
 	}
-	r.nodes, r.live = s, s
-	status := map[string]statusHandler{}
-	for kind, h := range s.Status() {
-		status[kind] = statusHandler(h)
-	}
+	r.nodes, r.live, r.serving = s, s, s.Serving
 	prefix, h := s.Handler()
 	return service{
-		name: "control stream", run: s.Run, lead: s.Lead, status: status,
+		name: "control stream", run: s.Run, lead: s.Lead, status: s.Status(),
 		stream: map[string]http.Handler{prefix: h}, drain: s.Drain,
 	}, nil
 }

@@ -258,7 +258,8 @@ func TestBytes(t *testing.T) {
 }
 
 // TestEngineStops refuses an operation that the engine stumbles over, and goes
-// on with the others.
+// on with the others. The cause has the type of the panic and what the Go runtime
+// says about it, and never another value, which may hold a part of the operation.
 func TestEngineStops(t *testing.T) {
 	s := mustRead(t, fixture(t, "v2-two"))
 	p := mustPlanner(t, s, nil, nil)
@@ -266,7 +267,7 @@ func TestEngineStops(t *testing.T) {
 	p.engine.sources = nil
 	_, err := p.Plan(t.Context(), mustOperation(t, `{ topProducts { name } }`), nil, wide(), memory())
 	var e *graphql.Error
-	if !errors.As(err, &e) || e.Message != messageNoPlan || !strings.HasPrefix(e.Cause.Error(), "the engine stopped: runtime error: ") {
+	if !errors.As(err, &e) || e.Message != messageNoPlan || !strings.HasPrefix(e.Cause.Error(), "the engine stopped: it panicked with a value of type runtime.boundsError: runtime error: index out of range [") {
 		t.Errorf("Plan = %v", explained(err))
 	}
 	p.engine.sources = sources

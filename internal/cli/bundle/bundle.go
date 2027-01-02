@@ -399,7 +399,7 @@ func pipelineOptions(o Options) (pipeline.Options, error) {
 	}
 	return pipeline.Options{
 		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), PolicyArtifacts: o.artifacts,
-		PluginArtifacts: o.plugins, Plugins: pluginhost.Checker{Clock: o.timer()}, CEL: c,
+		PluginArtifacts: o.plugins, Plugins: pluginhost.NewChecker(o.timer()), CEL: c,
 		Pinned: checks.Pinned(), GRPCMethods: checks.GRPCMethods(), PinnedImages: o.images,
 		Serving: o.Serving, WarnUnserved: true, Workers: runtime.GOMAXPROCS(0), Now: o.timer().Now,
 	}, nil

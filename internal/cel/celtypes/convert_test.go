@@ -93,7 +93,7 @@ func TestFixedVocabularyAllocatesNothing(t *testing.T) {
 		}},
 		{"request.scheme", schemeVal, []string{"http", "https"}},
 		{"auth.method", authMethodVal, []string{"jwt", "api-key", "basic", "mtls"}},
-		{"error.kind", errorKindVal, []string{"connect", "timeout", "reset", "tls"}},
+		{"error.kind", errorKindVal, []string{"connect", "timeout", "reset", "tls", "refused"}},
 	}
 	for _, tc := range cases {
 		for _, v := range tc.values {

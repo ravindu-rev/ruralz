@@ -73,7 +73,7 @@ func (e *encoder) whole(i item, begun bool) object {
 		if !begun {
 			summary = append(summary, object{{"type", "summary_text"}, {"text", join(e.a.Thinking)}})
 		}
-		return object{{"id", i.id}, {"type", i.kind}, {"summary", summary}}
+		return object{{"id", i.id}, {"type", i.kind}, {"summary", summary}, {"encrypted_content", where(e.q.sealed && !begun, e.signature())}}
 	case "code_interpreter_call":
 		return object{
 			{"id", i.id},

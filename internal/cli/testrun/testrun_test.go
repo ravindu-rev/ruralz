@@ -355,7 +355,13 @@ func TestUsage(t *testing.T) {
 	}{
 		{"neither", "linux", []string{file}, "one of --bundle and --target is required"},
 		{"both", "linux", []string{"--bundle", dir, "--target", "http://127.0.0.1:1", file}, "exclude each other"},
-		{"bad target", "linux", []string{"--target", "ftp://x", file}, "is not an http or https URL"},
+		{"bad target", "linux", []string{"--target", "ftp://x", file}, `--target "ftp://x" is neither an http or https URL without query or fragment nor mqtt://HOST[:PORT] or mqtts://HOST[:PORT]`},
+		{"target with a query", "linux", []string{"--target", "http://x/?a=1", file}, "is neither an http or https URL"},
+		{"target without a host", "linux", []string{"--target", "mqtt://:1883", file}, "nor mqtt://HOST[:PORT]"},
+		{"target for devices with a path", "linux", []string{"--target", "mqtt://x/a", file}, "nor mqtt://HOST[:PORT]"},
+		{"target for devices with a user", "linux", []string{"--target", "mqtts://u:p@x", file}, "nor mqtt://HOST[:PORT]"},
+		{"target for devices with a query", "linux", []string{"--target", "mqtt://x?", file}, "nor mqtt://HOST[:PORT]"},
+		{"target for devices with a fragment", "linux", []string{"--target", "mqtt://x#a", file}, "nor mqtt://HOST[:PORT]"},
 		{"launch flag with target", "linux", []string{"--target", "http://127.0.0.1:1", "--ruralzd", "/x", file}, "--ruralzd needs --bundle"},
 		{"control with target", "linux", []string{"--target", "http://127.0.0.1:1", "--control", "https://control.example:8090", file}, "--control needs --bundle"},
 		{"token file with target", "linux", []string{"--target", "http://127.0.0.1:1", "--token-file", "/x", file}, "--token-file needs --bundle"},
@@ -375,26 +381,55 @@ func TestUsage(t *testing.T) {
 	}
 }
 
-// TestHelp checks that the help says where cases with tls go in a build that
-// sends them, and nothing of them in any other.
+// TestTargetsThatABuildDoesNotServe: a build without cases that are messages
+// refuses a target for devices with the tag of the track that delivers them, and
+// speaks of no such target otherwise.
+func TestTargetsThatABuildDoesNotServe(t *testing.T) {
+	file := write(t, t.TempDir(), "c.yaml", passing)
+	o := Options{Serves: milestone.Serving{Release: 3}.Serves}
+	for target, want := range map[string]string{
+		"mqtt://127.0.0.1":  `--target "mqtt://127.0.0.1": an mqtt or mqtts URL is Planned (M4: Event ingress)`,
+		"mqtts://127.0.0.1": `--target "mqtts://127.0.0.1": an mqtt or mqtts URL is Planned (M4: Event ingress)`,
+		"ftp://x":           `--target "ftp://x" is not an http or https URL without query or fragment`,
+	} {
+		if r := executeWith(t, o, "linux", "--target", target, file); r.code != command.ExitNoResult || !strings.Contains(r.stderr, want+"\n") {
+			t.Errorf("--target %s: exit %d stderr %q, want 2 and %q", target, r.code, r.stderr, want)
+		}
+	}
+}
+
+// TestHelp checks that the help says where cases with tls and those that are
+// messages go in a build that sends them, and nothing of them in any other.
 func TestHelp(t *testing.T) {
-	const bundleFlag = "Launch a local ruralzd on this Bundle and send the cases to its first http listener"
+	const bundleFlag, targetFlag = "Launch a local ruralzd on this Bundle and send the cases to its first http listener", "Send the cases to this http or https URL"
 	for _, tc := range []struct {
-		name   string
-		serves func(milestone.Item) bool
-		tls    bool
+		name          string
+		serves        func(milestone.Item) bool
+		tls, messages bool
+		want          []string
 	}{
-		{"a build that serves tls", milestone.Preview().Serves, true},
-		{"a build that does not", func(milestone.Item) bool { return false }, false},
+		{"a build that serves messages", milestone.Preview().Serves, true, true, []string{
+			bundleFlag + ", those with tls to its first https one, and messages to its first mqtt or mqtts one or its event sources\n",
+			targetFlag + ", or mqtt cases to this mqtt or mqtts one\n",
+			"its event sources, which then connect to no broker. Prints one line per",
+		}},
+		{"a build that serves tls", milestone.Serving{Release: 3}.Serves, true, false, []string{
+			bundleFlag + ", those with tls to its first https one\n", targetFlag + "\n",
+			"listener, and those with tls on its first https one. Prints one line per",
+		}},
+		{"a build that does not", func(milestone.Item) bool { return false }, false, false, []string{
+			bundleFlag + "\n", targetFlag + "\n", "listener. Prints one line per case",
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := executeWith(t, Options{Serves: tc.serves}, "linux", "--help")
-			flag, paragraph := bundleFlag+"\n", "listener. Prints one line per case"
-			if tc.tls {
-				flag, paragraph = bundleFlag+", those with tls to its first https one\n", "listener, and those with tls on its first https one. Prints one line per"
+			if r.code != command.ExitOK || strings.Contains(r.stdout, "tls") != tc.tls || strings.Contains(r.stdout, "mqtt") != tc.messages {
+				t.Errorf("exit %d, help\n%s", r.code, r.stdout)
 			}
-			if r.code != command.ExitOK || !strings.Contains(r.stdout, flag) || !strings.Contains(r.stdout, paragraph) || strings.Contains(r.stdout, "tls") != tc.tls {
-				t.Errorf("exit %d, help\n%s\nwant %q and %q", r.code, r.stdout, flag, paragraph)
+			for _, want := range tc.want {
+				if !strings.Contains(r.stdout, want) {
+					t.Errorf("help\n%s\nlacks %q", r.stdout, want)
+				}
 			}
 		})
 	}

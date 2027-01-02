@@ -140,6 +140,78 @@ func TestAllowList(t *testing.T) {
 	}
 }
 
+// TestLoopback checks the guard of a connection with credentials in cleartext: it
+// admits the loopback addresses that the allow list holds, and no other address,
+// whatever that list says.
+func TestLoopback(t *testing.T) {
+	all, err := ParseAllow("0.0.0.0/0, ::/0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	one, err := ParseAllow("127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		addr          string
+		all, one, far bool
+	}{
+		{addr: "127.0.0.1", all: true, one: true},
+		{addr: "::ffff:127.0.0.1", all: true, one: true},
+		{addr: "127.9.9.9", all: true},
+		{addr: "::1", all: true},
+		{addr: "::1%lo", all: true},
+		{addr: "10.0.0.1", far: true},
+		{addr: "192.0.2.7", far: true},
+		{addr: "2001:db8::7", far: true},
+		{addr: "0.0.0.0", far: true},
+		{addr: "::", far: true},
+		{addr: "169.254.169.254", far: true},
+		{addr: "::127.0.0.1", far: true},
+		{addr: "64:ff9b::127.0.0.1", far: true},
+	} {
+		a := netip.MustParseAddr(tt.addr)
+		for _, g := range []struct {
+			name   string
+			guard  *Guard
+			admits bool
+		}{{"every address allowed", all, tt.all}, {"one address allowed", one, tt.one}, {"nothing allowed", nil, false}} {
+			err := g.guard.Loopback().Check(a)
+			if (err == nil) != g.admits || err != nil && !errors.Is(err, ErrDenied) || errors.Is(err, ErrNotLoopback) != tt.far {
+				t.Errorf("%s: Check(%s) = %v; want admitted %t, and not loopback %t", g.name, tt.addr, err, g.admits, tt.far)
+			}
+		}
+	}
+	if err := all.Check(netip.MustParseAddr("192.0.2.7")); err != nil {
+		t.Errorf("Loopback changed the guard that it came from: %v", err)
+	}
+}
+
+// TestLoopbackDialer checks the dialer of that guard: the address decides that a name
+// resolves to, not the name.
+func TestLoopbackDialer(t *testing.T) {
+	ln := listen(t)
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	g, err := ParseAllow("127.0.0.0/8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dial := func(answer, host string) (net.Conn, error) {
+		g.resolver = fakeResolver(t, netip.MustParseAddr(answer))
+		return g.Loopback().Dialer(time.Second).DialContext(t.Context(), "tcp", net.JoinHostPort(host, port))
+	}
+	c, err := dial("127.0.0.1", "broker.test")
+	if err != nil {
+		t.Fatalf("a name of a loopback address: %v", err)
+	}
+	_ = c.Close()
+	for _, host := range []string{"broker.test", "192.0.2.7"} {
+		if c, err := dial("192.0.2.7", host); c != nil || !errors.Is(err, ErrNotLoopback) {
+			t.Errorf("dial of %s = %v, %v; want ErrNotLoopback", host, c, err)
+		}
+	}
+}
+
 // TestParseAllow covers the entry format: IP, CIDR, env-proxy, spaces,
 // mapped prefixes, and every refused form.
 func TestParseAllow(t *testing.T) {

@@ -14,6 +14,8 @@ import (
 	"testing"
 	"testing/fstest"
 	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 // fakeClock advances by step on every reading; safe for concurrent use.
@@ -154,6 +156,17 @@ func TestLoadCancel(t *testing.T) {
 	b := newBundle(t, m)
 	if _, err := b.Render(ctx, nil, nil); !errors.Is(err, context.Canceled) {
 		t.Errorf("Render: %v", err)
+	}
+}
+
+// TestParallelPanicOutsideAnItem: a panic of a worker outside the items, as in
+// the clock that it reads between them, goes on in the caller too.
+func TestParallelPanicOutsideAnItem(t *testing.T) {
+	for _, workers := range []int{1, 3} {
+		goroutinetest.EachUse(t, func(use func()) {
+			l := &Loader{workers: workers, now: func() time.Time { use(); return time.Time{} }, yieldAfter: time.Hour}
+			_ = l.parallel(t.Context(), 4, func(*worker, int) {})
+		})
 	}
 }
 

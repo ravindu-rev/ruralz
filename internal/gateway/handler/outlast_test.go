@@ -14,6 +14,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 // Tests for what a request leaves to the goodbye of its Upstream
@@ -126,6 +127,29 @@ func TestOutlast(t *testing.T) {
 				t.Error("the goodbye was cut")
 			}
 		})
+	}
+}
+
+// faultyGoodbye is a goodbye whose end cannot be waited for.
+type faultyGoodbye struct{ *goodbye }
+
+func (faultyGoodbye) Done() <-chan struct{} {
+	goroutinetest.Panic()
+	return nil
+}
+
+// TestOutlastFault: a panic behind the end of a request is logged like one of the
+// request, and everything comes back.
+func TestOutlastFault(t *testing.T) {
+	k := newKit(t)
+	s := k.publish(handlertest.Spec{Routes: []handlertest.Route{sessionRoute(parting(t, faultyGoodbye{newGoodbye()}, true))}})
+	if res := k.get("/"); res.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204", res.Code)
+	}
+	k.released(s)
+	within(t, "the line of the fault", func() bool { return k.logs.has("request handling panic recovered") })
+	if !k.logs.has(goroutinetest.Place) || !k.logs.has("listener="+handlertest.ListenerName) || k.logs.has(goroutinetest.Value) {
+		t.Error("the log has not the stack of the goroutine and the listener, or it has the text of the panic")
 	}
 }
 

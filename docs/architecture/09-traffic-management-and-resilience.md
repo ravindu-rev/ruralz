@@ -12,7 +12,7 @@ Non-goals, with owners: kinds and fields ([Configuration model](02-configuration
 
 ## Load balancing
 
-For `http` Upstreams, Endpoint selection runs per attempt between `onRoute` and `onUpstreamRequest` on Node-local state. A Route picks an `upstreams` entry per request by `weight`, under the Endpoint weight rule: an entry of weight 0 is never picked while another weighs more, and if every weight is 0 all weigh 1. When the picked entry's leg is refused before any attempt is sent (`RZ-UP-005`, `RZ-UP-006` or `RZ-UP-008`), the request picks again by weight among the entries it has not tried, under the same rule, so a weight-0 entry serves once every weighted entry was refused; each entry is tried at most once, and the request answers with the last refusal when none is left. A leg that sent an attempt is final, even when a retry attempt is refused. The Upstream picks an Endpoint by `loadBalancing.algorithm`, weighted by `endpoints[].weight` or SRV weights.
+For `http` Upstreams, Endpoint selection runs per attempt between `onRoute` and `onUpstreamRequest` on Node-local state. A Route picks an `upstreams` entry per request by `weight`, under the Endpoint weight rule: an entry of weight 0 is never picked while another weighs more, and if every weight is 0 all weigh 1. When the picked entry's leg is refused before any attempt is sent (`RZ-UP-005`, `RZ-UP-006` or `RZ-UP-008`, and at a broker `RZ-UP-012`), the request picks again by weight among the entries it has not tried, under the same rule, so a weight-0 entry serves once every weighted entry was refused; each entry is tried at most once, and the request answers with the last refusal when none is left. A leg that sent an attempt is final, even when a retry attempt is refused. The Upstream picks an Endpoint by `loadBalancing.algorithm`, weighted by `endpoints[].weight` or SRV weights.
 
 | Algorithm | Selection | Best for |
 |---|---|---|
@@ -143,7 +143,9 @@ The defaults follow. A static default is a schema default; a computed default, t
 | `Upstream.spec.timeout` | The Route's `timeout` (target) |
 | `retries.perTryTimeout` | Leg time left divided by (retries left + 1) (target) |
 | `retries.attempts` | 1 retry |
-| `retries.retryOn` | By the [method of the leg](#retries): GET, HEAD, OPTIONS, PUT, DELETE: `connect` or `reset` errors, or 503; other methods: `connect` errors |
+| `retries.retryOn` | By the [method of the leg](#retries): GET, HEAD, OPTIONS, PUT, DELETE: `connect` or `reset` errors, or 503; other methods: `connect` errors. A GraphQL query and a unary gRPC call whose method may run twice [are treated](#retries) as a GET is. Of a `nats` or `mqtt` Upstream, whatever the method: `connect`, `reset`, `timeout` or `refused` errors; a `kafka` Upstream takes none, since [its client repeats](07-multi-protocol.md#attempts-and-duplicates) |
+| `retries.backoff`; `retries.budget` | `base` 25 ms, `max` 250 ms; `percent` 20, `min` 3 (target) |
+| `retries.hedgeDelay` | None, so there are no [hedges](#hedging) |
 | `circuitBreaker.failureWhen` | `error != null \|\| response.status in [502, 503, 504]` |
 | `circuitBreaker` limits | `maxConnections` 1,024, `maxPendingRequests` 256, `consecutiveFailures` 5, `openDuration` 30 s (target) |
 | `healthCheck.passive` | `consecutiveErrors` 5, `ejectionTime` 30 s (target) |
@@ -154,26 +156,101 @@ OQ-data-plane-10: a fixed 60 s inter-chunk idle limit is recommended (target).
 
 ### Retries
 
-`retries.attempts` counts retries: `attempts: 2` allows three attempts. A composition step or a [fixed GraphQL operation](07-multi-protocol.md#fixed-operations) or a [request to a subgraph](07-multi-protocol.md#subgraph-requests) may send another method than the client did. `request.method` in `retryOn` and `failureWhen` is the one that the leg sends, so a POST that a GET caused is not retried as a GET. Where a Route [transcodes](07-multi-protocol.md#httpjson-transcoding-and-reflection), the leg sends the client's request in another protocol, so the method is the client's: a GET that becomes a call is retried as a GET, and a call as a POST, whichever method its request has. A retry needs `retryOn` true (a runtime error means no retry) and all of:
+`retries.attempts` counts retries: `attempts: 2` allows three attempts, a [hedge](#hedging) among them. A composition step or a [fixed GraphQL operation](07-multi-protocol.md#fixed-operations) or a [request to a subgraph](07-multi-protocol.md#subgraph-requests) may send another method than the client did. `request.method` in `retryOn` and `failureWhen` is the one that the leg sends, so for an expression a POST that a GET caused is a POST. Where a Route [transcodes](07-multi-protocol.md#httpjson-transcoding-and-reflection), the leg sends the client's request in another protocol, so the method is the client's: a GET that becomes a call is a GET there, and a call is a POST, whichever method its request has. A retry needs `retryOn` true (a runtime error means no retry) and all of:
 
 1. A replayable body, empty or buffered within the `onRequestBody` cap, nothing committed.
 2. Attempts and deadline left.
 3. A breaker not open, and retry budget room.
 4. Any Upstream `Retry-After` at most 10 s (target) and ending before the leg deadline.
 
-Backoff is full-jitter exponential from 25 ms to 250 ms (target), or a longer `Retry-After`; each retry reruns `onUpstreamRequest` and the transport-time signing hook, so a request-signing Policy signs every retry anew at its own time ([Upstream authentication](08-security-and-identity.md#upstream-authentication)). A retried response gives back its in-flight slot when the retry is decided and is drained (up to 64 KiB, within the leg deadline) when the retry attempt runs; if that attempt cannot start, the leg returns it unchanged. A leg whose last attempt got a response returns it unchanged, else the [code selection rule](#error-codes-this-document-owns) applies.
+**The default of `retryOn`.** An Upstream that sets none repeats a request as this expression does, which is there to be copied and changed:
+
+```yaml
+retries:
+  retryOn: >-
+    error != null
+    ? (error.kind == "connect" || (error.kind == "reset" && request.method in ["GET", "HEAD", "OPTIONS", "PUT", "DELETE"]))
+    : (response.status == 503 && request.method in ["GET", "HEAD", "OPTIONS", "PUT", "DELETE"])
+```
+
+The default does one thing more, which no expression can, since none reads descriptors or a GraphQL operation. It repeats what may run twice as it repeats a GET, although it is a `POST`:
+
+- A unary gRPC call when the descriptors of the Upstream give its method the `idempotency_level` `NO_SIDE_EFFECTS` or `IDEMPOTENT`.
+- A GraphQL query, also that of a [fixed operation](07-multi-protocol.md#fixed-operations) and a [request to a subgraph](07-multi-protocol.md#subgraph-requests) that runs no field of a mutation.
+
+| What the leg sends | Repeated after a `connect` error | Repeated after a `reset` error and a 503, which `UNAVAILABLE` is |
+|---|---|---|
+| A GraphQL query | Always | Always |
+| A GraphQL mutation | Always | Never |
+| Any other request to an `http` or `graphql` Upstream | Always | By its method: GET, HEAD, OPTIONS, PUT and DELETE |
+| A [unary call](07-multi-protocol.md#method-types-retries-and-balancing) | Always | If its method may run twice |
+| A call that an HTTP request became | Always | If its method may run twice, or by the HTTP method of the request |
+| A request to an `http` Upstream that a call became | Always | If the method that the client calls may run twice, whatever HTTP method its rule has; a Connect GET always |
+| A stream, and any call to an Upstream without descriptors | Always | Never |
+
+How a unary call ended decides, and not whether response headers came before that, since the client gets nothing of the call until its end. A `retryOn` that the Upstream sets decides alone, whatever the level of a method is and whatever a GraphQL operation does. What is repeated counts for `attempts` and the [retry budget](#retry-budget) as a GET does.
+
+Before each retry the leg waits a random time between none and a bound, or a `Retry-After` that is longer. `retries.backoff` sets the bound: `base` before the first retry, twice as much before each further one, and never more than `max`, by default 25 ms and 250 ms (target). A `base` or `max` of zero, with which no retry would wait, and a `base` above `max` are RZ-CFG-005.
+
+Each retry reruns `onUpstreamRequest` and the transport-time signing hook, so a request-signing Policy signs every retry anew at its own time ([Upstream authentication](08-security-and-identity.md#upstream-authentication)). A retried response gives back its in-flight slot when the retry is decided and is drained (up to 64 KiB, within the leg deadline) when the retry attempt runs; if that attempt cannot start, the leg returns it unchanged. A leg whose last attempt got a response returns it unchanged, else the [code selection rule](#error-codes-this-document-owns) applies.
+
+`backoff` and the [retry budget](#retry-budget) hold wherever the Node itself repeats: for the requests to `http`, `grpc` and `graphql` Upstreams, the dial of a WebSocket session or of a [shared connection](07-multi-protocol.md#shared-connections), the candidates of an `ai` Upstream, and the messages to `nats` and `mqtt` ones. The client of a `kafka` Upstream repeats by [rules of its own](07-multi-protocol.md#attempts-and-duplicates), so either field with another value than the default is RZ-CFG-005 there.
 
 An `ai` Upstream applies `retries` to each candidate of an `AIModel` apart, and `retryOn` decides only over connection errors and server errors: after any other failure of a provider the same candidate gets no retry ([Provider Fallback](06-ai-llm-gateway.md#provider-fallback)).
 
 ### Retry budget
 
-Each Node keeps a retry budget per Upstream: in-flight retries, backoff included, MUST NOT exceed max(3, 20% of in-flight originals) (target). Over budget, the original failure returns, counted in `ruralz_upstream_retry_budget_exhausted_total`. From 15 originals in flight, amplification is at most 1.2 times (target); fields are OQ-traffic-management-and-resilience-5.
+Each Node keeps a retry budget per Upstream, so that retries cannot multiply the load of an Upstream in trouble. Its retries in flight, with their backoff and with [hedges](#hedging), MUST NOT exceed `percent` of its legs in flight, rounded down, or `min` where that is more. `retries.budget` sets the two, by default 20 percent and 3 (target). A retry counts until its leg ends, so a leg alone in flight makes at most `min` retries, whatever `attempts` says.
+
+Over budget, the original failure returns, counted in `ruralz_upstream_retry_budget_exhausted_total`. With the defaults, amplification is at most 1.2 times from 15 legs in flight (target). A budget of `percent: 0` and `min: 0` has room for no retry and is RZ-CFG-005, unless `attempts` is 0 as well. After a Hot Reload, new legs decide by the new values, and the budget goes on counting the retries that are in flight.
 
 ### Hedging
 
-A hedge sends a second attempt to another Endpoint after a delay, only for idempotent methods with replayable bodies; the first response wins, the loser is cancelled, and hedges spend retry budget. Planned (M4) with `hedgeDelay` (proposed, OQ-traffic-management-and-resilience-5).
+A hedge is a second attempt that a leg sends to another Endpoint while its first one still waits for an answer. The leg takes the first good answer of the two, so one slow Endpoint does not hold the request up. `retries.hedgeDelay` says how long the first attempt waits before that; unset, there are no hedges. A leg has at most one hedge, for its first attempt and never for a retry. The hedge is one of the leg's retries: it takes one of its `attempts` and a unit of the [retry budget](#retry-budget).
 
-*Figure 2: retry and circuit breaker states.*
+**Which requests.** The Upstream may work on both attempts at the same time. So only a request that may run twice is hedged, with an empty body or one that is held whole. A background revalidation of the [Response Cache](#response-caching) never is, since no client waits for it:
+
+| Protocol of the Upstream | Hedged | Never hedged |
+|---|---|---|
+| `http` | GET, HEAD, OPTIONS, PUT and DELETE, by the method that the leg sends | Every other method; an upgrade |
+| `graphql` | Queries, whatever their method, those to a [subgraph](07-multi-protocol.md#subgraph-requests) among them | Mutations and subscriptions |
+| `grpc` | [Unary calls](07-multi-protocol.md#method-types-retries-and-balancing) of a method that the descriptors of the Upstream give the `idempotency_level` `NO_SIDE_EFFECTS` or `IDEMPOTENT` | Every other call |
+
+Where a Route [transcodes](07-multi-protocol.md#httpjson-transcoding-and-reflection), the descriptor of the called method decides in both directions, whatever the HTTP method is: for a request that becomes a call, and for a call that becomes a request to an `http` Upstream.
+
+**When and where.** The delay counts from the moment when the first attempt goes out, so the wait for a slot of `maxConnections` hedges nothing. Once it has passed, the hedge goes out at once or never, and only if all of this holds:
+
+1. Nothing of an answer to the first attempt is there, not even response headers.
+2. The Upstream has an Endpoint that the leg has not tried. Of several the balancing picks one as for a retry, and one that is ejected or unhealthy only while all are.
+3. A slot of `maxConnections` is free: a hedge never waits for one.
+4. `attempts`, the leg deadline and the breaker allow a retry. The probe of a half-open breaker may be hedged, and its two attempts are one probe.
+5. The retry budget has room. This refusal alone counts, in `ruralz_upstream_retry_budget_exhausted_total`, as it does for a retry.
+
+Otherwise the first attempt goes on by itself. Each of the two has a `retries.perTryTimeout` of its own, or by default its share of the leg time that is left when it goes out, and the leg deadline ends both. A `hedgeDelay` near the 95th percentile of the time to an answer hedges about one request in 20 (hypothesis).
+
+**Which answer counts.** The first answer that neither `retryOn` nor a Policy would have repeated is that of the leg, and cancels the other attempt. An attempt that ends in an error, or in an answer that would be repeated, decides nothing while the other one runs: the leg waits for that one. Once both have ended so, the leg goes on as after one attempt, with the later end as its result, and the next retry waits as the second one:
+
+| Case | What the leg returns | `failureWhen` and ejection | Breaker |
+|---|---|---|---|
+| One attempt gets an answer that counts, whatever the other one came to before | That answer | Judge each attempt that ended by itself | Counts the leg once, by that answer |
+| Both end in an error or in an answer that would be repeated | What a retry brings or, where none is allowed, the later end: its response unchanged, or the code of its error | Judge both | Counts the leg once, by its last attempt |
+| The leg deadline passes with both running | 504 `RZ-UP-003` | Judge both, as timeouts | Counts the leg once, as a timeout |
+| `onUpstreamResponseHeaders` of a Policy fails closed over an answer | 502 `RZ-RT-012` at once | Judge that attempt, by its answer | Counts the leg once, by that answer |
+| The client leaves with both running | Nothing | Judge neither | Counts nothing |
+
+By default a 503 would be repeated for everything that is hedged, a GraphQL query sent by `POST` and a [gRPC call](#retries) as well as a GET, so it decides nothing while the other attempt runs.
+
+**The attempt that lost** is canceled at once, which resets its stream or closes its HTTP/1.1 connection. Its slot and its place at its Endpoint are free from then on, and an answer that it gets all the same is closed unread. It says nothing about its Endpoint: the breaker, ejection and stall detection pass over it, `ruralz_upstream_attempts_total` leaves it out, and its span has no error. An Endpoint that answers nobody is thus found by the attempts that no hedge beats, so an Upstream with a `hedgeDelay` below `healthCheck.stallTimeout` SHOULD have `healthCheck.active`.
+
+**Policies.** Each attempt runs `onUpstreamRequest` and the transport-time signing hook, and `onUpstreamResponseHeaders` if it ends by itself. The Phases of the two never overlap, only their round trips do, since the state of a Policy and the instance of a Plugin belong to the leg. If the first attempt ends while the Policies work on the request of the hedge, it waits for them, and the hedge does not go out. The response Phases see the Endpoint, the attempt number and the request of their own attempt. A Policy that answers or fails closed in the `onUpstreamRequest` of the hedge ends the hedge, which then counts as no attempt, and not the request; if the first attempt has failed by then, its answer is that of the leg.
+
+**What is the first attempt's alone.** The [mirrors](#mirroring) copy it, and its Early Hints go to the client; those of the hedge do not.
+
+**Telemetry.** The hedge counts as an attempt and as a retry, in the access log too, and its span has the attribute `ruralz.upstream.hedge`. `ruralz_upstream_hedges_total` counts each hedge that went out by result: `won` if the leg took its answer, else `lost`. [Gateway-added time](10-observability.md#gateway-added-time) leaves out the time in which either of the two round trips runs, once.
+
+**What validation refuses.** These are RZ-CFG-005: a `hedgeDelay` of zero, one beside `attempts: 0`, one that is not below the time of the first attempt, and one at an Upstream of another protocol than the three, at a `grpc` Upstream without descriptors, or at one whose descriptors give no unary method such an `idempotency_level`. An Upstream with one Endpoint passes, since an overlay may give it more, but has no hedges.
+
+*Figure 2: retry, hedge and circuit breaker states.*
 
 ```mermaid
 stateDiagram-v2
@@ -181,6 +258,9 @@ stateDiagram-v2
         [*] --> Attempt
         Attempt --> Returned: retryOn false or runtime error
         Attempt --> Evaluate: retryOn true
+        Attempt --> Hedged: first attempt without an answer for hedgeDelay
+        Hedged --> Returned: an answer that counts, or retryOn false for the later end
+        Hedged --> Evaluate: both failed, retryOn true for the later end
         Evaluate --> Backoff: attempts, budget, deadline, replayable body, breaker not open, Retry-After fits
         Evaluate --> Exhausted: any condition fails
         Backoff --> Attempt: jittered delay, untried Endpoint
@@ -199,14 +279,14 @@ stateDiagram-v2
 
 ## Circuit breakers
 
-Each Node keeps one breaker and one in-flight ceiling per Upstream, and for an `ai` Upstream one of each per candidate of an `AIModel` ([Model routing](06-ai-llm-gateway.md#model-routing)); ejection isolates Endpoints. The breaker counts legs whose final result matches `failureWhen`; connect errors count only while over 50% of Endpoints are ejected (target), so a bad Endpoint or lost zone never opens it. Its guards are fixed values, not fields: it may open only once a rolling 10 s window holds at least 20 legs and at least 50% of them failed, together with `consecutiveFailures`, and 3 consecutive probe successes close it when half-open (target).
+Each Node keeps one breaker and one in-flight ceiling per Upstream, and for an `ai` Upstream one of each per candidate of an `AIModel` ([Model routing](06-ai-llm-gateway.md#model-routing)); ejection isolates Endpoints. The breaker counts legs whose final result matches `failureWhen`; connect errors count only while over 50% of Endpoints are ejected (target), so a bad Endpoint or lost zone never opens it. The Endpoints of a `kafka`, `nats` or `mqtt` Upstream are never ejected, so its connect errors count like any other. Its guards are fixed values, not fields: it may open only once a rolling 10 s window holds at least 20 legs and at least 50% of them failed, together with `consecutiveFailures`, and 3 consecutive probe successes close it when half-open (target).
 
 | Field | Role | When exceeded |
 |---|---|---|
 | `consecutiveFailures` | Opens the breaker once that many consecutive legs and at least 50% of at least 20 legs in a rolling 10 s window failed (target) | 503 `RZ-UP-005` at once, no retry |
 | `openDuration` | Open time, jittered ±20% (target) | Half-open: one probe at a time, others get 503 `RZ-UP-005`; 3 consecutive successes close it, a failure reopens (target) |
 | `failureWhen` | CEL failure class, such as 429; a runtime error counts as failure | Not applicable |
-| `maxConnections` | In-flight attempts per Upstream per Node: a semaphore taken before `RoundTrip`, so HTTP/2 and HTTP/3 streams count | Attempts wait |
+| `maxConnections` | In-flight attempts per Upstream per Node: a semaphore taken before `RoundTrip`, so HTTP/2 and HTTP/3 streams count | Attempts wait, and no [hedge](#hedging) goes out |
 | `maxPendingRequests` | Waiters for that semaphore, each bounded by its attempt context: a slot granted at or after the attempt deadline is handed on, and the attempt ends as a timeout before any Endpoint | 503 `RZ-UP-006` at once |
 
 At 10% independent failures, a 20-leg window reaches 50% with probability about 7 × 10^-6 (hypothesis). Below 20 legs per 10 s per Node the breaker never opens, whatever `consecutiveFailures` says: at 100 Nodes, for any Upstream under about 200 legs per second (hypothesis). Ejection, the retry budget and `maxPendingRequests` protect those.
@@ -254,6 +334,8 @@ Notation: N_published is the Node count Ruralz Control publishes (`HeartbeatRepl
 6. A failed or unattempted call, or an open State client breaker, applies `failureMode`: `open` admits within the local buckets, which switch to the fail-open refill of [Per-Node ceiling](#per-node-ceiling); `closed` returns 503 `RZ-STS-<NNN>` ([Scalability](11-scalability-and-distributed-state.md)).
 
 Two cases admit on local buckets alone, as pack 8.8 fixes: a `localOnly` Policy, and a first-seen key past the budget during its local-only entry, each at most N_serving × ceiling per window (target), even while the State Store is healthy. First-seen calls are at most min(B × N_serving / N_published, 500 × N_serving) per second per Cell, B at steady state; without a count, as in file mode, 200 × N, 200,000 at 1,000 Nodes (hypothesis), so large file-mode Clusters SHOULD run Control mode or size the State Store.
+
+A message of an event source that is [held](07-multi-protocol.md#how-a-message-ends), Planned (M4: Event ingress), comes again, so the attempt gives back the tokens that it took from the local buckets. A bucket takes back no more than it would still lack without them, so nothing is admitted beyond its ceiling and its refill. The `cost` that GCRA charged in the State Store stays charged: each hold that gets as far as the Policy uses up a part of the limit of its key, and so a limit can admit fewer messages than it says while the Upstream is away, and never more.
 
 A Node new from scale-out, a restart or a Zero-Downtime Upgrade starts empty and warms at its budget: 50,000 active keys take about 250 s at N_published = 100 (hypothesis), while past-budget keys admit from local-only entries at the per-Node ceiling. In Control mode, a Zero-Downtime Upgrade hands its successor the Node count (pack 8.8); handing over the key table is OQ-traffic-management-and-resilience-22.
 
@@ -387,7 +469,7 @@ A Quota is a long-window Consumer allowance (a Consumer quota's `limit`, or `amo
 
 | Unit | Policy | Admission | Settlement | Planned |
 |---|---|---|---|---|
-| `requests` | `quota` (`config.consumerQuota`, `config.key`, `config.cost`) | `onRequestHeaders`: one atomic script reserves `cost` units if the window has that many left | `onLog`: refunds the reserved units when a later Filter rejected the request (`Final.RejectedAfter`), or when no attempt reached an Upstream (`Final.UpstreamReached` false): none was made, or every one failed to connect or to finish TLS, as for `RZ-UP-001`, `RZ-UP-002`, `RZ-UP-005`, `RZ-UP-006`, `RZ-UP-008` and a Node rejection before any attempt, such as 413 `RZ-RT-003`, 503 `RZ-RT-004`, 504 `RZ-RT-007`, `RZ-RT-014` or `RZ-RT-016`; cache hits are charged | |
+| `requests` | `quota` (`config.consumerQuota`, `config.key`, `config.cost`) | `onRequestHeaders`: one atomic script reserves `cost` units if the window has that many left | `onLog`: refunds the reserved units when a later Filter rejected the request (`Final.RejectedAfter`), or when no attempt reached an Upstream (`Final.UpstreamReached` false): none was made, or every one failed to connect or to finish TLS, as for `RZ-UP-001`, `RZ-UP-002`, `RZ-UP-005`, `RZ-UP-006`, `RZ-UP-008` and a Node rejection before any attempt, such as 413 `RZ-RT-003`, 503 `RZ-RT-004`, 504 `RZ-RT-007`, `RZ-RT-014` or `RZ-RT-016`; cache hits are charged. Of a request that becomes a message also where no broker can have it: for `RZ-UP-012`, a `messaging` expression without a result that the message can take (`RZ-RT-015`), a refused sign-in of the Node, and a message that still waited for a connection when its time was over or its client left | |
 | `tokens` (LLM input plus output) | `ai.token-budget` (`config.consumerQuota`) | `onRequestBody`: reserves estimated input plus output cap C (pack 8.9) | `onLog` (pack 8.9): provider-reported usage summed over attempts; R, or the larger partial usage, for an attempt that lost its final usage, with a degraded-state metric; nothing without an attempt | |
 | `currency` (what the providers charge) | `ai.token-budget` (`config.consumerQuota`) | `onRequestBody`: reserves the cost of the same estimate at the prices of the dearest candidate ([Shared and currency budgets](06-ai-llm-gateway.md#shared-and-currency-budgets)) | As for `tokens`, in the cost of the usage | |
 
@@ -395,7 +477,7 @@ An `ai.token-budget` with `config.limits` budgets any key, such as a team, with 
 
 `config.cost` (CEL int over Base; default `1`) is the units a request reserves, and a refund returns them; a runtime error or a cost below 1 applies `failureMode` like a `config.key` error (`closed`: 503 `RZ-RL-005`), and a cost above the window's remaining units is denied (429 `RZ-RL-003`), reserving nothing.
 
-A Consumer quota's `window` is at least 1 s, in whole seconds, else RZ-CFG-005; `calendar: month` replaces it with the UTC calendar month, which starts at 00:00 UTC on the month's first day and lasts 28 to 31 days, for `tokens` and `currency` quotas too. Windows are fixed and epoch-aligned in UTC: `24h` resets at midnight, `720h` every 30 days. Each key and window costs one counter, `rz:qt:<consumerQuota>:<window>:<window start>:{<SHA-256 of the key value>}`, `<window>` being `month` for a calendar quota, expiring a window after it closes. A request charges each counter once: a later `quota` Policy whose counter, the Consumer quota, window and key value, an earlier Policy charged in the same request takes that Policy's decision without a call, and only the charging Policy refunds. The same holds for `ai.token-budget` Policies that name one Consumer quota, where only the one that reserved settles ([Token Budget](06-ai-llm-gateway.md#token-budget)). Renaming a Consumer resets usage under the default `key`. Scripts get `KEYS` for the Node clock's window and its nearer neighbor, pick by server `TIME` and tolerate skew up to half the window (target), half the shorter month for a calendar quota. Quotas apply per Cell.
+A Consumer quota's `window` is at least 1 s, in whole seconds, else RZ-CFG-005; `calendar: month` replaces it with the UTC calendar month, which starts at 00:00 UTC on the month's first day and lasts 28 to 31 days, for `tokens` and `currency` quotas too. Windows are fixed and epoch-aligned in UTC: `24h` resets at midnight, `720h` every 30 days. Each key and window costs one counter, `rz:qt:<consumerQuota>:<window>:<window start>:{<SHA-256 of the key value>}`, `<window>` being `month` for a calendar quota, expiring a window after it closes. A request charges each counter once: a later `quota` Policy whose counter, the Consumer quota, window and key value, an earlier Policy charged in the same request takes that Policy's decision without a call, and only the charging Policy refunds. The same holds for `ai.token-budget` Policies that name one Consumer quota, where only the one that reserved settles ([Token Budget](06-ai-llm-gateway.md#token-budget)). Renaming a Consumer resets usage under the default `key`. The `limit` is no part of the name, so a Revision that changes it within a window [keeps what was counted](11-scalability-and-distributed-state.md#regional-versus-global-quotas). Scripts get `KEYS` for the Node clock's window and its nearer neighbor, pick by server `TIME` and tolerate skew up to half the window (target), half the shorter month for a calendar quota. Quotas apply per Cell; for a limit over several, one of three [patterns](11-scalability-and-distributed-state.md#regional-versus-global-quotas) sets the `limit` of each.
 
 ```yaml
 apiVersion: ruralz/v1beta1
@@ -421,7 +503,7 @@ spec:
     cost: 'request.method == "POST" ? 5 : 1'   # a write costs five units
 ```
 
-An exhausted quota returns 429 `RZ-RL-003` with `Retry-After` at the window end plus up to 1% of it, at most 60 s (target). Nodes cache the denial with the units the window had left, keyed with the limit, up to 60 s and never past the window end (target), and deny from the cache only a request whose cost exceeds those units: a raised limit applies at once, refunds within 60 s, costing one script per minute per key per Node, about 17 per second at 1,000 Nodes (hypothesis). Before exhaustion each request costs one script: 20,000 per second on one key take 20% of a shard (hypothesis) unless a `ratelimit` sharing the script (pack 8.7) bounds it. A null Consumer, one lacking the quota, or one whose quota of that name counts `tokens` or `currency`, gets 403 `RZ-RL-004`, before `config.key` and `config.cost` are evaluated.
+An exhausted quota returns 429 `RZ-RL-003` with `Retry-After` at the window end plus up to 1% of it, at most 60 s (target). One with a `limit` of 0 is exhausted in every window. Nodes cache the denial with the units the window had left, keyed with the limit, up to 60 s and never past the window end by the State Store's clock (target), and deny from the cache only a request whose cost exceeds those units: a raised limit applies at once, refunds within 60 s, costing one script per minute per key per Node, about 17 per second at 1,000 Nodes (hypothesis). Before exhaustion each request costs one script: 20,000 per second on one key take 20% of a shard (hypothesis) unless a `ratelimit` sharing the script (pack 8.7) bounds it. A null Consumer, one lacking the quota, or one whose quota of that name counts `tokens` or `currency`, gets 403 `RZ-RL-004`, before `config.key` and `config.cost` are evaluated.
 
 Dropped refunds only over-charge. `quota` fails open and `ai.token-budget` closed, as unmetered tokens are provider spend.
 
@@ -561,7 +643,7 @@ Routing features build on Route matching and composition, all free. A catch-all 
 | `percent` | 0 to 100, default 100: the share of the Route's requests copied, drawn for each request on its own |
 | `maxInFlight` | At least 1, default 1,000 (target): the mirror's copies in flight on one Node, counted across Hot Reloads |
 
-A mirror copies what the first attempt the primary leg sends carries after its `onUpstreamRequest` Policies: the method, path, query, header fields as sent (forwarding, `Via` and trace context fields, and credentials an Upstream-scope Policy set), body and trailer section. A retry, a composition step, and an attempt an `onUpstreamRequest` Policy answered are never copied. The copy goes to an Endpoint of the mirror Upstream, with that Endpoint's authority as `Host`, as one attempt through the mirror Upstream's balancing (its `hashKey` over the request), pools, health tracking, circuit breaker and timeouts. It runs no Policy and no retry, spends no retry budget and no Node in-flight unit, starts no span, and takes a `circuitBreaker.maxConnections` slot only when one is free and no attempt of that Upstream waits for one. The Route `timeout` bounds it as it bounds the primary.
+A mirror copies what the first attempt the primary leg sends carries after its `onUpstreamRequest` Policies: the method, path, query, header fields as sent (forwarding, `Via` and trace context fields, and credentials an Upstream-scope Policy set), body and trailer section. A retry, a [hedge](#hedging), a composition step, and an attempt an `onUpstreamRequest` Policy answered are never copied. The copy goes to an Endpoint of the mirror Upstream, with that Endpoint's authority as `Host`, as one attempt through the mirror Upstream's balancing (its `hashKey` over the request), pools, health tracking, circuit breaker and timeouts. It runs no Policy, no retry and no hedge, spends no retry budget and no Node in-flight unit, starts no span, and takes a `circuitBreaker.maxConnections` slot only when one is free and no attempt of that Upstream waits for one. The Route `timeout` bounds it as it bounds the primary.
 
 **Protocols.** A copy goes out as it is, so a mirror Upstream has the protocol of the Route's `upstreams`. Copied are the requests to `http` and `graphql` Upstreams and the unary calls to `grpc` ones; a stream, a subscription and a WebSocket session never are. `mirrors` on a Route to `ai` Upstreams, whose copies a provider would charge a second time, or to `websocket` ones, and a mirror Upstream of another protocol are RZ-CFG-005.
 
@@ -570,6 +652,8 @@ A mirror copies what the first attempt the primary leg sends carries after its `
 **GraphQL operations.** A copy of a query or a mutation is the [normalized request](07-multi-protocol.md#what-a-request-becomes) that the attempt sends, a `GET` as a `GET` and a `POST` as a `POST`, so a mutation runs at the mirror Upstream too. The `POST` of a [fixed operation](07-multi-protocol.md#fixed-operations) is copied as well. On a [session](07-multi-protocol.md#operations-of-a-session) each query and each mutation goes to the Upstream as a `POST` of its own, so each is drawn for `percent` and copied by itself. The session, which the Node keeps with the client alone, and every [subscription](07-multi-protocol.md#subscriptions), on a session or over Server-Sent Events, are neither drawn nor counted. The requests of a supergraph to its subgraphs have no mirrors.
 
 Mirroring never delays or fails the primary request. The request goroutine only offers the attempt and goes on, each copy runs on a goroutine of its own, and its outcome never reaches the primary's response, timing or access record. A buffered body is copied at once, and a streamed body as the primary attempt sends it, the copy leaving once it is complete. A copy past `maxInFlight`, one whose body `limits.maxBufferedBytes` cannot hold, one whose streamed body the primary did not send to its end, and one that would start past the Drain deadline is dropped ([Bounded resources](03-data-plane.md#bounded-resources)).
+
+**Messages.** The request of a device's [message](07-multi-protocol.md#a-message-as-a-request), Planned (M4: Event ingress), is copied as any other. A message of an event source is tried again until it is done, and each of its [attempts](07-multi-protocol.md#how-a-message-ends) is a request with a copy of its own. An attempt that ends in backpressure is none: the message waits and comes again, for as long as an Upstream is away, and a mirror gets nothing of that. So the Node makes the copy when the first attempt of the leg goes out, as it always does, and sends it once the request is over and counts as an attempt. Until then the copy has its place in `maxInFlight` and its memory, and from then on the whole Route `timeout`. Without an attempt nothing is counted either.
 
 `ruralz_upstream_mirrors_total` counts each sampled copy once by Route, mirror Upstream and result ([Observability](10-observability.md#ruralz-gateway-metrics)): `sent` once the mirror Upstream answered with response headers, whatever their status, or ended a call, whatever its gRPC status; `dropped` when the copy never reached it; `failed` when it gave no response. A copy's attempt counts in the mirror Upstream's attempt metrics, passive health and breaker like any attempt of that Upstream.
 
@@ -620,20 +704,27 @@ Every protection is a bounded resource that rejects fast: [Data plane](03-data-p
 | Post-commit queue full | Post-commit writes | Drop and count; invalidations get a reserved slice, else stale up to 25 h (target) | Open | No |
 | State Store failover | `ratelimit`, `quota` | About 100 ms of lag (hypothesis) loses TATs and reservations: lag × admitted rate per key extra, 100 at 1,000 per second; about 15 s of failover (hypothesis) gets `failureMode` | Open | No |
 | State Store failover | `ai.token-budget` | Lost reservations and settlements over-spend up to lag × reserved tokens per second per key (hypothesis); 503 meanwhile | Closed | `failureMode` |
-| Region or Cell lost | `ratelimit`, `quota`, `cache` | Survivors count alone, up to R × each limit; other Cells miss invalidations | Open | No |
+| Region or Cell lost | `ratelimit`, `quota`, `cache` | Survivors count alone, up to R × each limit, or their own shares of a [divided Quota](11-scalability-and-distributed-state.md#regional-versus-global-quotas); other Cells miss invalidations | Open | No |
 | Scale-out within the count qualification window | Derived ceiling; first-seen budget; cache stores | 10 to 100 Nodes fail open at up to 20 × limit for about 34 minutes, with 50,000 first-seen calls per second; stores add up to 20% of `maxmemory` per 10 s read (hypothesis) | Open | Declared ceiling |
 | Ruralz Control unreachable, or no Node count yet (Control mode) | Derived ceiling | Last count kept in memory and persisted; a Node restarted meanwhile uses its persisted count, flagged stale, until the next arrives. A Node that never received one has a full-limit ceiling, fail-open clamp max(1, `requests` / 100) per window, 200 first-seen calls per second (target), `node_count_unknown`; fail-open admits N_countless × the clamp, 100 per second per client on `ratelimit-free` from 100 such Nodes, 10 × limit (hypothesis) | Open | Declared ceiling |
 | Ruralz Control leader or Raft quorum lost | Derived ceiling; cache stores | Count frozen at N_frozen while new Nodes get Revisions: fail-open admits N_serving / N_frozen × 2 × limit, 20 × limit after a 10 to 100 scale-out; stores add 2% × N_serving / N_frozen of `maxmemory` per 10 s read, unsafe past 25-fold (hypothesis) | Open | Declared ceiling |
 | Nodes lost | Derived ceiling | Large decreases publish at once ([Control plane](04-control-plane-and-gitops.md#replica-roles)); keys under-admit meanwhile | Closed | No |
 | Endpoint or zone refusing connections or black-holed: new dials | Load balancing | Dials fail at once or at 1 s (target), retry elsewhere and eject past the cap; two zones hold about 500 of 1,024 slots (hypothesis) | Open | `retries`, `healthCheck`, `connectTimeout` |
-| Zone lost, black-holed: pooled HTTP/2 connections and HTTP/3 ones | Load balancing | Suspect in about 1 s; the 5 s ping close resets streams, which retry, and ejects (target); two zones at 1,000 per second hold about 500 slots (hypothesis) | Open; Closed for non-idempotent methods (502 `RZ-UP-004`) | `retryOn`, `healthCheck` |
+| Zone lost, black-holed: pooled HTTP/2 connections and HTTP/3 ones | Load balancing | Suspect in about 1 s; the 5 s ping close resets streams, which retry, and ejects (target); two zones at 1,000 per second hold about 500 slots (hypothesis) | Open; Closed for requests that [may not run twice](#retries) (502 `RZ-UP-004`) | `retryOn`, `healthCheck` |
 | Zone lost, black-holed: pooled gRPC connections | Load balancing | Suspect in about 1 s (target); in-flight attempts, about 500 per Node at 1,000 per second over two zones, get 504 `RZ-UP-003` at `perTryTimeout`, 7.5 s, the first ejecting; no `RZ-UP-006` while `maxConnections` exceeds attempts per second (hypothesis) | Closed for in-flight attempts | `retries.perTryTimeout`, `healthCheck.stallTimeout` |
-| Endpoint reset, or a ping unanswered for `pingTimeout`, 5 s by default | Load balancing | Idempotent methods retry; others get 502 `RZ-UP-004`; shorter stalls only suspend new attempts (target) | Closed for non-idempotent methods | `retryOn`, `healthCheck.pingTimeout` |
+| Endpoint reset, or a ping unanswered for `pingTimeout`, 5 s by default | Load balancing | Requests that [may run twice](#retries) retry; others get 502 `RZ-UP-004`; shorter stalls only suspend new attempts (target) | Closed for requests that may not run twice | `retryOn`, `healthCheck.pingTimeout` |
 | Upstream TLS failure or handshake timeout | Upstream layer | 502 `RZ-UP-002`, no retry | Closed | `retryOn`, `tls`, `tls.handshakeTimeout` |
 | Every Endpoint unhealthy, or none left | Load balancing | Panic mode; an empty set gives 503 `RZ-UP-008` | Open; Closed when empty | OQ-traffic-management-and-resilience-7 |
 | Discovery source down, NXDOMAIN or empty answer | Discovery | Keep the last set, `discovery_stale`; NXDOMAIN until 3 refreshes repeat it (target) | Open | No |
 | Low-traffic Upstream failing | Circuit breaker | Under 20 legs per 10 s per Node (target) the breaker stays closed; ejection, retry budget and `maxPendingRequests` bound it | Closed per failed request | No; the 20-leg guard is fixed |
-| Breaker open, bulkhead full, timeout or retry budget exhausted | Breaker; retries | 503 `RZ-UP-005`, `RZ-UP-006`; else code selection | Closed | `circuitBreaker`, `timeout`; OQ-traffic-management-and-resilience-5 |
+| Endpoint slow to answer | Load balancing | No new attempt once it is suspect, after `stallTimeout`; with a `hedgeDelay` a request that may run twice goes to another Endpoint too, and the first good answer counts | Open | `healthCheck.stallTimeout`, `retries.hedgeDelay` |
+| Breaker open, bulkhead full, timeout or retry budget exhausted | Breaker; retries | 503 `RZ-UP-005`, `RZ-UP-006`; else code selection | Closed | `circuitBreaker`, `timeout`, `retries.budget` |
+| No broker of a `kafka`, `nats` or `mqtt` Upstream answers | [Publishing](07-multi-protocol.md#publishing-from-http) | 502 `RZ-UP-001` after `connectTimeout`, 503 `RZ-UP-005` once the breaker is open; the Node goes on connecting in the background, reason `broker_unreachable`, and sends nothing later that a client was told has failed | Closed | `connectTimeout`, `circuitBreaker`, `retries` |
+| A broker takes messages and confirms none | Publishing | 504 `RZ-UP-003` at the deadline, then 503 `RZ-UP-012` at once while 1,024 messages of the Upstream wait (target) | Closed | `timeout`, `retries.perTryTimeout` |
+| A broker refuses: too few in-sync replicas, a quota, no permission, the sign-in | Publishing | 502 `RZ-UP-013`; a refusal for now after its retries, one for good at once and without counting for the breaker | Closed | `retryOn`, `failureWhen` |
+| The broker of an event source is away | [Topic ingress](07-multi-protocol.md#topic-ingress), Planned (M4: Event ingress) | The Node tries again from 250 ms to 30 s apart (target), reason `event_source_down`. Kafka and JetStream keep the messages; MQTT loses what is published meanwhile | Closed | No |
+| The Upstream of a consumed message or of its dead letter is away, or the Node has no room for it | Topic ingress, Planned (M4: Event ingress) | The message is held and tried again after up to 10 s (target), which counts as no attempt | Closed | No |
+| A consumed message can never succeed | Topic ingress, Planned (M4: Event ingress) | Its partition pauses, or with NATS and MQTT the source on this Node, `ruralz_ingress_paused_partitions`; or the message becomes a dead letter or is skipped. A dead letter that is refused for good pauses too | Closed for `pause`, else Open | `onPoison`, `attempts` |
 | Upstream fails, stale entry exists | `cache` | Serve stale within `stale-if-error`, the response's or the request's, also while the breaker is open, unless a stale limit forbids it; a failed background revalidation keeps the entry | Open | Upstream `Cache-Control`; request `Cache-Control` |
 | Upstream fails after commit | Streaming | End the stream with `RZ-UP-009` | Closed | No |
 | CEL error in `hashKey`, `retryOn` or `failureWhen` | Upstream | Random Endpoint; no retry; counted as failure | Open for `hashKey`, else Closed | No |
@@ -646,8 +737,8 @@ Every protection is a bounded resource that rejects fast: [Data plane](03-data-p
 Pack 8.6 assigns `UP` and `RL` here ([body format](03-data-plane.md#error-response-format)). A leg ending without a response takes the first matching code:
 
 1. The leg or Route deadline expired, or the final attempt hit `perTryTimeout`: 504 `RZ-UP-003`.
-2. A retry ran and the last attempt ended in a connect, tls or reset error: 502 `RZ-UP-007`, naming that kind.
-3. Otherwise the last error kind: `RZ-UP-001` connect, `RZ-UP-002` tls, `RZ-UP-004` reset.
+2. A retry ran, which a [hedge](#hedging) is as well, and the last attempt ended in a connect, tls or reset error: 502 `RZ-UP-007`, naming that kind.
+3. Otherwise the last error kind: `RZ-UP-001` connect, `RZ-UP-002` tls, `RZ-UP-004` reset, and `RZ-UP-013` refused, also after a retry.
 
 A response body that the Node reads whole before commit, for a gate, for a Policy of the leg or for its `spec.when`, belongs to the response: one whose reading a deadline ends is 504 `RZ-UP-003`, and one that breaks off is 502 `RZ-UP-004`. No retry follows, since the response headers decided the leg, and nothing of the body goes on to the client, whichever Policy read it and whatever its `failureMode` says ([Failure semantics](03-data-plane.md#failure-semantics)).
 
@@ -666,7 +757,8 @@ An attempt that ends because the client's streamed body passed `limits.maxReques
 | RZ-UP-009 | Not applicable | Upstream failed after commit; the stream ended with an error |
 | RZ-UP-010 | 502 | Buffered plain `upstreams` response over its cap (area per [Data plane](03-data-plane.md#rz-rt-registry)) |
 | RZ-UP-011 | 502 | A merged or non-final composition step or a Route's fixed GraphQL operation ([Fixed operations](07-multi-protocol.md#fixed-operations)), an operation on a GraphQL session, a [subscription](07-multi-protocol.md#subscriptions) or a request to a subgraph ([Errors in a result](07-multi-protocol.md#errors-in-a-result)) got a non-2xx response |
-| RZ-UP-012 | 503 | The producer buffer of a broker Upstream is full ([Kafka, NATS JetStream and MQTT](07-multi-protocol.md#kafka-nats-jetstream-and-mqtt)); Planned (M4) |
+| RZ-UP-012 | 503 | The producer buffer of a broker Upstream is full ([Connections to brokers](07-multi-protocol.md#connections-to-brokers)) |
+| RZ-UP-013 | 502 | A broker refused the message, for now or for good, or the sign-in of the Node ([Publishing from HTTP](07-multi-protocol.md#publishing-from-http)) |
 | RZ-RL-001 | 429 | Denied by a local token bucket |
 | RZ-RL-002 | 429 | Denied by GCRA or the over-limit cache |
 | RZ-RL-003 | 429 | Consumer quota exhausted |
@@ -677,7 +769,6 @@ An attempt that ends because the client's streamed body passed `limits.maxReques
 
 | ID | Question | Options | Owner | Blocking? |
 |---|---|---|---|---|
-| OQ-traffic-management-and-resilience-5 | Which fields set backoff, the retry budget and hedging? | (a) Proposed: `retries.backoff`, `budget`, `hedgeDelay` (M4); (b) fixed values, hedging awaiting `hedgeDelay` | configuration-model | Yes, hedging (M4) |
 | OQ-traffic-management-and-resilience-7 | Are the ejection cap and panic threshold fields? | (a) `healthCheck.passive.maxEjectionPercent`, a panic percentage; (b) fixed (current) | traffic-management-and-resilience | No |
 | OQ-traffic-management-and-resilience-8 | Should balancing prefer same-zone Endpoints and ramp new ones? | (a) `loadBalancing.locality`, `slowStart`; (b) slow start; (c) neither | traffic-management-and-resilience | No |
 | OQ-traffic-management-and-resilience-9 | 1,000 Nodes refreshing 200 Upstreams send about 13,300 DNS queries per second (hypothesis); tune or relay? | (a) `discovery.refreshInterval`; (b) fixed (current); (c) Control Stream relay | configuration-model | No |

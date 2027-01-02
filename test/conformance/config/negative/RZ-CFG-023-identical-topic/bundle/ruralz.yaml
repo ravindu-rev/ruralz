@@ -1,0 +1,87 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+    - name: devices
+      protocol: mqtt
+      port: 1883
+      mqtt: {authentication: device-token}
+  eventSources:
+    - name: orders
+      upstream: shop-kafka
+      topics: [orders.created]
+      group: shop
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: device-token
+spec:
+  type: auth.jwt
+  config:
+    issuers:
+      - issuer: https://auth.shop.example
+        jwksUrl: https://auth.shop.example/.well-known/jwks.json
+        audiences: [devices]
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: shop-kafka
+spec:
+  protocol: kafka
+  endpoints:
+    - address: "kafka.shop.svc:9092"
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: orders
+spec:
+  protocol: http
+  endpoints:
+    - address: "orders.shop.svc:8080"
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: orders
+spec:
+  match: {topic: "orders.{event}"}
+  eventSources: [orders]
+  upstreams:
+    - name: orders
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: orders-again
+spec:
+  match: {topic: "orders.{kind}"}
+  eventSources: [orders]
+  upstreams:
+    - name: orders
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: devices
+spec:
+  match: {topic: "devices/{device}"}
+  upstreams:
+    - name: orders
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: devices-again
+spec:
+  match: {topic: "devices/{meter}"}
+  listeners: [devices]
+  upstreams:
+    - name: orders

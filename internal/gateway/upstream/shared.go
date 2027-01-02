@@ -106,9 +106,7 @@ func (ls *legState) join(ctx context.Context, a *resilience.Attempt, end *attemp
 // the Node's own. It has no header field: those the Endpoint sent are about the
 // connection, which is of no one client.
 func (ls *legState) seated(place io.ReadCloser, ep *epState, attempts int) *snapshot.UpstreamResponse {
-	if r := ls.o.Reached; r != nil {
-		r.Store(true)
-	}
+	ls.o.Reach()
 	return &snapshot.UpstreamResponse{
 		Status:   http.StatusSwitchingProtocols,
 		Header:   http.Header{},

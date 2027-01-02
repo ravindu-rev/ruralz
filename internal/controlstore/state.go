@@ -10,7 +10,7 @@ import (
 )
 
 // Record is one generic record: a value under a bucket and key, with the
-// content objects it references and the Raft indexes that created and
+// content objects it references and the log indexes that created and
 // last modified it. Values are immutable once returned: callers never
 // modify them.
 type Record struct {
@@ -46,7 +46,8 @@ type AuditSegment struct {
 	SealIndex uint64    `json:"sealIndex"`
 }
 
-// Member is one server of the committed Raft configuration.
+// Member is one replica of the deployment: a server of the committed Raft
+// configuration, or one of the list that a log in a database keeps.
 type Member struct {
 	ServerID ServerID `json:"serverId"`
 	Address  string   `json:"address"`
@@ -91,13 +92,20 @@ type state struct {
 	buckets    map[string]map[string]*Record
 	refs       map[Digest]int
 	audit      auditState
-	backup     *BackupRecord
-	members    []Member
-	configIdx  uint64
-	pending    map[ServerID]PendingMember
-	revoked    map[ServerID]uint64
-	reports    map[ServerID]ReplicaReport
-	advance    *VersionAdvance
+	// newestAudit is when the newest audit entry committed, in the state of a
+	// Mirror, which holds no entry. scope are the Clusters that such a state is
+	// of, nil elsewhere, where it is of all, and generation counts the whole
+	// states of the Mirror.
+	newestAudit time.Time
+	scope       []string
+	generation  uint64
+	backup      *BackupRecord
+	members     []Member
+	configIdx   uint64
+	pending     map[ServerID]PendingMember
+	revoked     map[ServerID]uint64
+	reports     map[ServerID]ReplicaReport
+	advance     *VersionAdvance
 }
 
 // newState returns the empty state.

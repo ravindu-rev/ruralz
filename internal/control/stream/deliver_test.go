@@ -27,7 +27,13 @@ const (
 // running returns a Node that runs an assignment, and its stream.
 func (d *deployment) running(r *replica, ref fleet.AssignmentRef) (*scripted, *link) {
 	d.t.Helper()
-	n := d.node(prod)
+	return d.runningIn(prod, r, ref)
+}
+
+// runningIn returns a Node of a Cluster that runs an assignment, and its stream.
+func (d *deployment) runningIn(cluster string, r *replica, ref fleet.AssignmentRef) (*scripted, *link) {
+	d.t.Helper()
+	n := d.node(cluster)
 	l := n.open(r)
 	l.ack(l.take())
 	r.settled(n, ref)

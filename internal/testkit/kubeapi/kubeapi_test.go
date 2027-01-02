@@ -346,6 +346,80 @@ func TestDiscovery(t *testing.T) {
 	if status, _ := c.do(http.MethodPost, "/version", nil); status != http.StatusNotFound {
 		t.Errorf("POST /version = %d, want 404", status)
 	}
+	// A failure is injected as into any other request, and logged like one, as
+	// is a version that is not served.
+	s.Fail(1, "get", Discovery, "/apis/batch/v1", http.StatusForbidden)
+	for path, want := range map[string]int{"/apis/apps/v1": http.StatusOK, "/apis/batch/v1": http.StatusForbidden, "/apis/apps/v2": http.StatusNotFound} {
+		if status, _ := c.do(http.MethodGet, path, nil); status != want {
+			t.Errorf("GET %s = %d, want %d", path, status, want)
+		}
+		last := s.Requests()[len(s.Requests())-1]
+		if last.UserAgent = ""; last != (Request{Account: "nobody", Verb: "get", Resource: Discovery, Name: path, Status: want}) {
+			t.Errorf("the log of GET %s = %+v", path, last)
+		}
+	}
+}
+
+// TestStorageVersionHash holds the hash to what API servers say of resources
+// of their own.
+func TestStorageVersionHash(t *testing.T) {
+	for gvk, want := range map[[3]string]string{
+		{"", "v1", "Pod"}:            "xPOwRZ+Yhw8=",
+		{"", "v1", "ConfigMap"}:      "qFsyl6wFWjQ=",
+		{"apps", "v1", "Deployment"}: "8aSe+NMegvE=",
+	} {
+		if got := storageVersionHash(gvk[0], gvk[1], gvk[2]); got != want {
+			t.Errorf("the hash of %v = %s, want %s", gvk, got, want)
+		}
+	}
+}
+
+// TestDiscoveryOfTheStoredVersion: each version that is served tells the same
+// hash of the version that the objects are stored in, unless that one is not
+// served or the server tells none.
+func TestDiscoveryOfTheStoredVersion(t *testing.T) {
+	const alphaHash, betaHash = "Cf2q3OvHLEA=", "CS1AZbYp9Ak="
+	unserved := strings.Replace(nextVersions(), `"name":"v1beta1","served":true`, `"name":"v1beta1","served":false`, 1)
+	for name, tc := range map[string]struct {
+		definition string
+		hash       func(group, version, kind string) string
+		want       map[string]string
+	}{
+		"one version":                      {oneVersion(), nil, map[string]string{"v1alpha1": alphaHash}},
+		"the older one stored":             {twoVersions(), nil, map[string]string{"v1alpha1": alphaHash, "v1beta1": alphaHash}},
+		"the newer one stored":             {nextVersions(), nil, map[string]string{"v1alpha1": betaHash, "v1beta1": betaHash}},
+		"a stored one that is not served":  {unserved, nil, map[string]string{"v1alpha1": "none"}},
+		"a server that tells none":         {twoVersions(), func(string, string, string) string { return "" }, map[string]string{"v1alpha1": "none", "v1beta1": "none"}},
+		"a server that makes it otherwise": {twoVersions(), func(g, v, k string) string { return g + v + k }, map[string]string{"v1alpha1": "ruralz.iov1alpha1Route", "v1beta1": "ruralz.iov1alpha1Route"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, err := New(Options{StorageVersionHash: tc.hash})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			c := newClient(t, s, s.Account("nobody").Token)
+			define(t, s, ClientSide, tc.definition)
+			got := map[string]string{}
+			for _, v := range []string{"v1alpha1", "v1beta1"} {
+				code, out := c.do(http.MethodGet, "/apis/ruralz.io/"+v, nil)
+				resources, _ := out["resources"].([]any)
+				if code == http.StatusNotFound {
+					continue
+				}
+				if code != http.StatusOK || len(resources) != 1 {
+					t.Fatalf("GET /apis/ruralz.io/%s = %d %v", v, code, out)
+				}
+				routes, _ := resources[0].(map[string]any)
+				if got[v] = "none"; routes["storageVersionHash"] != nil {
+					got[v] = fmt.Sprint(routes["storageVersionHash"])
+				}
+			}
+			if !maps.Equal(got, tc.want) {
+				t.Errorf("the hashes are %v, want %v", got, tc.want)
+			}
+		})
+	}
 }
 
 // TestKubeconfig writes a file that names the server, its CA and the

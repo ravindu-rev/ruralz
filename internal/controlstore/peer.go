@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-// ServerID names one replica in Raft membership: 1 to 64 characters from
+// ServerID names one replica of a deployment: 1 to 64 characters from
 // [0-9A-Za-z._-]. A restore gives the restored replica a new one.
 type ServerID string
 
@@ -44,8 +44,8 @@ type Role string
 const (
 	// RoleReplica is a Ruralz Control replica, voter or non-voter.
 	RoleReplica Role = "replica"
-	// RoleRelay is a read-only regional relay, Planned (M4): no class
-	// admits it.
+	// RoleRelay is a regional Ruralz Control, which reads the state of its
+	// Clusters from a replica and leads nothing.
 	RoleRelay Role = "relay"
 )
 
@@ -104,38 +104,45 @@ func PeerIdentityOf(cert *x509.Certificate) (PeerIdentity, error) {
 // proposed by ALPN (ADR-0006 "Transport").
 type Class string
 
-// The connection classes. The relay feed and content fetch, the relay
-// classes, are Planned (M4).
+// The connection classes.
 const (
 	// ClassRaft carries hashicorp/raft RPCs between Raft members.
 	ClassRaft Class = "ruralz-raft"
 	// ClassForward carries writes a follower forwards to the leader, which
 	// re-authorizes each as its original principal.
 	ClassForward Class = "ruralz-forward"
-	// ClassStatus carries status forwarding to the leader: replica status
-	// reports, and the Control Stream's ACK, NACK and heartbeat
-	// aggregates.
+	// ClassStatus carries status forwarding to the leader: the status
+	// reports of replicas and relays, and the Control Stream's ACK, NACK and
+	// heartbeat aggregates. A relay's go through the replica that feeds it.
 	ClassStatus Class = "ruralz-status"
-	// ClassContent carries content replication between replicas.
+	// ClassContent carries content replication between replicas, and the
+	// objects that a relay fetches.
 	ClassContent Class = "ruralz-content"
 	// ClassJoin carries the token Join of ruralz control join, the only
 	// class a connection without a client certificate may use.
 	ClassJoin Class = "ruralz-join"
+	// ClassFeed carries the state of a relay's Clusters from a replica to
+	// the relay.
+	ClassFeed Class = "ruralz-feed"
 )
 
 // Classes returns every class in ALPN preference order.
 func Classes() []Class {
-	return []Class{ClassRaft, ClassForward, ClassStatus, ClassContent, ClassJoin}
+	return []Class{ClassRaft, ClassForward, ClassStatus, ClassContent, ClassJoin, ClassFeed}
 }
 
 // Admits reports whether a peer of role may use class c: Raft and write
-// forwarding for Raft members, status forwarding and content replication
-// for replicas, and Join for a caller without a certificate (role "").
-// No class admits a relay.
+// forwarding for replicas, status forwarding and content for replicas and
+// relays, the relay feed for relays, and Join for a replica or a caller
+// without a certificate (role "").
 func (c Class) Admits(role Role) bool {
 	switch c {
-	case ClassRaft, ClassForward, ClassStatus, ClassContent:
+	case ClassRaft, ClassForward:
 		return role == RoleReplica
+	case ClassStatus, ClassContent:
+		return role == RoleReplica || role == RoleRelay
+	case ClassFeed:
+		return role == RoleRelay
 	case ClassJoin:
 		return role == "" || role == RoleReplica
 	default:

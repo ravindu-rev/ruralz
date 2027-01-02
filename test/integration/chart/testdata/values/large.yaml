@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Five replicas during an upgrade, and up to 60 Nodes in one Region that serve
-# HTTP/3, scaled by CPU and by the Pods metrics an adapter serves, at the
-# sizes of a load test.
+# HTTP/3 and the devices of MQTT listeners, scaled by CPU and by the Pods
+# metrics an adapter serves, at the sizes of a load test.
 control:
   replicas: 5
   image:
@@ -21,6 +21,8 @@ control:
 nodes:
   region: eu-west-1
   http3: true
+  mqtt: true
+  mqtts: true
   image:
     tag: 0.2.0
   resources:

@@ -40,9 +40,9 @@ func TestServices(t *testing.T) {
 		{name: "idle"},
 		{
 			name: "a", run: runs("run"), lead: runs("lead"), leave: runs("leave"), drain: func() { note("drain") },
-			status: map[string]statusHandler{"kindA": func(_ context.Context, _ controlstore.PeerIdentity, p json.RawMessage) (json.RawMessage, error) {
+			status: map[string]controlstore.StatusKind{"kindA": {Answer: func(_ context.Context, _ controlstore.PeerIdentity, p json.RawMessage) (json.RawMessage, error) {
 				return p, nil
-			}},
+			}}},
 			stream: map[string]http.Handler{"/a/": http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })},
 		},
 	}}
@@ -57,11 +57,11 @@ func TestServices(t *testing.T) {
 	if want := []string{"lead", "leave", "drain", "run"}; !slices.Equal(log, want) {
 		t.Errorf("services ended in %v, want %v", log, want)
 	}
-	h := r.serviceStatus("kindA")
-	if h == nil || r.serviceStatus("kindB") != nil {
-		t.Fatal("serviceStatus does not find kindA alone")
+	kinds := r.statusKinds()
+	if _, found := kinds["kindB"]; found || kinds["kindA"].Answer == nil {
+		t.Fatal("statusKinds does not hold kindA alone of the services")
 	}
-	if out, err := h(t.Context(), controlstore.PeerIdentity{}, json.RawMessage(`1`)); err != nil || string(out) != "1" {
+	if out, err := kinds["kindA"].Answer(t.Context(), controlstore.PeerIdentity{}, json.RawMessage(`1`)); err != nil || string(out) != "1" {
 		t.Errorf("kindA answered %s, %v", out, err)
 	}
 	mux := r.streamMux()

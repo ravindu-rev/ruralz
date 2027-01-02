@@ -15,6 +15,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // MaxSequenceTags bounds the tags of a repository NextSequence reads
@@ -132,24 +133,25 @@ func NextSequence(ctx context.Context, repo *Repository, v *SigstoreVerifier, en
 
 // each runs fn for every index below n, sequenceWorkers at a time, and
 // waits for every call it started. The first error cancels the context of
-// the others and is returned; no call starts after it.
+// the others and is returned; no call starts after it. A panic does the same
+// and goes on in each (docs/architecture/03-data-plane.md "Goroutines").
 func each(ctx context.Context, n int, fn func(ctx context.Context, i int) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var (
-		wg    sync.WaitGroup
 		next  atomic.Int64
 		once  sync.Once
 		first error
 	)
+	workers, calls := goroutine.NewGroup(ctx)
 	for range min(n, sequenceWorkers) {
-		wg.Go(func() {
+		workers.Go(func() {
 			for {
 				i := int(next.Add(1)) - 1
-				if i >= n || ctx.Err() != nil {
+				if i >= n || calls.Err() != nil {
 					return
 				}
-				if err := fn(ctx, i); err != nil {
+				if err := fn(calls, i); err != nil {
 					once.Do(func() { first = err })
 					cancel()
 					return
@@ -157,7 +159,7 @@ func each(ctx context.Context, n int, fn func(ctx context.Context, i int) error)
 			}
 		})
 	}
-	wg.Wait()
+	workers.Wait()
 	if first != nil {
 		return first
 	}

@@ -1,0 +1,25 @@
+apiVersion: ruralz/v1beta1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata:
+  name: orders
+spec:
+  protocol: kafka
+  endpoints:
+    - address: "orders-a.shop.svc:9092"
+    - address: "orders-b.shop.svc:9092"
+  messaging:
+    topic: orders
+  retries:
+    attempts: 5
+    backoff: {base: 50ms}
+    budget: {min: 10}

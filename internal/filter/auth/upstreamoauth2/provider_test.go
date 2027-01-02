@@ -26,8 +26,12 @@ import (
 // auth.upstream-oauth2 at another place
 // (docs/architecture/02-configuration-model.md "AIProvider").
 
-// testProviderName is the AIProvider of these tests.
-const testProviderName = "vertex"
+// testProviderName and testUpstreamName are the AIProvider and the Upstream of a
+// message broker of these tests.
+const (
+	testProviderName = "vertex"
+	testUpstreamName = "order-events"
+)
 
 // providerResource returns an AIProvider with credentials.oauth2 cfg.
 func providerResource(cfg *v1alpha1.AuthUpstreamOAuth2Config) *hub.Resource {
@@ -35,6 +39,19 @@ func providerResource(cfg *v1alpha1.AuthUpstreamOAuth2Config) *hub.Resource {
 		ID: tree.ID{Kind: v1alpha1.KindAIProvider, Name: testProviderName},
 		Object: &v1alpha1.AIProvider{Spec: v1alpha1.AIProviderSpec{
 			Dialect: v1alpha1.AIDialectGemini, Credentials: &v1alpha1.AICredentials{OAuth2: cfg},
+		}},
+	}
+}
+
+// brokerResource returns an Upstream with messaging.credentials.oauth2 cfg
+// (docs/architecture/07-multi-protocol.md "Signing in to brokers").
+func brokerResource(cfg *v1alpha1.AuthUpstreamOAuth2Config) *hub.Resource {
+	return &hub.Resource{
+		ID: tree.ID{Kind: v1alpha1.KindUpstream, Name: testUpstreamName},
+		Object: &v1alpha1.Upstream{Spec: v1alpha1.UpstreamSpec{
+			Protocol: v1alpha1.UpstreamProtocolKafka, Messaging: &v1alpha1.Messaging{Credentials: &v1alpha1.MessagingCredentials{
+				OAuth2: &v1alpha1.MessagingOAuth2{AuthUpstreamOAuth2Config: *cfg},
+			}},
 		}},
 	}
 }
@@ -83,19 +100,23 @@ func siteConfigs() []struct {
 
 // TestCheckNamesItsSite: Check reports each rule of a Policy's config at
 // spec.config and in terms of config, and the same rule of an AIProvider's
-// credentials.oauth2 at spec.credentials.oauth2 and in terms of it, on the
-// resource it checks; Factory.Tokens refuses the first of them with the
-// same code and text, so a Node refuses exactly what validation does.
+// credentials.oauth2 at spec.credentials.oauth2 and of an Upstream's
+// messaging.credentials.oauth2 at spec.messaging.credentials.oauth2, in terms of
+// these, on the resource it checks; Factory.Tokens and Factory.BrokerTokens
+// refuse the first of them with the same code and text, so a Node refuses
+// exactly what validation does.
 func TestCheckNamesItsSite(t *testing.T) {
+	reg := upstreamcred.NewRegistry(upstreamcred.Options{})
 	sites := []struct {
 		name, field string
 		kind        v1alpha1.Kind
 		resource    func(*v1alpha1.AuthUpstreamOAuth2Config) *hub.Resource
+		tokens      func(string, *v1alpha1.AuthUpstreamOAuth2Config, upstreamcred.Holder) (*Tokens, error)
 	}{
-		{"Policy", "config", v1alpha1.KindPolicy, func(c *v1alpha1.AuthUpstreamOAuth2Config) *hub.Resource { return policyResource(c) }},
-		{"AIProvider", "credentials.oauth2", v1alpha1.KindAIProvider, providerResource},
+		{"Policy", "config", v1alpha1.KindPolicy, func(c *v1alpha1.AuthUpstreamOAuth2Config) *hub.Resource { return policyResource(c) }, nil},
+		{"AIProvider", "credentials.oauth2", v1alpha1.KindAIProvider, providerResource, Factory{Registry: reg}.Tokens},
+		{"Upstream", "messaging.credentials.oauth2", v1alpha1.KindUpstream, brokerResource, Factory{Registry: reg}.BrokerTokens},
 	}
-	reg := upstreamcred.NewRegistry(upstreamcred.Options{})
 	for _, site := range sites {
 		for _, tc := range siteConfigs() {
 			t.Run(site.name+"/"+tc.name, func(t *testing.T) {
@@ -114,14 +135,14 @@ func TestCheckNamesItsSite(t *testing.T) {
 				if !slices.Equal(got, tc.want) {
 					t.Errorf("Check =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
 				}
-				if site.kind != v1alpha1.KindAIProvider {
+				if site.tokens == nil {
 					return
 				}
 				secrets := &fakeSecrets{vals: map[secret.Ref]secret.Value{
 					secret.RefOf(testRef()): secret.NewValue([]byte("s")), secret.RefOf(keyRef()): secret.NewValue([]byte("k")),
 					secret.RefOf(subjectRef()): secret.NewValue([]byte("j")),
 				}}
-				held, err := Factory{Registry: reg}.Tokens(testProviderName, tc.cfg, upstreamcred.Holder{Secrets: secrets})
+				held, err := site.tokens(r.Name, tc.cfg, upstreamcred.Holder{Secrets: secrets})
 				if len(tc.want) == 0 {
 					if err != nil {
 						t.Fatalf("Tokens = %v, want a hold", err)
@@ -142,8 +163,8 @@ func TestCheckNamesItsSite(t *testing.T) {
 	}
 }
 
-// TestCheckIgnoresOtherProviders: an AIProvider without oauth2 holds
-// nothing to check.
+// TestCheckIgnoresOtherProviders: an AIProvider and an Upstream without oauth2
+// hold nothing to check.
 func TestCheckIgnoresOtherProviders(t *testing.T) {
 	for name, creds := range map[string]*v1alpha1.AICredentials{
 		"no credentials": nil,
@@ -153,12 +174,20 @@ func TestCheckIgnoresOtherProviders(t *testing.T) {
 		r := &hub.Resource{ID: tree.ID{Kind: v1alpha1.KindAIProvider, Name: "p"}, Object: &v1alpha1.AIProvider{Spec: v1alpha1.AIProviderSpec{Credentials: creds}}}
 		Check(r, fakeLocation, func(d diag.Diagnostic) { t.Errorf("%s: finding %+v", name, d) })
 	}
+	for name, m := range map[string]*v1alpha1.Messaging{
+		"no messaging":   nil,
+		"no credentials": {},
+		"a token":        {Credentials: &v1alpha1.MessagingCredentials{Token: &v1alpha1.SecretValue{SecretRef: testRef()}}},
+	} {
+		r := &hub.Resource{ID: tree.ID{Kind: v1alpha1.KindUpstream, Name: "u"}, Object: &v1alpha1.Upstream{Spec: v1alpha1.UpstreamSpec{Messaging: m}}}
+		Check(r, fakeLocation, func(d diag.Diagnostic) { t.Errorf("%s: finding %+v", name, d) })
+	}
 }
 
-// TestTokensRefuseUnresolvedSecret: the credential secret an AIProvider's
-// grant needs is RZ-CFG-026 when the Revision's secret table lacks it, at
-// the AIProvider's field, and a Factory without a Registry is no finding
-// about the Revision.
+// TestTokensRefuseUnresolvedSecret: the credential secret that the grant of an
+// AIProvider or of an Upstream needs is RZ-CFG-026 when the Revision's secret
+// table lacks it, at the field of the resource, and a Factory without a Registry
+// is no finding about the Revision.
 func TestTokensRefuseUnresolvedSecret(t *testing.T) {
 	reg := upstreamcred.NewRegistry(upstreamcred.Options{})
 	empty := &fakeSecrets{vals: map[secret.Ref]secret.Value{}}
@@ -169,14 +198,21 @@ func TestTokensRefuseUnresolvedSecret(t *testing.T) {
 	} {
 		for name, h := range map[string]upstreamcred.Holder{"no table": {}, "not in the table": {Secrets: empty}} {
 			_, err := Factory{Registry: reg}.Tokens(testProviderName, cfg, h)
-			if code, _ := errcode.CodeOf(err); code != CodeUnresolved || !strings.Contains(err.Error(), "credentials.oauth2."+field+" ") {
+			if code, _ := errcode.CodeOf(err); code != CodeUnresolved || !strings.Contains(err.Error(), ": credentials.oauth2."+field+" ") {
 				t.Errorf("%s, %s: Tokens = %v, want %s naming credentials.oauth2.%s", field, name, err, CodeUnresolved, field)
+			}
+			_, err = Factory{Registry: reg}.BrokerTokens(testUpstreamName, cfg, h)
+			if code, _ := errcode.CodeOf(err); code != CodeUnresolved || !strings.Contains(err.Error(), ": messaging.credentials.oauth2."+field+" ") {
+				t.Errorf("%s, %s: BrokerTokens = %v, want %s naming messaging.credentials.oauth2.%s", field, name, err, CodeUnresolved, field)
 			}
 		}
 	}
 	_, err := Factory{}.Tokens(testProviderName, metadataConfig(), upstreamcred.Holder{})
-	if _, coded := errcode.CodeOf(err); !errors.Is(err, errNoRegistry) || coded {
-		t.Errorf("Tokens without a Registry = %v, want errNoRegistry without a code", err)
+	_, err2 := Factory{}.BrokerTokens(testUpstreamName, metadataConfig(), upstreamcred.Holder{})
+	for _, err := range []error{err, err2} {
+		if _, coded := errcode.CodeOf(err); !errors.Is(err, errNoRegistry) || coded {
+			t.Errorf("Tokens without a Registry = %v, want errNoRegistry without a code", err)
+		}
 	}
 	if n := reg.Len(); n != 0 {
 		t.Errorf("the refused holds left %d entries", n)
@@ -232,6 +268,65 @@ func TestTokensServeAnAIProvider(t *testing.T) {
 	}
 }
 
+// TestTokensServeAMessageBroker: an Upstream obtains the token that the Node
+// signs in to its broker with in an entry of its own, apart from that of a
+// Policy and of an AIProvider of the same name and config, and AccessToken is
+// the token without its scheme; a failed fetch is RZ-AUTH-020, counted by its
+// reason and logged once with the name of the Upstream and without the secret.
+func TestTokensServeAMessageBroker(t *testing.T) {
+	h := running(t, issue(600))
+	cfg := validConfig(h.ts.url())
+	reasons, age := &recReasons{}, &recGauge{}
+	holder := upstreamcred.Holder{Secrets: h.secrets, Age: age, Reasons: reasons.handles()}
+	first, err := h.fa.BrokerTokens(testPolicy, cfg, holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = first.Close() }()
+	if v, err := first.AccessToken(t.Context()); err != nil || v != "tok-1" {
+		t.Fatalf("AccessToken = %q, %v; want tok-1 without a scheme", v, err)
+	}
+	second, err := h.fa.BrokerTokens(testPolicy, cfg, holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = second.Close() }()
+	h.clk.Advance(7 * time.Second)
+	if v, err := second.AccessToken(t.Context()); err != nil || v != "tok-1" || age.v.Load() != 7 {
+		t.Errorf("a second snapshot's AccessToken = %q, %v at the age %d; want the token held, 7 s old", v, err, age.v.Load())
+	}
+	provider, err := h.fa.Tokens(testPolicy, cfg, holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = provider.Close() }()
+	policy := h.build(testPolicy, cfg)
+	for _, v := range []*Tokens{provider, policy.Tokens} {
+		if got, err := v.AccessToken(t.Context()); err != nil || got == "tok-1" {
+			t.Errorf("another holder of that name got %q, %v; want a token of its own", got, err)
+		}
+	}
+	if n := h.reg.Len(); n != 3 {
+		t.Errorf("the registry holds %d entries, want one each of the Upstream, the AIProvider and the Policy", n)
+	}
+	h.ts.setResponder(fail(http.StatusUnauthorized, "invalid_client"))
+	refused, err := h.fa.BrokerTokens("other", cfg, holder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = refused.Close() }()
+	_, err = refused.AccessToken(t.Context())
+	if code, _ := errcode.CodeOf(err); code != CodeUpstreamAuth || strings.Contains(err.Error(), testSecret) {
+		t.Errorf("AccessToken of a refused fetch = %v, want %s without the secret", err, CodeUpstreamAuth)
+	}
+	h.waitFetches(4)
+	reasons.only(t, emit.RefreshDenied)
+	log := string(h.logs.Bytes())
+	if n := strings.Count(log, `"upstream":"other"`); n != 1 || strings.Contains(log, testSecret) || strings.Contains(log, `"policy"`) || strings.Contains(log, `"resource_kind"`) {
+		t.Errorf("log = %s, want one warning that names the Upstream and no secret", log)
+	}
+}
+
 // TestTokensRecordFailures: a failed fetch for an AIProvider counts by what kept
 // the Node from a token: a secret it cannot use, no connection or no answer in
 // time, an endpoint that refuses it or cannot serve it now, or an answer without a
@@ -261,56 +356,56 @@ func TestTokensRecordFailures(t *testing.T) {
 			g.secrets.mu.Lock()
 			defer g.secrets.mu.Unlock()
 			clear(g.secrets.vals)
-		}, want: emit.AIRefreshSecret},
+		}, want: emit.RefreshSecret},
 		{name: "a key that is none", cfg: jwt, set: func(g *googleHarness) {
 			g.secrets.set(secret.RefOf(keyRef()), `{"type":"service_account"}`)
-		}, want: emit.AIRefreshSecret},
+		}, want: emit.RefreshSecret},
 		{name: "an empty subject token", cfg: exchange, set: func(g *googleHarness) {
 			g.secrets.set(secret.RefOf(subjectRef()), " \n")
-		}, want: emit.AIRefreshSecret},
-		{name: "a certificate that does not verify", set: func(g *googleHarness) { g.fa.TLS = nil }, want: emit.AIRefreshConnect},
-		{name: "an address that the guard refuses", set: func(g *googleHarness) { g.fa.Guard = nil }, want: emit.AIRefreshConnect},
-		{name: "a connection that breaks", ts: func(int, http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, want: emit.AIRefreshConnect},
+		}, want: emit.RefreshSecret},
+		{name: "a certificate that does not verify", set: func(g *googleHarness) { g.fa.TLS = nil }, want: emit.RefreshConnect},
+		{name: "an address that the guard refuses", set: func(g *googleHarness) { g.fa.Guard = nil }, want: emit.RefreshConnect},
+		{name: "a connection that breaks", ts: func(int, http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, want: emit.RefreshConnect},
 		{name: "no answer in time", cfg: func(g *googleHarness) *v1alpha1.AuthUpstreamOAuth2Config {
 			return g.config(func(c *v1alpha1.AuthUpstreamOAuth2Config) { c.Timeout = duration(50 * time.Millisecond) })
-		}, ts: held(newGate(t), issue(600)), want: emit.AIRefreshTimeout},
-		{name: "refused", ts: fail(http.StatusUnauthorized, "invalid_client"), want: emit.AIRefreshDenied},
-		{name: "refused without a code", ts: answer(http.StatusForbidden, "no"), want: emit.AIRefreshDenied},
+		}, ts: held(newGate(t), issue(600)), want: emit.RefreshTimeout},
+		{name: "refused", ts: fail(http.StatusUnauthorized, "invalid_client"), want: emit.RefreshDenied},
+		{name: "refused without a code", ts: answer(http.StatusForbidden, "no"), want: emit.RefreshDenied},
 		{
 			name: "no account of the workload", cfg: func(*googleHarness) *v1alpha1.AuthUpstreamOAuth2Config { return metadataConfig() },
-			md: answer(http.StatusNotFound, ""), want: emit.AIRefreshDenied,
+			md: answer(http.StatusNotFound, ""), want: emit.RefreshDenied,
 		},
 		{name: "an account that may not be impersonated", cfg: func(g *googleHarness) *v1alpha1.AuthUpstreamOAuth2Config {
 			cfg := exchange(g)
 			cfg.ServiceAccount = testAccount
 			return cfg
-		}, ts: answer(http.StatusOK, granted), iam: answer(http.StatusForbidden, `{"error":{"code":403}}`), want: emit.AIRefreshDenied},
-		{name: "down", ts: answer(http.StatusServiceUnavailable, "<html>down</html>"), want: emit.AIRefreshUnavailable},
-		{name: "too many requests", ts: answer(http.StatusTooManyRequests, ""), want: emit.AIRefreshUnavailable},
-		{name: "unavailable by its code", ts: fail(http.StatusBadRequest, "temporarily_unavailable"), want: emit.AIRefreshUnavailable},
-		{name: "an error of the server by its code", ts: fail(http.StatusBadRequest, "server_error"), want: emit.AIRefreshUnavailable},
-		{name: "no JSON", ts: answer(http.StatusOK, "access_token=a"), want: emit.AIRefreshInvalid},
-		{name: "no token", ts: answer(http.StatusOK, `{"expires_in":60}`), want: emit.AIRefreshInvalid},
-		{name: "a token of other characters", ts: answer(http.StatusOK, `{"access_token":"a b","expires_in":60}`), want: emit.AIRefreshInvalid},
-		{name: "a token of another type", ts: answer(http.StatusOK, `{"access_token":"a","token_type":"mac","expires_in":60}`), want: emit.AIRefreshInvalid},
-		{name: "a lifetime of nothing", ts: answer(http.StatusOK, `{"access_token":"a","expires_in":0}`), want: emit.AIRefreshInvalid},
+		}, ts: answer(http.StatusOK, granted), iam: answer(http.StatusForbidden, `{"error":{"code":403}}`), want: emit.RefreshDenied},
+		{name: "down", ts: answer(http.StatusServiceUnavailable, "<html>down</html>"), want: emit.RefreshUnavailable},
+		{name: "too many requests", ts: answer(http.StatusTooManyRequests, ""), want: emit.RefreshUnavailable},
+		{name: "unavailable by its code", ts: fail(http.StatusBadRequest, "temporarily_unavailable"), want: emit.RefreshUnavailable},
+		{name: "an error of the server by its code", ts: fail(http.StatusBadRequest, "server_error"), want: emit.RefreshUnavailable},
+		{name: "no JSON", ts: answer(http.StatusOK, "access_token=a"), want: emit.RefreshInvalid},
+		{name: "no token", ts: answer(http.StatusOK, `{"expires_in":60}`), want: emit.RefreshInvalid},
+		{name: "a token of other characters", ts: answer(http.StatusOK, `{"access_token":"a b","expires_in":60}`), want: emit.RefreshInvalid},
+		{name: "a token of another type", ts: answer(http.StatusOK, `{"access_token":"a","token_type":"mac","expires_in":60}`), want: emit.RefreshInvalid},
+		{name: "a lifetime of nothing", ts: answer(http.StatusOK, `{"access_token":"a","expires_in":0}`), want: emit.RefreshInvalid},
 		{
 			name: "no ID token", cfg: func(g *googleHarness) *v1alpha1.AuthUpstreamOAuth2Config { return idToken(jwt(g)) },
-			ts: answer(http.StatusOK, granted), want: emit.AIRefreshInvalid,
+			ts: answer(http.StatusOK, granted), want: emit.RefreshInvalid,
 		},
 		{
 			name: "an ID token of other characters", cfg: func(*googleHarness) *v1alpha1.AuthUpstreamOAuth2Config { return idToken(metadataConfig()) },
-			md: answer(http.StatusOK, "a b"), want: emit.AIRefreshInvalid,
+			md: answer(http.StatusOK, "a b"), want: emit.RefreshInvalid,
 		},
 		{
 			name: "another token than an access token", cfg: exchange,
-			ts: answer(http.StatusOK, `{"access_token":"x","issued_token_type":"urn:ietf:params:oauth:token-type:id_token"}`), want: emit.AIRefreshInvalid,
+			ts: answer(http.StatusOK, `{"access_token":"x","issued_token_type":"urn:ietf:params:oauth:token-type:id_token"}`), want: emit.RefreshInvalid,
 		},
-		{name: "created", ts: answer(http.StatusCreated, granted), want: emit.AIRefreshInvalid},
-		{name: "too long", ts: answer(http.StatusOK, `{"access_token":"`+strings.Repeat("a", MaxResponseBytes)+`"}`), want: emit.AIRefreshInvalid},
+		{name: "created", ts: answer(http.StatusCreated, granted), want: emit.RefreshInvalid},
+		{name: "too long", ts: answer(http.StatusOK, `{"access_token":"`+strings.Repeat("a", MaxResponseBytes)+`"}`), want: emit.RefreshInvalid},
 		{name: "a redirect", ts: func(_ int, w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "https://127.0.0.1:1/", http.StatusFound)
-		}, want: emit.AIRefreshInvalid},
+		}, want: emit.RefreshInvalid},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			for _, r := range []*responder{&tt.ts, &tt.iam, &tt.md} {

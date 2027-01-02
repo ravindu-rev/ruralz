@@ -1,0 +1,14 @@
+exit 0
+--- stdout ---
+ruralz.yaml:11:17 warning cleartext-hop Gateway/edge spec.listeners[name=http].protocol: listener "http" serves cleartext HTTP
+ruralz.yaml:19:13 warning cleartext-hop Upstream/orders spec.protocol: Upstream "orders" connects to its Endpoints without TLS
+ruralz.yaml:43:41 warning plugin-can-deny-traffic Plugin/deny-path spec.capabilities[item=response.send]: Plugin "deny-path" grants response.send: the Plugin can deny traffic
+ruralz.yaml:81:1 warning route-without-auth Route/orders: Route "orders" runs no authentication Policy
+--- stderr ---
+exit 0
+--- stdout ---
+ruralz.yaml:11:17 warning cleartext-hop Gateway/edge spec.listeners[name=http].protocol: listener "http" serves cleartext HTTP [environment=prod]
+ruralz.yaml:19:13 warning cleartext-hop Upstream/orders spec.protocol: Upstream "orders" connects to its Endpoints without TLS [environment=prod]
+ruralz.yaml:43:41 warning plugin-can-deny-traffic Plugin/deny-path spec.capabilities[item=response.send]: Plugin "deny-path" grants response.send: the Plugin can deny traffic [environment=prod]
+ruralz.yaml:81:1 warning route-without-auth Route/orders: Route "orders" runs no authentication Policy [environment=prod]
+--- stderr ---

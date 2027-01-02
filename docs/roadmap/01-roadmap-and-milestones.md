@@ -25,11 +25,13 @@ Pack name: **M4** Event protocols + multi-region. M4 completes differentiator (4
 
 ### M4 scope
 
-| Area | Planned (M4) items |
+M4 exits per track, in the order of the table, and two are left: Event ingress and Multi-region ([Release milestone and tracks](../engineering/02-repository-layout-and-conventions.md#release-milestone-and-tracks)). A release serves the items of the tracks that have exited, and those of no track once they are built.
+
+| Track | Planned (M4) items |
 |---|---|
-| Event protocols | `kafka`, `nats` and `mqtt` Upstreams ([ADR-0013](../adr/0013-messaging-client-libraries.md)) with MQTT client and integration tests; `Upstream.spec.messaging.key`; topic ingress (OQ-configuration-model-11) and async agents; embedded MQTT broker; event rows of the Multi-protocol milestone table; `ruralz_ingress_paused_partitions`, `ruralz_ingress_hold_expiries_total`; traceparent injection into Kafka, NATS and MQTT 5; no Kafka wire proxying |
-| Multi-region | Cells across Regions; relay (TB-13): a read-only regional Ruralz Control, peer CA role relay on 8092, server CA on 8091; relay version skew; regional (default), divided and home Region Quota patterns; topology T9 multi-region with Cells |
-| Other | Optional `postgres` Control Store; proxy-wasm adapter on the same host ([ADR-0005](../adr/0005-plugin-abi-v1.md)); C# PDK in `sdk/`; `surface: openai` Responses API; `surface: native` Bedrock `POST /model/{modelId}/invoke` and `/invoke-with-response-stream`, Claude-family bodies only; request hedging (Traffic management) |
+| Event ingress | Topic ingress by the event sources of a Gateway, and async agents; `mqtt` and `mqtts` listeners, the embedded MQTT broker mode ([ADR-0020](../adr/0020-per-message-routing.md)); the `ruralz_ingress_*` metrics |
+| Multi-region | Cells across Regions; relay (TB-13): a read-only regional Ruralz Control, peer CA role relay on 8092, server CA on 8091; relay version skew; regional (default), divided and home Region Quota patterns; topology T9 multi-region with Cells; optional `postgres` Control Store |
+| None | The end of `ruralz/v1alpha1` |
 
 Not planned: OQ-scalability-and-distributed-state-1 (GCRA leases; current: per request); Gateway API conformance, deferred beyond M5 by Deployment topologies (OQ-vision-and-positioning-4).
 
@@ -53,7 +55,7 @@ Pack name: **M5** Enterprise hardening (SSO/SAML for Ruralz Console, FIPS build,
 | Console and product | Ruralz Console OIDC and SAML SSO (TB-6), `sso.config.changed`; monetization hooks, no full API management suite; A2A-aware gateway; no feature or edition tiers |
 | Remaining catalog rows | OpenAPI server (OQ-vision-and-positioning-11), faster JSON decoding, gzip compression, JSON Schema response validation, static web server, SOAP integration, intermediary web proxy, OpenTelemetry SaaS authentication, exporter override, advanced logging: each implemented or marked Not planned |
 
-Not planned today: produce-only Kafka proxying (M5 is option (b) of OQ-multi-protocol-11); `1.0.0` timing (OQ-release-versioning-and-compatibility-1).
+Not planned today: produce-only Kafka proxying ([Native wire-proxy stance](../architecture/07-multi-protocol.md#native-wire-proxy-stance)); `1.0.0` timing (OQ-release-versioning-and-compatibility-1).
 
 ### M5 exit criteria
 
@@ -88,7 +90,7 @@ gantt
 | R-3 | Go garbage collection breaks the 1 ms p99 of SLO-GW-2 (target) | Medium | High | `GOMEMLIMIT` guidance ([Capacity planning](../operations/03-capacity-planning.md)); SLO-GW-2's burn-rate alerts ([Observability](../architecture/10-observability.md#slo-definitions)) |
 | R-6 | wazero has no fuel metering ([source](https://github.com/wazero/wazero/issues/422)); deadline interruption (`WithCloseOnContextDone`) costs 10 to 20x on loop-heavy guests ([source](https://github.com/wazero/wazero/issues/2466)), threatening the 50 µs pooled Phase call (target) of the [WASM plugin system](../architecture/05-wasm-plugin-system.md) | Medium | High | Per-call deadlines and host-side Host Function call budgets ([WASM plugin system](../architecture/05-wasm-plugin-system.md#wazero-on-every-node)); revisit per [ADR-0004](../adr/0004-wasm-runtime-wazero.md) |
 | R-7 | Non-OpenAI token estimates miss SM-10 | Medium | Medium | Provider-reported usage stays authoritative; `ruralz ai calibrate` measures the `tokenEstimate` ratio of each provider and model |
-| R-8 | Thin maintenance: paho.golang last tagged 2025-09-06 ([source](https://github.com/eclipse-paho/paho.golang)), mochi-mqtt 2025-03-01 ([source](https://github.com/mochi-mqtt/server)) | Medium | Medium | Internal interfaces; replace or fork if still stale |
+| R-8 | Thin maintenance: the last two tags of paho.golang are of 2025-09-06 and 2026-10-28 ([source](https://pkg.go.dev/github.com/eclipse/paho.golang?tab=versions)) | Medium | Medium | Internal interfaces; replace or fork where a defect stays open |
 | R-10 | Few outside contributors; no Plugin ecosystem yet | Medium | Medium | Contribution surface; the PDKs and example Plugins |
 
 ## Contribution surface

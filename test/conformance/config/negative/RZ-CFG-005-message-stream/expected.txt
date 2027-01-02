@@ -1,0 +1,1 @@
+ruralz.yaml:22:13 error RZ-CFG-005 Upstream/events spec.messaging.stream: messaging.stream names the stream that has to store a message, and with acks none nobody tells whether it did (remove stream, or use acks all) (acks set in ruralz.yaml:21:11)

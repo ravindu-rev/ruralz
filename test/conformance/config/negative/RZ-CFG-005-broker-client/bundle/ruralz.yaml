@@ -1,0 +1,40 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: events
+spec:
+  protocol: kafka
+  endpoints:
+    - address: "kafka-0.shop.svc:9092"
+      weight: 2
+    - address: "kafka-1.shop.svc:9092"
+  loadBalancing:
+    algorithm: random
+  healthCheck:
+    stallTimeout: 2s
+  circuitBreaker:
+    maxConnections: 64
+    maxPendingRequests: 16
+  messaging:
+    topic: orders
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: orders
+spec:
+  match:
+    path: {prefix: /orders}
+    methods: [POST]
+  upstreams:
+    - name: events

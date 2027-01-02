@@ -340,18 +340,25 @@ func TestFixedOperationResults(t *testing.T) {
 	}
 }
 
-// TestFixedOperationRetries covers what is sent again: the request is a POST, so by
-// default only one that no Upstream received, whatever the client's method is, and
-// with a wider retryOn the same bytes each time.
+// TestFixedOperationRetries covers what is sent again, the same bytes each time
+// (docs/architecture/09-traffic-management-and-resilience.md "Retries"). What goes out is
+// a POST whatever the client's method is, and the operation decides: by default a query is
+// repeated after a 503, and a mutation is not, for a client whose own method may be
+// repeated as well. The retryOn of an Upstream reads the method of what goes out.
 func TestFixedOperationRetries(t *testing.T) {
+	query, queryText := fixedRoute(byID(), "", ""), productRequest(`{"id":"7"}`)
+	mutation, mutationText := strings.Replace(query, "query GetProduct", "mutation GetProduct", 1), strings.Replace(queryText, "query GetProduct", "mutation GetProduct", 1)
+	const byPost, byGet = "  retries:\n    retryOn: 'request.method == \"POST\" && response.status == 503'\n", "  retries:\n    retryOn: 'request.method == \"GET\"'\n"
 	for _, tt := range []struct {
-		name, upstream string
-		sent           int
-		status         int
+		name, route, text, method, upstream string
+		sent, status                        int
 	}{
-		{"by default", "", 1, http.StatusBadGateway},
-		{"by the operation's method", "  retries:\n    retryOn: 'request.method == \"POST\" && response.status == 503'\n", 2, http.StatusOK},
-		{"never by the client's method", "  retries:\n    retryOn: 'request.method == \"GET\"'\n", 1, http.StatusBadGateway},
+		{"a query for a GET", query, queryText, http.MethodGet, "", 2, http.StatusOK},
+		{"a query for a POST", query, queryText, http.MethodPost, "", 2, http.StatusOK},
+		{"a mutation for a GET", mutation, mutationText, http.MethodGet, "", 1, http.StatusBadGateway},
+		{"a mutation for a POST", mutation, mutationText, http.MethodPost, "", 1, http.StatusBadGateway},
+		{"a mutation where the Upstream repeats a POST", mutation, mutationText, http.MethodGet, byPost, 2, http.StatusOK},
+		{"a query where the Upstream repeats a GET alone", query, queryText, http.MethodGet, byGet, 1, http.StatusBadGateway},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			attempts := 0
@@ -361,15 +368,15 @@ func TestFixedOperationRetries(t *testing.T) {
 				}
 				return jsonReply(`{"data":{}}`)
 			})
-			n.apply(nil, edge(""), graphUpstream("shop", tt.upstream), fixedRoute(byID(), "", ""))
-			res := n.get("/products/7")
+			n.apply(nil, edge(""), graphUpstream("shop", tt.upstream), tt.route)
+			res := n.do(n.request(tt.method, "/products/7", ""))
 			got := n.ups.take()
 			if res.Code != tt.status || len(got) != tt.sent {
 				t.Fatalf("answered %d %s after %d requests, want %d after %d", res.Code, res.Body, len(got), tt.status, tt.sent)
 			}
 			for _, s := range got {
-				if s.body != productRequest(`{"id":"7"}`) {
-					t.Errorf("sent %q", s.body)
+				if s.method != http.MethodPost || s.body != tt.text {
+					t.Errorf("sent %s %q, want the POST of %q", s.method, s.body, tt.text)
 				}
 			}
 		})

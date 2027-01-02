@@ -7,17 +7,18 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log/slog"
 	"math"
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 	"weak"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -429,8 +430,8 @@ func TestOutOfOrderFreeKeepsOlderSharer(t *testing.T) {
 // TestResourceCloseOrderAndErrors closes in reverse order, keeps going
 // after a failing Close and logs it.
 func TestResourceCloseOrderAndErrors(t *testing.T) {
-	logs := &logRecords{}
-	x := newHarness(t, Config{Logger: slog.New(logs)}, true)
+	logger, logs := goroutinetest.NewLog()
+	x := newHarness(t, Config{Logger: logger}, true)
 	var order []string
 	first := &fakeCloser{name: "first"}
 	second := &fakeCloser{name: "second", err: errCloseFailed}
@@ -445,8 +446,8 @@ func TestResourceCloseOrderAndErrors(t *testing.T) {
 	if want := []string{"func", "second", "first"}; !slices.Equal(order, want) {
 		t.Fatalf("close order = %v, want %v", order, want)
 	}
-	if !logs.has("snapshot resource close failed") {
-		t.Fatal("a failing Close was not logged")
+	if len(logs.Records("snapshot resource close failed")) != 1 {
+		t.Fatalf("a failing Close was not logged once:\n%s", logs)
 	}
 }
 
@@ -455,20 +456,23 @@ type panicHandle struct{ fakeHandle }
 
 func (h *panicHandle) Release() {
 	h.released.Add(1)
-	panic("driver release")
+	goroutinetest.Panic()
 }
+
+// panicked is the message of the record about an operation that panicked.
+const panicked = "retirement operation panicked"
 
 // TestPanickingCloseIsContained frees a snapshot whose resources
 // include a typed-nil io.Closer and a Close that panics, and whose State
-// Store handle panics on Release: each panic is logged, the Node keeps
-// running and the remaining resources and handles are still closed and
-// released.
+// Store handle panics on Release: each panic is logged, without its value,
+// which may hold a part of a secret, the Node keeps running and the
+// remaining resources and handles are still closed and released.
 func TestPanickingCloseIsContained(t *testing.T) {
-	logs := &logRecords{}
-	x := newHarness(t, Config{Logger: slog.New(logs)}, true)
+	logger, logs := goroutinetest.NewLog()
+	x := newHarness(t, Config{Logger: logger}, true)
 	first := &fakeCloser{name: "first"}
 	var typedNil *fakeCloser
-	panicky := &fakeCloser{name: "panicky", onErr: func() { panic("pool close") }}
+	panicky := &fakeCloser{name: "panicky", onErr: goroutinetest.Panic}
 	bad, good := &panicHandle{}, &fakeHandle{}
 	// Closed in reverse: panicky, the typed nil, then first.
 	a := newSnap("a", nil, first, typedNil, panicky)
@@ -483,28 +487,31 @@ func TestPanickingCloseIsContained(t *testing.T) {
 	if bad.released.Load() != 1 || good.released.Load() != 1 {
 		t.Fatalf("handle releases = %d, %d; want 1, 1", bad.released.Load(), good.released.Load())
 	}
-	for _, msg := range []string{
-		"retirement operation panicked (" + opResourceClose + ")",
-		"retirement operation panicked (" + opHandleRelease + ")",
-	} {
-		if !logs.has(msg) {
-			t.Fatalf("%q was not logged", msg)
+	told, operations := logs.Records(panicked), []string{opResourceClose, opResourceClose, opHandleRelease}
+	if len(told) != len(operations) {
+		t.Fatalf("%d records tell of a panic, want %d:\n%s", len(told), len(operations), logs)
+	}
+	for i, op := range operations {
+		if want := `operation="` + op + `" panic_type=`; !strings.Contains(told[i], want) {
+			t.Errorf("record %d of a panic is\n%s\nwithout %s", i, told[i], want)
 		}
 	}
+	goroutinetest.NoValue(t, "the log", logs.String())
 	x.publish(newSnap("c", nil)) // the Holder still works
 }
 
 // TestPanickingClosingHookIsContained: a panicking OnClosing hook is
 // logged and the snapshot still goes through grace and ending.
 func TestPanickingClosingHookIsContained(t *testing.T) {
-	logs := &logRecords{}
-	x := newHarness(t, Config{K: 1, Logger: slog.New(logs), OnClosing: func(*snapshot.Snapshot) { panic("stream registry") }}, true)
+	logger, logs := goroutinetest.NewLog()
+	x := newHarness(t, Config{K: 1, Logger: logger, OnClosing: func(*snapshot.Snapshot) { goroutinetest.Panic() }}, true)
 	a, b, c := newSnap("a", nil), newSnap("b", nil), newSnap("c", nil)
 	x.publish(a)
 	pa := x.pin(0)
 	x.publish(b)
 	x.publish(c)
-	waitFor(t, "hook panic logged", func() bool { return logs.has("retirement operation panicked (" + opClosingHook + ")") })
+	waitFor(t, "hook panic logged", func() bool { return len(logs.Records(panicked)) != 0 })
+	logs.Fault(t, panicked, `operation="`+opClosingHook+`"`)
 	x.clock.Advance(DefaultGrace)
 	waitFor(t, "grace-end marking", func() bool { return ended(pa.rec) == snapshot.EndGrace })
 	x.unpin(pa)

@@ -1,0 +1,18 @@
+exit 0
+--- stdout ---
+graph.yaml:1:1 warning route-without-auth Route/shop-graph: Route "shop-graph" runs no authentication Policy
+rest.yaml:1:1 warning route-without-auth Route/product-rest: Route "product-rest" runs no authentication Policy
+upstreams.yaml:6:13 warning cleartext-hop Upstream/products spec.protocol: Upstream "products" connects to its Endpoints without TLS
+upstreams.yaml:16:13 warning cleartext-hop Upstream/reviews spec.protocol: Upstream "reviews" connects to its Endpoints without TLS
+--- stderr ---
+exit 0
+--- stdout ---
+graph.yaml:1:1 warning route-without-auth Route/shop-graph: Route "shop-graph" runs no authentication Policy [environment=staging]
+rest.yaml:1:1 warning route-without-auth Route/product-rest: Route "product-rest" runs no authentication Policy [environment=staging]
+upstreams.yaml:6:13 warning cleartext-hop Upstream/products spec.protocol: Upstream "products" connects to its Endpoints without TLS [environment=staging]
+upstreams.yaml:16:13 warning cleartext-hop Upstream/reviews spec.protocol: Upstream "reviews" connects to its Endpoints without TLS [environment=staging]
+graph.yaml:1:1 warning route-without-auth Route/shop-graph: Route "shop-graph" runs no authentication Policy [environment=prod]
+rest.yaml:1:1 warning route-without-auth Route/product-rest: Route "product-rest" runs no authentication Policy [environment=prod]
+upstreams.yaml:6:13 warning cleartext-hop Upstream/products spec.protocol: Upstream "products" connects to its Endpoints without TLS [environment=prod]
+upstreams.yaml:16:13 warning cleartext-hop Upstream/reviews spec.protocol: Upstream "reviews" connects to its Endpoints without TLS [environment=prod]
+--- stderr ---

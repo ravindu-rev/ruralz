@@ -35,7 +35,7 @@ const maxListing = 1 << 20
 // cache is the relay's disk cache: a file per manifest and blob, named by
 // its digest, and a file per artifact with the last listing of its
 // signatures. Nothing is synced: the directory shares its volume with the
-// Raft log, and a file a crash cut short fails the digest check it gets
+// Control Store, and a file a crash cut short fails the digest check it gets
 // before this process first serves it.
 type cache struct {
 	content, listings string
@@ -310,29 +310,33 @@ func (c *cache) sweep(keep map[revision.Digest]bool, names map[string]bool) erro
 }
 
 // replace writes the file name of dir through write: a temporary file,
-// renamed over name once write returned nil. It returns the file's size.
+// renamed over name once write returned nil and removed otherwise. It returns
+// the file's size.
 func replace(dir, name string, write func(io.Writer) error) (int64, error) {
 	f, err := os.CreateTemp(dir, tempPrefix+"*")
 	if err != nil {
 		return 0, fmt.Errorf("relay: %w", err)
 	}
-	tmp := f.Name()
-	err = write(f)
-	var n int64
-	if err == nil {
-		n, err = f.Seek(0, io.SeekCurrent)
-	}
-	if cerr := f.Close(); err == nil && cerr != nil {
-		err = fmt.Errorf("relay: %w", cerr)
-	}
-	if err == nil {
-		if rerr := os.Rename(tmp, filepath.Join(dir, name)); rerr != nil { //nolint:gosec // G703: every name is a digest or a SHA-256 in hexadecimal.
-			err = fmt.Errorf("relay: %w", rerr)
+	tmp, replaced := f.Name(), false
+	defer func() {
+		if !replaced {
+			_ = f.Close()
+			_ = os.Remove(tmp)
 		}
-	}
-	if err != nil {
-		_ = os.Remove(tmp)
+	}()
+	if err := write(f); err != nil {
 		return 0, err
 	}
+	n, err := f.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return 0, fmt.Errorf("relay: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return 0, fmt.Errorf("relay: %w", err)
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, name)); err != nil { //nolint:gosec // G703: every name is a digest or a SHA-256 in hexadecimal.
+		return 0, fmt.Errorf("relay: %w", err)
+	}
+	replaced = true
 	return n, nil
 }

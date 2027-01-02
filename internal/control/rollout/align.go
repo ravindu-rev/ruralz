@@ -179,7 +179,7 @@ func (t *Term) resign(ctx context.Context, cluster string, d *fleet.Delivery, a 
 // what it runs until the Revision is built or another Rollout starts.
 func (t *Term) adopt(ctx context.Context, cluster string, last *fleet.Rollout) (bool, error) {
 	if t.undecided(cluster) {
-		t.at(t.steady().Add(ReconnectGrace))
+		t.at(t.steady(cluster).Add(ReconnectGrace))
 		return true, nil
 	}
 	var known controlstore.Digest
@@ -249,7 +249,7 @@ func (t *Term) undecided(cluster string) bool {
 // back since the streams were disturbed, so that the leader does not know
 // all of them yet.
 func (t *Term) reconnecting(cluster string) bool {
-	return t.now.Before(t.steady().Add(ReconnectGrace)) && t.missing(cluster, t.nodesOf(cluster)) > 0
+	return t.now.Before(t.steady(cluster).Add(ReconnectGrace)) && t.missing(cluster, t.nodesOf(cluster)) > 0
 }
 
 // newestRollout returns the ID of a Cluster's newest Rollout, empty for

@@ -1,0 +1,97 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: events
+spec:
+  protocol: nats
+  endpoints:
+    - address: "broker.shop.svc:4222"
+  messaging:
+    topic: orders.created
+    headers:
+      h00: request.host
+      h01: request.host
+      h02: request.host
+      h03: request.host
+      h04: request.host
+      h05: request.host
+      h06: request.host
+      h07: request.host
+      h08: request.host
+      h09: request.host
+      h10: request.host
+      h11: request.host
+      h12: request.host
+      h13: request.host
+      h14: request.host
+      h15: request.host
+      h16: request.host
+      h17: request.host
+      h18: request.host
+      h19: request.host
+      h20: request.host
+      h21: request.host
+      h22: request.host
+      h23: request.host
+      h24: request.host
+      h25: request.host
+      h26: request.host
+      h27: request.host
+      h28: request.host
+      h29: request.host
+      h30: request.host
+      h31: request.host
+      h32: request.host
+      h33: request.host
+      h34: request.host
+      h35: request.host
+      h36: request.host
+      h37: request.host
+      h38: request.host
+      h39: request.host
+      h40: request.host
+      h41: request.host
+      h42: request.host
+      h43: request.host
+      h44: request.host
+      h45: request.host
+      h46: request.host
+      h47: request.host
+      h48: request.host
+      h49: request.host
+      h50: request.host
+      h51: request.host
+      h52: request.host
+      h53: request.host
+      h54: request.host
+      h55: request.host
+      h56: request.host
+      h57: request.host
+      h58: request.host
+      h59: request.host
+      h60: request.host
+      h61: request.host
+      h62: request.host
+      h63: request.host
+      h64: request.host
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: orders
+spec:
+  match:
+    path: {prefix: /orders}
+    methods: [POST]
+  upstreams:
+    - name: events

@@ -13,12 +13,14 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 // epoch is when the tests start.
@@ -67,13 +69,21 @@ type command struct {
 	stderr *output
 }
 
-// start runs the command args name in env.
+// start runs the command args name in env. One that still runs at the end of the test is
+// stopped and has ended before the directories of its pod go, since it writes to them until then.
 func start(t *testing.T, env environment, args ...string) *command {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	c := &command{t: t, stop: cancel, done: make(chan int, 1), stdout: &output{}, stderr: &output{}}
-	go func() { c.done <- run(ctx, args, c.stdout, c.stderr, env) }()
-	t.Cleanup(cancel)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		c.done <- run(ctx, args, c.stdout, c.stderr, env)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-ended
+	})
 	return c
 }
 
@@ -204,10 +214,13 @@ func (p *pod) dials() []string {
 	return append([]string(nil), p.dialed...)
 }
 
-// volume and join start the pod's init containers.
-func (p *pod) volume() *command {
-	return start(p.t, p.environment(), "volume", "--marker", p.marker, "--peers", "peers.edge.svc", "--state", p.state, "--termination-log", p.message)
+// volumeArgs is the command of the pod's first init container.
+func (p *pod) volumeArgs() []string {
+	return []string{"volume", "--marker", p.marker, "--peers", "peers.edge.svc", "--state", p.state, "--termination-log", p.message}
 }
+
+// volume and join start the pod's init containers.
+func (p *pod) volume() *command { return start(p.t, p.environment(), p.volumeArgs()...) }
 
 func (p *pod) join() *command {
 	return start(p.t, p.environment(), "join", "--tokens", p.tokens, "--state", p.state, "--termination-log", p.message)
@@ -249,6 +262,15 @@ func TestRunUsage(t *testing.T) {
 	}
 	bootstrap := append(append([]string{"bootstrap"}, job...), "--replicas", "3")
 	replace := append(append([]string{"replace"}, job...), "--peers", "p")
+	relays := []string{
+		"replace-relays", "--statefulset", "c", "--selector", "a=b", "--labels", "a=b", "--join-secret", "j", "--pins", "p", "--credential", "/c",
+		"--replacement-secret", "r", "--record", "v", "--advertise", "a:1", "--ca-file", "/ca", "--clusters", "prod", "--home", "https://control.shop.example:8090",
+	}
+	relay := func(home string) []string { return append(relays[:len(relays)-1:len(relays)-1], home) }
+	without := func(flag string) []string {
+		i := slices.Index(relays, flag)
+		return append(relays[:i:i], relays[i+2:]...)
+	}
 	env := map[string]string{envPodName: "c-0", envPodUID: "u", envPodIPs: "10.0.0.1", envConfig: "/c.json", envDataDir: "/d", envAdvertise: "a:1"}
 	for name, tc := range map[string]struct {
 		args   []string
@@ -273,6 +295,15 @@ func TestRunUsage(t *testing.T) {
 		"bootstrap of no replica":    {args: append(bootstrap[:len(bootstrap)-1:len(bootstrap)-1], "0"), stderr: "--replicas must be at least 1"},
 		"replace without the peers":  {args: replace[:len(replace)-2], stderr: "--peers needs a value"},
 		"a malformed label":          {args: append(replace[:len(replace):len(replace)], "--labels", "a=b,c"), stderr: `"c" is not KEY=VALUE`},
+		"an unknown role":            {args: append(volume[:len(volume):len(volume)], "--role=voter"), stderr: "want replica or relay"},
+		"a role to join as":          {args: append(join[:len(join):len(join)], "--role="), stderr: "want replica or relay"},
+		"a relay without a state":    {args: []string{"volume", "--role=relay"}, stderr: "volume: --state needs a value"},
+		"a relay without a config":   {args: append(join[:len(join):len(join)], "--role=relay"), env: map[string]string{envConfig: ""}, stderr: "RURALZ_CONFIG is not set"},
+		"relays without a Secret":    {args: without("--join-secret"), stderr: "--join-secret needs a value"},
+		"relays without Clusters":    {args: without("--clusters"), stderr: "--clusters needs a value"},
+		"relays with a marker":       {args: append(relays[:len(relays):len(relays)], "--marker", "m"), stderr: "marker"},
+		"relays over cleartext":      {args: relay("http://control.shop.example:8090"), stderr: "--home: want https://HOST or https://HOST:PORT"},
+		"relays at a path":           {args: relay("https://control.shop.example/api"), stderr: "--home: want https://HOST or https://HOST:PORT"},
 		"cleanup without a flag":     {args: []string{"cleanup", "--service", "edge/webhook"}, stderr: "--definitions needs a value"},
 		"cleanup of no Service":      {args: []string{"cleanup", "--service", "webhook", "--definitions", "d"}, stderr: `--service: "webhook" is not NAMESPACE/NAME`},
 		"cleanup without a Service":  {args: []string{"cleanup", "--service", "edge/", "--definitions", "d"}, stderr: `--service: "edge/" is not NAMESPACE/NAME`},
@@ -308,6 +339,76 @@ func TestRunOutsideKubernetes(t *testing.T) {
 	if code != ExitFailure || !strings.Contains(stdout.String(), "not running in a Kubernetes Pod") || stderr.String() != "" {
 		t.Errorf("exit code %d, log %q, stderr %q", code, stdout.String(), stderr.String())
 	}
+}
+
+// brokenOutput is a standard output whose writes panic.
+type brokenOutput struct{}
+
+func (brokenOutput) Write([]byte) (int, error) {
+	goroutinetest.Panic()
+	return 0, nil
+}
+
+// TestCommandFault: a command that panics is one that failed, with the type and the
+// stack of the panic in its log. A panic of the worker of the log ends the command that
+// runs, and a panic before the log starts ends it at once: both go to stderr. Neither
+// has the value of the panic, which may hold a part of a secret.
+func TestCommandFault(t *testing.T) {
+	t.Run("the command", func(t *testing.T) {
+		p := newPod(t, "control-0")
+		p.lookup = func(string) ([]netip.Addr, error) {
+			goroutinetest.Panic()
+			return nil, nil
+		}
+		c := p.volume()
+		c.ends(ExitFailure)
+		for _, want := range []string{`"msg":"command failed"`, `"error":"panicked with a value of type string"`, `"panic_type":"string"`, goroutinetest.Place} {
+			if got := strings.Count(c.stdout.String(), want); got != 1 {
+				t.Errorf("the log holds %s %d times, want once:\n%s", want, got, c.stdout)
+			}
+		}
+		goroutinetest.NoValue(t, "the log", c.stdout.String())
+		if got := c.stderr.String(); got != "" {
+			t.Errorf("stderr is %q, want nothing beside the log", got)
+		}
+	})
+
+	t.Run("the worker of the log", func(t *testing.T) {
+		p := newPod(t, "control-0")
+		// The command logs that it waits for this file, and waits.
+		config, err := json.Marshal(map[string]string{"keyEncryptionKeyFile": filepath.Join(p.files, "key")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.write(p.config, string(config))
+		var stderr output
+		code := ExitOK
+		ended := goroutinetest.Run(t, "the command", func() {
+			code = run(t.Context(), p.volumeArgs(), brokenOutput{}, &stderr, p.environment())
+		})
+		if fault := ended(); fault != nil {
+			t.Fatalf("the panic went on outside the command: %v", fault)
+		}
+		got := stderr.String()
+		if code != ExitFailure || strings.Count(got, "ruralz-control-kube: panicked with a value of type string\n") != 1 || !strings.Contains(got, goroutinetest.Place) {
+			t.Errorf("exit code %d, stderr %q; want %d and the panic with its stack, once", code, got, ExitFailure)
+		}
+		goroutinetest.NoValue(t, "stderr", got)
+	})
+
+	t.Run("before the log", func(t *testing.T) {
+		p := newPod(t, "control-0")
+		env := p.environment()
+		env.getenv = func(string) string {
+			goroutinetest.Panic()
+			return ""
+		}
+		c := start(t, env, p.volumeArgs()...)
+		c.ends(ExitFailure)
+		if got := c.stderr.String(); !strings.Contains(got, goroutinetest.Place) || c.stdout.String() != "" {
+			t.Errorf("stderr %q, log %q; want the stack of the panic on stderr", got, c.stdout)
+		}
+	})
 }
 
 // TestRunProcess: Run reads the process's own environment.

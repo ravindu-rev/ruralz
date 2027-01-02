@@ -1,0 +1,1 @@
+ruralz.yaml:21:17 error RZ-CFG-005 Upstream/orders spec.retries.hedgeDelay: the descriptors of a grpc Upstream say which calls may be hedged, and this Upstream pins none (pin a FileDescriptorSet of the services as grpc.descriptors)

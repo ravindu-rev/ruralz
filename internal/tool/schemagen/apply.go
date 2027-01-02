@@ -6,6 +6,7 @@ package main
 import (
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // A server-side apply merges an object by its fields, a map by its keys and a
@@ -20,13 +21,26 @@ import (
 //   - A map and a list with a key merge and take null, which means none.
 
 // applySpec marks the lowered spec of a kind. The spec itself always merges,
-// so that several authors can share an object; one that requires no field
-// takes null for {}.
+// so that several authors can share an object; one that may be empty takes
+// null for {}.
 func applySpec(spec map[string]any, at string) error {
-	if len(stringList(spec["required"])) == 0 {
+	if mayBeEmpty(spec) {
 		spec["nullable"] = true
 	}
 	return applyFields(spec, at)
+}
+
+// mayBeEmpty reports whether {} is a value of a lowered object: it requires no
+// field, and none of several either.
+func mayBeEmpty(object map[string]any) bool {
+	for _, rule := range asList(object["x-kubernetes-validations"]) {
+		r, _ := rule.(map[string]any)
+		message, _ := r["message"].(string)
+		if strings.HasPrefix(message, oneOfThese) || strings.HasPrefix(message, someOfThese) {
+			return false
+		}
+	}
+	return len(stringList(object["required"])) == 0
 }
 
 // applyFields marks the fields of n, an object that merges.

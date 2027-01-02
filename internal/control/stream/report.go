@@ -19,7 +19,7 @@ import (
 )
 
 // The status-forwarding kinds of the Control Stream, which a replica sends
-// the leader over 8092.
+// the leader.
 const (
 	// kindEnroll redeems an Enrollment token.
 	kindEnroll = "nodeEnroll"
@@ -90,6 +90,11 @@ type nodeReport struct {
 	// milliseconds.
 	Interval int64            `json:"interval"`
 	Status   fleet.NodeStatus `json:"status"`
+	// Proof shows that the Node acknowledged Status.RevocationSeq, from a
+	// regional relay alone and where the leader has no proof of it yet.
+	Proof *ackProof `json:"proof,omitempty"`
+	// acked is, on the leader, the sequence that Proof shows, 0 for none.
+	acked uint64
 }
 
 // beatReport is a heartbeat that changed nothing but the counters.
@@ -130,9 +135,13 @@ type refusal struct {
 // milli returns a duration in whole milliseconds, never negative.
 func milli(d time.Duration) int64 { return max(0, d.Milliseconds()) }
 
+// maxAge is the greatest age that a report may tell: a greater one counts as it, so
+// that none turns into a time to come.
+const maxAge = 100 * 365 * 24 * time.Hour
+
 // ago returns the time an age in milliseconds before now.
 func ago(now time.Time, age int64) time.Time {
-	return now.Add(-time.Duration(max(0, age)) * time.Millisecond)
+	return now.Add(-time.Duration(min(max(0, age), milli(maxAge))) * time.Millisecond)
 }
 
 // clean returns a Node's text without control characters and invalid
@@ -159,9 +168,14 @@ func clean(s string, limit int) string {
 type batch struct {
 	report report
 	revs   map[string]uint64
+	// proofs are the proofs in it, by Node.
+	proofs map[string]proven
 	seq    uint64
 	beats  []string
 }
+
+// proven is a proof in a report: of which stream, and up to which sequence.
+type proven struct{ stream, upTo uint64 }
 
 // empty reports whether the batch says nothing.
 func (b *batch) empty() bool {
@@ -175,7 +189,7 @@ func (l *local) collect(aggregate bool) (b *batch, more bool, err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.clk.Now()
-	b = &batch{revs: map[string]uint64{}}
+	b = &batch{revs: map[string]uint64{}, proofs: map[string]proven{}}
 	b.report.Refused, b.report.Counted, b.report.Streams = l.refused, l.counted, l.open
 	size := 256
 	for i, e := range l.events {
@@ -204,6 +218,9 @@ func (l *local) collect(aggregate bool) (b *batch, more bool, err error) {
 		size += len(raw) + 1
 		b.report.Nodes = append(b.report.Nodes, raw)
 		b.revs[id] = h.rev
+		if h.owesProof() {
+			b.proofs[id] = proven{stream: h.stream, upTo: h.st.RevocationSeq}
+		}
 	}
 	if !aggregate {
 		return b, more, nil
@@ -231,6 +248,10 @@ func (l *local) collect(aggregate bool) (b *batch, more bool, err error) {
 	return b, more, nil
 }
 
+// owesProof reports whether the leader has to be shown that the Node acknowledged
+// the revocations that its status says, and can be.
+func (h *held) owesProof() bool { return h.proof != nil && h.st.RevocationSeq > h.proven }
+
 // encodeStatus returns a Node's report. What a Node itself worded is cut
 // until the report fits.
 func encodeStatus(h *held, now time.Time) (json.RawMessage, error) {
@@ -239,6 +260,9 @@ func encodeStatus(h *held, now time.Time) (json.RawMessage, error) {
 		Connected: milli(now.Sub(h.st.ConnectedAt)), Interval: milli(h.interval), Status: h.st,
 	}
 	r.Status.LastSeen, r.Status.ConnectedAt = time.Time{}, time.Time{}
+	if h.owesProof() {
+		r.Proof = h.proof
+	}
 	if h.st.Nack != nil {
 		n := *h.st.Nack
 		r.Status.Nack = &n
@@ -277,6 +301,11 @@ func (l *local) confirm(b *batch) {
 			}
 		}
 	}
+	for id, p := range b.proofs {
+		if h := l.nodes[id]; h != nil && h.stream == p.stream {
+			h.proven = max(h.proven, p.upTo)
+		}
+	}
 	for _, id := range b.beats {
 		delete(l.beats, id)
 	}
@@ -293,7 +322,7 @@ func (l *local) resend() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for id, h := range l.nodes {
-		h.sent = 0
+		h.sent, h.proven = 0, 0
 		l.dirty[id] = struct{}{}
 	}
 	clear(l.beats)
@@ -467,18 +496,32 @@ func decoded[T any](raw []json.RawMessage, unread func(error)) []T {
 	return out
 }
 
-// report applies a replica's report to the leader's table, and counts and
-// gathers for the audit log what its Nodes did.
+// report applies a replica's or a regional relay's report to the leader's table, and
+// counts and gathers for the audit log what its Nodes did.
 func (t *term) report(ctx context.Context, from controlstore.PeerIdentity, payload json.RawMessage) (any, error) {
-	var r report
-	if err := json.Unmarshal(payload, &r); err != nil {
+	var r told
+	if err := json.Unmarshal(payload, &r.report); err != nil {
 		return nil, fmt.Errorf("stream: a Node report: %w", err)
 	}
 	unread := func(err error) {
+		if relayed(from) {
+			t.drop(from, catalog.FeedDropReport, whyForm)
+			return
+		}
 		t.s.log.ErrorContext(ctx, "a Node status does not decode", slog.String(catalog.KeyServerID, string(from.ServerID)), slog.String(catalog.KeyError, err.Error()))
 	}
-	a, seen := t.table.merge(from.ServerID, r, decoded[nodeReport](r.Nodes, unread), decoded[beatReport](r.Beats, unread))
+	r.nodes, r.beats = decoded[nodeReport](r.Nodes, unread), decoded[beatReport](r.Beats, unread)
+	if relayed(from) {
+		if err := t.takeReport(from, &r); err != nil {
+			t.dropRefused(from, catalog.FeedDropReport, err)
+			return answerOf(err)
+		}
+	}
+	a, seen := t.table.merge(from.ServerID, r)
 	a.Term = t.id
+	if relayed(from) {
+		seen.refused = min(seen.refused, maxRefusedTold)
+	}
 	for _, e := range seen.events {
 		if e.Kind != eventAck {
 			t.s.met.nack(e.Cluster, e.Code, e.Deterministic)

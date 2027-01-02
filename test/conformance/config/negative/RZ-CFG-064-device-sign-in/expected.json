@@ -1,0 +1,40 @@
+[
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 66,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "one-listener"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "caller-key"
+      }
+    ],
+    "message": "Policy \"caller-key\" (auth.api-key) needs a credential in the request, and the device of a message has signed in by Policy \"device-token\" when it connected"
+  },
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 78,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "two-listeners"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "device-token"
+      }
+    ],
+    "message": "Policy \"device-token\" (auth.jwt) needs a credential in the request, and a device signs in when it connects, by no Policy that all listeners of the Route name"
+  }
+]

@@ -100,9 +100,18 @@ interface UpgradeProps {
   readonly onFinalize: (target: string) => void;
 }
 
-/** The version, whether the next one can be finalized, and what each replica reported for it. */
+/** Shows the version that a replica or a relay reported last. */
+function reportedVersion({
+  reported,
+  binaryVersion,
+}: Pick<Store["replicas"][number], "reported" | "binaryVersion">) {
+  return reported ? binaryVersion : <Badge tone="warn">Not reported</Badge>;
+}
+
+/** The version, whether the next one can be finalized, and what each replica and relay reported for it. */
 function Upgrade({ store, onFinalize }: UpgradeProps) {
   const { version, target, lastAdvance, soakStart, soakEnds, heldSince, finalizesAt } = store;
+  const { relays = [] } = store;
   const reason = target === undefined ? "No replica runs the next release." : "A condition fails.";
   return (
     <Section
@@ -169,11 +178,7 @@ function Upgrade({ store, onFinalize }: UpgradeProps) {
         empty="No replica is a member."
         columns={[
           { name: "Replica", names: true, cell: ({ serverId }) => <code>{serverId}</code> },
-          {
-            name: "Version",
-            cell: ({ reported, binaryVersion }) =>
-              reported ? binaryVersion : <Badge tone="warn">Not reported</Badge>,
-          },
+          { name: "Version", cell: reportedVersion },
           {
             name: "Snapshot index",
             numeric: true,
@@ -181,6 +186,18 @@ function Upgrade({ store, onFinalize }: UpgradeProps) {
           },
         ]}
       />
+      {relays.length > 0 && (
+        <Table
+          caption="Regional relay reports"
+          rows={relays}
+          rowKey={({ serverId }) => serverId}
+          empty=""
+          columns={[
+            { name: "Relay", names: true, cell: ({ serverId }) => <code>{serverId}</code> },
+            { name: "Version", cell: reportedVersion },
+          ]}
+        />
+      )}
     </Section>
   );
 }

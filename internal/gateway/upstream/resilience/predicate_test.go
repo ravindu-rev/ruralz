@@ -53,10 +53,10 @@ func TestDefaultPredicates(t *testing.T) {
 		t.Fatal("the CEL default sources changed; re-derive the native forms")
 	}
 	// The matrix: {GET, HEAD, OPTIONS, PUT, DELETE, POST, PATCH} ×
-	// {connect, reset, timeout, tls, none} × {200, 429, 500, 502, 503,
-	// 504}.
+	// {connect, reset, timeout, tls, refused, none} × {200, 429, 500, 502,
+	// 503, 504}.
 	methods := []string{"GET", "HEAD", "OPTIONS", "PUT", "DELETE", "POST", "PATCH"}
-	kinds := []Kind{KindConnect, KindReset, KindTimeout, KindTLS, KindNone}
+	kinds := []Kind{KindConnect, KindReset, KindTimeout, KindTLS, KindRefused, KindNone}
 	statuses := []int{200, 429, 500, 502, 503, 504}
 	cells := 0
 	for _, m := range methods {
@@ -82,8 +82,17 @@ func TestDefaultPredicates(t *testing.T) {
 			}
 		}
 	}
-	if cells != 7*5*6 {
+	if cells != 7*6*6 {
 		t.Fatalf("matrix has %d cells", cells)
+	}
+}
+
+func TestBrokerRetriesWhateverTheMethod(t *testing.T) {
+	want := map[Kind]bool{KindConnect: true, KindReset: true, KindTimeout: true, KindRefused: true, KindTLS: false, KindNone: false}
+	for _, k := range Kinds() {
+		if got := DefaultBrokerRetryOn(k); got != want[k] {
+			t.Errorf("DefaultBrokerRetryOn(%v) = %v, want %v", k, got, want[k])
+		}
 	}
 }
 

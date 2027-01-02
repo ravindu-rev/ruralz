@@ -38,12 +38,16 @@ type siteEnv struct {
 	composition bool
 	mode        v1alpha1.CompositionMode
 	earlier     []string
-	// clientRequest reports that request is the client request, whose
-	// header block expr.InputCaps bounds. In an upstream leg, at Upstream
-	// scope and in the Upstream fields, it is the attempt's outgoing
-	// request, which upstream-scope Policies and upstream authentication
-	// extend beyond those caps.
-	clientRequest bool
+	// boundedRequest reports that expr.InputCaps bounds request: it is the
+	// client request, which the Node holds to its header limit first. In an
+	// upstream leg, at Upstream scope and in the Upstream fields, it is the
+	// attempt's outgoing request, which upstream-scope Policies and upstream
+	// authentication extend beyond those caps, and accessLog.when also judges
+	// a request that was refused for its size.
+	boundedRequest bool
+	// boundedBody reports that expr.InputCaps bounds request.body: it is the
+	// body of a message.
+	boundedBody bool
 }
 
 // resolve returns the environment of site; false for an unknown place.
@@ -52,7 +56,7 @@ func resolve(site expr.Site) (siteEnv, bool) {
 	if !ok {
 		return siteEnv{}, false
 	}
-	se := siteEnv{place: p, result: p.Result, vars: p.Vars, respCode: readsCode(site), clientRequest: clientRequest(site)}
+	se := siteEnv{place: p, result: p.Result, vars: p.Vars, respCode: readsCode(site), boundedRequest: boundedRequest(site)}
 	switch r := site.Result; {
 	case r == 0, r == p.Result:
 	case p.Result == expr.ResultDyn && (r == expr.ResultBool || r == expr.ResultString):
@@ -98,6 +102,10 @@ func resolve(site expr.Site) (siteEnv, bool) {
 		// A rule that selects request.body moves the Policy to
 		// onRequestBody.
 		se.reqBody = true
+	case expr.PlaceMessagingKey, expr.PlaceMessagingTopic, expr.PlaceMessagingHeaders, expr.PlaceMessagingID:
+		// A message is written once its body is whole.
+		se.reqBody = true
+		se.boundedBody = true
 	case expr.PlaceTransformRequestBody, expr.PlaceTransformRequestValue:
 		se.vars = expr.VarsBase
 		if site.Scope == phase.ScopeUpstream {
@@ -137,11 +145,12 @@ func readsCode(site expr.Site) bool {
 	}
 }
 
-// clientRequest reports whether request at site is the client request:
-// everywhere but at Upstream scope, in a Policy.spec.when first evaluated
-// in an upstream-leg Phase, and in the Upstream fields, which are
-// evaluated per attempt over the outgoing request.
-func clientRequest(site expr.Site) bool {
+// boundedRequest reports whether request at site is a client request within the
+// header limit: everywhere but at Upstream scope, in a Policy.spec.when first
+// evaluated in an upstream-leg Phase, and in the Upstream fields, which are
+// evaluated per attempt over the outgoing request, and but in accessLog.when,
+// which is evaluated for a request over that limit too.
+func boundedRequest(site expr.Site) bool {
 	if site.Scope == phase.ScopeUpstream {
 		return false
 	}
@@ -149,7 +158,9 @@ func clientRequest(site expr.Site) bool {
 		return false
 	}
 	switch site.Place {
-	case expr.PlaceHashKey, expr.PlaceRetryOn, expr.PlaceFailureWhen, expr.PlaceMessagingKey:
+	case expr.PlaceHashKey, expr.PlaceRetryOn, expr.PlaceFailureWhen,
+		expr.PlaceMessagingKey, expr.PlaceMessagingTopic, expr.PlaceMessagingHeaders, expr.PlaceMessagingID,
+		expr.PlaceAccessLogWhen:
 		return false
 	default:
 		return true
@@ -161,7 +172,7 @@ func clientRequest(site expr.Site) bool {
 func (se siteEnv) key() siteKey {
 	k := siteKey{
 		place: se.place.ID, result: se.result, vars: se.vars, reqBody: se.reqBody, respBody: se.respBody,
-		respCode: se.respCode, clientRequest: se.clientRequest,
+		respCode: se.respCode, boundedRequest: se.boundedRequest, boundedBody: se.boundedBody,
 	}
 	if se.composition {
 		k.steps = string(se.mode) + "\x00" + strings.Join(se.earlier, "\x00")
@@ -170,7 +181,7 @@ func (se siteEnv) key() siteKey {
 }
 
 // siteKey identifies an environment, the site checks that apply in it and
-// the request the input caps can bound.
+// what of the request the input caps can bound.
 type siteKey struct {
 	place expr.PlaceID
 	// result keeps a program checked at a narrower result apart from one
@@ -180,7 +191,8 @@ type siteKey struct {
 	vars              expr.Var
 	reqBody, respBody bool
 	respCode          bool
-	clientRequest     bool
+	boundedRequest    bool
+	boundedBody       bool
 	// steps holds the composition mode and the earlier step names.
 	steps string
 }

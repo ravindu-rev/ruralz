@@ -43,8 +43,8 @@ type PlaceID string
 // for target body. The place states the union, dyn, and each occurrence's
 // site names its target's result (Site.Result).
 //
-// PlaceOperationVariables covers every value of a map, which its ID writes
-// "{}" as it writes a list element "[]".
+// PlaceOperationVariables and PlaceMessagingHeaders cover every value of a
+// map, which their IDs write "{}" as they write a list element "[]".
 const (
 	PlaceRouteMatchWhen         PlaceID = "Route.spec.match.when"
 	PlaceRedirectLocation       PlaceID = "Route.spec.redirect.locationExpression"
@@ -73,7 +73,10 @@ const (
 	PlaceSemanticCacheKey       PlaceID = "ai.semantic-cache config.key"
 	PlaceTokenBudgetKey         PlaceID = "ai.token-budget config.key"
 	PlaceCandidateWhen          PlaceID = "AIModel.spec.candidates[].when"
-	PlaceMessagingKey           PlaceID = "Upstream.spec.messaging.key" // validation only until M4
+	PlaceMessagingKey           PlaceID = "Upstream.spec.messaging.key"
+	PlaceMessagingTopic         PlaceID = "Upstream.spec.messaging.topicExpression"
+	PlaceMessagingHeaders       PlaceID = "Upstream.spec.messaging.headers{}"
+	PlaceMessagingID            PlaceID = "Upstream.spec.messaging.messageId"
 	// PlaceValidationRule is the rule of an x-ruralz-validations entry in a
 	// Plugin configSchema: CEL inside a schema the Bundle authors, so the
 	// one place that is no field of the Ruralz schema.
@@ -109,12 +112,15 @@ const (
 	VarSteps
 	VarDuration
 	VarAI     // the request of an AI Route, once the surface decoder has read it
-	VarRegion // the Node's Region, for the when of a candidate
+	VarRegion // the Region of the Node
 	VarSelf   // the value an x-ruralz-validations rule validates
 )
 
-// VarsBase is request, source, route, consumer, auth and now.
-const VarsBase = VarRequest | VarSource | VarRoute | VarConsumer | VarAuth | VarNow
+// VarsBase is request, source, route, consumer, auth, now and region.
+const VarsBase = VarRequest | VarSource | VarRoute | VarConsumer | VarAuth | VarNow | VarRegion
+
+// MaxRegionBytes is the longest Region of a Node, which region is.
+const MaxRegionBytes = 63
 
 // Names returns the x-ruralz-cel spellings of the variables in v, in
 // declaration order.
@@ -179,7 +185,7 @@ type Place struct {
 func Places() []Place {
 	base := VarsBase
 	out := []Place{
-		{PlaceRouteMatchWhen, ResultBool, VarRequest | VarSource | VarNow, RuleInternalError, "M1"},
+		{PlaceRouteMatchWhen, ResultBool, VarRequest | VarSource | VarNow | VarRegion, RuleInternalError, "M1"},
 		{PlaceRedirectLocation, ResultString, base, RuleRedirectFails, "M2"},
 		{PlaceOperationVariables, ResultDyn, base, RuleOperationFails, "M3"},
 		{PlacePolicyWhen, ResultBool, base | VarResponse | VarAI, RulePolicyWhen, "M1"},
@@ -205,8 +211,11 @@ func Places() []Place {
 		{PlaceAccessLogWhen, ResultBool, base | VarResponse | VarUpstream | VarDuration, RuleWriteEntry, "M1"},
 		{PlaceSemanticCacheKey, ResultString, base | VarAI, RuleCacheBypass, "M3"},
 		{PlaceTokenBudgetKey, ResultString, base | VarAI, RuleFailureMode, "M3"},
-		{PlaceCandidateWhen, ResultBool, base | VarAI | VarRegion, RuleSkipCandidate, "M3"},
+		{PlaceCandidateWhen, ResultBool, base | VarAI, RuleSkipCandidate, "M3"},
 		{PlaceMessagingKey, ResultString, base, RuleBadGateway, "M4"},
+		{PlaceMessagingTopic, ResultString, base, RuleBadGateway, "M4"},
+		{PlaceMessagingHeaders, ResultString, base, RuleBadGateway, "M4"},
+		{PlaceMessagingID, ResultString, base, RuleBadGateway, "M4"},
 		{PlaceValidationRule, ResultBool, VarSelf, RuleValidationFails, "M2"},
 	}
 	slices.SortFunc(out, func(a, b Place) int { return strings.Compare(string(a.ID), string(b.ID)) })
@@ -292,6 +301,9 @@ type Issue struct {
 	// not. A caller that finds one issue at several sites lists those that
 	// all of them declare.
 	Declared Var
+	// Undeclared says that the issue is about a name the site does not have: a
+	// variable or a function.
+	Undeclared bool
 }
 
 // DeclaredHint is the hint of an issue about a variable a site of place does
@@ -405,8 +417,9 @@ type ProgramSet interface {
 // runtime cost limit cannot reach it, so it evaluates without cost
 // tracking (docs/architecture/02-configuration-model.md "Limits"). An
 // input without a cap, a zero field or any variable not listed here, such
-// as a body, counts as unbounded; the zero InputCaps tracks every program
-// that could pass the limit with unbounded inputs. The snapshot compiler
+// as the body of a response, counts as unbounded; the zero InputCaps tracks
+// every program that could pass the limit with unbounded inputs. region has
+// the same bound under all caps, MaxRegionBytes. The snapshot compiler
 // fills the caps from the Revision; an undercounted cap could let an
 // untracked evaluation pass the limit, so every field is an upper bound.
 type InputCaps struct {
@@ -416,7 +429,9 @@ type InputCaps struct {
 	// query and headers, keys, values and entry counts alike, in bytes or
 	// entries. It is the snapshot's effective
 	// limits.maxRequestHeaderBytes, above which RZ-RT-002 refuses the
-	// request before any expression runs; that count includes the request
+	// request before any expression but accessLog.when runs, whose request
+	// counts as unbounded for that, and to which the request of a
+	// message is cut for its dead letter; that count includes the request
 	// target, the HTTP/1.1 request line or the HTTP/2 and HTTP/3
 	// pseudo-header fields, so the one limit bounds the method, host, path
 	// and query with the header fields
@@ -435,8 +450,17 @@ type InputCaps struct {
 	// rewritten path may hold plus 4 bytes, and for a config that may
 	// rewrite the body the Content-Type and Content-Length lines a new body
 	// takes. A negative value leaves the request's fields unbounded, for a
-	// snapshot with an edit no bound covers.
+	// snapshot with an edit no bound covers: a Plugin may write as many
+	// header fields as it has time for.
 	AddedHeaderBytes int64
+	// MessageBodyBytes bounds request.body in the expressions of a message,
+	// Upstream.spec.messaging: every string, list and map of the decoded
+	// JSON, in bytes or entries, none of which is larger than its text. It
+	// is the snapshot's effective limits.maxRequestBodyBytes, which bounds
+	// what a client sends and what a Policy writes, and above which the value
+	// of a dead letter is not read. At every other place request.body counts
+	// as unbounded.
+	MessageBodyBytes int64
 	// ClaimsBytes bounds auth.claims: every string, map and list of a
 	// verified token's payload, in bytes or entries. auth.jwt decodes a
 	// token of at most 16 KiB into at most four times that, so the
@@ -577,7 +601,10 @@ type Compiler interface {
 
 // Default CEL sources of Upstream.spec.retries.retryOn and
 // circuitBreaker.failureWhen when the field is absent (runtime rule,
-// docs/architecture/09-traffic-management-and-resilience.md "Deadlines").
+// docs/architecture/09-traffic-management-and-resilience.md "Retries" and
+// "Circuit breakers"). Without the field a unary call is also repeated by the
+// idempotency level of its method, and a GraphQL query whatever its method, which no
+// expression can read.
 const (
 	DefaultRetryOn     = `error != null ? (error.kind == "connect" || (error.kind == "reset" && request.method in ["GET", "HEAD", "OPTIONS", "PUT", "DELETE"])) : (response.status == 503 && request.method in ["GET", "HEAD", "OPTIONS", "PUT", "DELETE"])`
 	DefaultFailureWhen = `error != null || response.status in [502, 503, 504]`
@@ -597,6 +624,19 @@ type Value interface {
 	// or nil, for code that edits documents (transforms).
 	Native() (any, error)
 }
+
+// Null is the Value of JSON null, which a body is for an expression where the Node
+// does not read it as JSON (docs/architecture/03-data-plane.md "Transform Policies").
+type Null struct{}
+
+// IsNull implements Value.
+func (Null) IsNull() bool { return true }
+
+// AppendBody implements Value.
+func (Null) AppendBody(dst []byte) ([]byte, error) { return append(dst, "null"...), nil }
+
+// Native implements Value.
+func (Null) Native() (any, error) { return nil, nil }
 
 // Tree is implemented by a Value backed by a decoded JSON tree that never
 // changes once built, such as a decoded body or verified JWT claims. Tree returns
@@ -721,7 +761,8 @@ type Param struct{ Name, Value, Raw string }
 type Request struct {
 	// Method is the method as received.
 	Method string
-	// Scheme is "http" or "https".
+	// Scheme is "http" or "https", and for a message the protocol that brought
+	// it, such as "kafka" or "mqtts".
 	Scheme string
 	// Host is lowercased without port (the Router's normalized host).
 	Host string
@@ -845,7 +886,8 @@ type Response struct {
 	Code string
 }
 
-// AttemptError is the error variable: kind is connect, timeout, reset or tls.
+// AttemptError is the error variable: kind is connect, timeout, reset, tls or
+// refused.
 type AttemptError struct{ Kind string }
 
 // Upstream is the upstream variable: the Upstream name and the selected

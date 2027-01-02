@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
@@ -29,8 +30,11 @@ import (
 // error prints one line "<program> <path>: <message>", its text made
 // Printable, and maps to its exit code through Code; an ExitError without a cause adds nothing to that
 // line and alone prints nothing (see printable). With --output json the
-// problem document of a ProblemDocument error also goes to stdout.
-func Execute(ctx context.Context, sio IO, program string, specs []Spec, args []string) int {
+// problem document of a ProblemDocument error also goes to stdout. A command
+// that panics, on whatever goroutine, ends with InternalError.
+func Execute(ctx context.Context, sio IO, program string, specs []Spec, args []string) (code int) {
+	path := program
+	defer goroutine.Catch(func(f goroutine.Fault) { code = InternalError(sio, path, f) })
 	t := newTable(program, specs)
 	if len(args) == 0 {
 		_ = t.writeRootHelp(sio.Stderr)
@@ -56,7 +60,17 @@ func Execute(ctx context.Context, sio IO, program string, specs []Spec, args []s
 			msg: fmt.Sprintf("missing verb (want %s)", joinOr(verbNames(n.built()))),
 		}).print(sio.Stderr)
 	}
-	return t.run(ctx, sio, tg.spec, tg.rest)
+	path += " " + tg.spec.Name()
+	return t.run(ctx, sio, path, tg.spec, tg.rest)
+}
+
+// InternalError prints the panic f of the command path, or of what runs beside
+// it, to stderr: the value in one line and the stack of the place. It returns
+// the exit code, ExitNoResult: a command that panicked has no result, whatever
+// it wrote before and whether or not a signal had ended it.
+func InternalError(sio IO, path string, f goroutine.Fault) int {
+	_, _ = fmt.Fprintf(sio.Stderr, "%s: internal error: %s\n%s", path, Printable(oneLine(fmt.Sprint(f.Value))), f.Stack)
+	return ExitNoResult
 }
 
 // writeHelp maps the result of writing requested help to an exit code.
@@ -68,9 +82,8 @@ func writeHelp(sio IO, err error) int {
 	return ExitOK
 }
 
-// run executes one resolved command.
-func (t *table) run(ctx context.Context, sio IO, s *Spec, rest []string) int {
-	path := t.program + " " + s.Name()
+// run executes one resolved command, which path names.
+func (t *table) run(ctx context.Context, sio IO, path string, s *Spec, rest []string) int {
 	if !s.Planned.IsZero() {
 		return plannedFailure(path, s.Planned).print(sio.Stderr)
 	}

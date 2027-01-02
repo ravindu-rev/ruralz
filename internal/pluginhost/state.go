@@ -117,7 +117,7 @@ func hostStateGet(c *call, m api.Memory, stack []uint64) int32 {
 	if !r.found {
 		return errAbsent
 	}
-	return output(m, o, n, r.value)
+	return output(c, m, o, n, r.value)
 }
 
 // hostStateIncr is state_incr(key, delta, ttlMillis, out): before commit

@@ -174,7 +174,7 @@ func TestCompileRejects(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
-			if err := Check(&Config{Upstream: tc.u}, secretStore{}); codeOf(err) != tc.code {
+			if err := f.m.Check(&Config{Upstream: tc.u}, secretStore{}); codeOf(err) != tc.code {
 				t.Errorf("Check = %v, want %s", err, tc.code)
 			}
 			ok := newUpstream("fine", "10.0.0.1:80")
@@ -197,13 +197,13 @@ func TestCompileRejects(t *testing.T) {
 // cleartext Upstream, one whose TLS CA bundle loads, and those of the
 // protocols whose requests are HTTP requests.
 func TestCheckPasses(t *testing.T) {
-	srv := newTLSServer(t, status(http.StatusOK, ""))
+	f, srv := newFixture(t), newTLSServer(t, status(http.StatusOK, ""))
 	secure := newUpstream("secure", srv.addr)
 	secure.Spec.TLS = &v1alpha1.UpstreamTLS{CACertificate: &v1alpha1.SecretValue{SecretRef: v1alpha1.SecretRef{Provider: v1alpha1.SecretProviderFile, Name: caRef().Name}}}
 	sockets, calls, graphql := newUpstream("sockets", "10.0.0.1:80"), newUpstream("calls", "10.0.0.1:80"), newUpstream("graphql", "10.0.0.1:80")
 	sockets.Spec.Protocol, calls.Spec.Protocol, graphql.Spec.Protocol = v1alpha1.UpstreamProtocolWebSocket, v1alpha1.UpstreamProtocolGRPC, v1alpha1.UpstreamProtocolGraphQL
 	for _, c := range []Config{{Upstream: newUpstream("plain", "10.0.0.1:80")}, {Upstream: secure}, {Upstream: sockets}, {Upstream: calls}, {Upstream: graphql}} {
-		if err := Check(&c, caStore(srv.Server)); err != nil {
+		if err := f.m.Check(&c, caStore(srv.Server)); err != nil {
 			t.Errorf("Check(%s) = %v, want nil", c.Upstream.Metadata.Name, err)
 		}
 	}
@@ -240,7 +240,12 @@ func TestParseSettingsDefaults(t *testing.T) {
 	u.Spec.Endpoints[0].Weight = ptr[int32](0)
 	u.Spec.Timeout = dur(3 * time.Second)
 	u.Spec.ConnectTimeout = dur(250 * time.Millisecond)
-	u.Spec.Retries = &v1alpha1.Retries{Attempts: ptr[int32](2), PerTryTimeout: dur(time.Second)}
+	u.Spec.Retries = &v1alpha1.Retries{
+		Attempts: ptr[int32](2), PerTryTimeout: dur(time.Second),
+		Backoff:    &v1alpha1.RetryBackoff{Base: dur(40 * time.Millisecond), Max: dur(2 * time.Second)},
+		Budget:     &v1alpha1.RetryBudget{Percent: ptr[int32](50), Min: ptr[int32](0)},
+		HedgeDelay: dur(80 * time.Millisecond),
+	}
 	u.Spec.CircuitBreaker = &v1alpha1.CircuitBreaker{
 		MaxConnections: ptr[int32](10), MaxPendingRequests: ptr[int32](0), ConsecutiveFailures: ptr[int32](7), OpenDuration: dur(time.Minute),
 	}
@@ -257,8 +262,14 @@ func TestParseSettingsDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := resilience.Config{
-		Timeout:  3 * time.Second,
-		Retry:    resilience.RetryConfig{Attempts: 2, PerTryTimeout: time.Second},
+		Timeout: 3 * time.Second,
+		Retry: resilience.RetryConfig{
+			Attempts:      2,
+			PerTryTimeout: time.Second,
+			Backoff:       resilience.BackoffConfig{Base: 40 * time.Millisecond, Max: 2 * time.Second},
+			Budget:        resilience.BudgetConfig{Percent: 50},
+			HedgeDelay:    80 * time.Millisecond,
+		},
 		Breaker:  resilience.BreakerConfig{ConsecutiveFailures: 7, OpenDuration: time.Minute},
 		Bulkhead: resilience.BulkheadConfig{MaxConnections: 10, MaxPendingRequests: 0},
 	}
@@ -325,6 +336,47 @@ func TestParseSettingsDefaults(t *testing.T) {
 	}
 	if want := (connBounds{connect: time.Second, handshake: 2 * time.Second, ping: 5 * time.Second}); st.conn != want || st.passive.StallTimeout != time.Second {
 		t.Errorf("zero bounds = %+v, stallTimeout %v; want %+v and 1s", st.conn, st.passive.StallTimeout, want)
+	}
+}
+
+// TestParseSettingsRetries: every field of retries.backoff and retries.budget takes
+// its default by itself, and without a hedgeDelay no leg hedges.
+func TestParseSettingsRetries(t *testing.T) {
+	def := resilience.DefaultRetryConfig()
+	for _, tt := range []struct {
+		name string
+		in   v1alpha1.Retries
+		want func(c *resilience.RetryConfig)
+	}{
+		{"nothing set", v1alpha1.Retries{}, func(*resilience.RetryConfig) {}},
+		{"empty objects", v1alpha1.Retries{Backoff: &v1alpha1.RetryBackoff{}, Budget: &v1alpha1.RetryBudget{}}, func(*resilience.RetryConfig) {}},
+		{"base alone", v1alpha1.Retries{Backoff: &v1alpha1.RetryBackoff{Base: dur(time.Millisecond)}}, func(c *resilience.RetryConfig) {
+			c.Backoff.Base = time.Millisecond
+		}},
+		{"max alone", v1alpha1.Retries{Backoff: &v1alpha1.RetryBackoff{Max: dur(time.Minute)}}, func(c *resilience.RetryConfig) {
+			c.Backoff.Max = time.Minute
+		}},
+		{"percent alone", v1alpha1.Retries{Budget: &v1alpha1.RetryBudget{Percent: ptr[int32](0)}}, func(c *resilience.RetryConfig) {
+			c.Budget.Percent = 0
+		}},
+		{"min alone", v1alpha1.Retries{Budget: &v1alpha1.RetryBudget{Min: ptr[int32](10)}}, func(c *resilience.RetryConfig) {
+			c.Budget.Min = 10
+		}},
+		{"hedgeDelay", v1alpha1.Retries{HedgeDelay: dur(80 * time.Millisecond)}, func(c *resilience.RetryConfig) {
+			c.HedgeDelay = 80 * time.Millisecond
+		}},
+	} {
+		u := newUpstream("orders", "10.0.0.1:80")
+		u.Spec.Retries = &tt.in
+		st, err := parseSettings(&Config{Upstream: u})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := def
+		tt.want(&want)
+		if st.res.Retry != want {
+			t.Errorf("%s: %+v, want %+v", tt.name, st.res.Retry, want)
+		}
 	}
 }
 

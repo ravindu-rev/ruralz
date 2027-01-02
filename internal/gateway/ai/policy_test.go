@@ -5,7 +5,9 @@ package ai
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/ai/modelcall"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/testkit/aiclient"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockai"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -203,26 +206,46 @@ func TestUpstreamPoliciesChangeTheRequest(t *testing.T) {
 // request of the client; the model, the cap and whether it is a stream stay those that
 // the client has asked for.
 func TestUpstreamPoliciesReplaceTheBody(t *testing.T) {
-	const other = `{"model":"chat","messages":[{"role":"user","content":"Say goodbye."}]}`
+	const (
+		openai, anthropic = v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectAnthropic
+		other             = `{"model":"chat","messages":[{"role":"user","content":"Say goodbye."}]}`
+		prompt            = `{"model":"chat","input":"Say goodbye.","instructions":"Be brief."}`
+	)
+	ask, responses, long := request{body: chat("")}, respond(""), strings.Repeat("a", 64<<10)
+	// with returns the request b with more members.
+	with := func(b, more string) string { return strings.Replace(b, `"model"`, more+`,"model"`, 1) }
 	for _, tc := range []struct {
 		name    string
 		dialect v1alpha1.AIDialect
 		options Options
-		body    string
-		status  int
-		code    string
+		// ask is what the client sends, and body what the Policy puts in its place.
+		ask    request
+		body   string
+		status int
+		code   string
 		// want is in the body of the call.
 		want []string
 	}{
-		{"another prompt", v1alpha1.AIDialectOpenAI, Options{}, other, 200, "", []string{"Say goodbye.", `"acme-model"`, `"max_completion_tokens":40`}},
-		{"another prompt, translated", v1alpha1.AIDialectAnthropic, Options{}, other, 200, "", []string{"Say goodbye.", `"acme-model"`, `"max_tokens":40`}},
-		{"a larger cap", v1alpha1.AIDialectOpenAI, Options{}, strings.Replace(other, `"model"`, `"max_tokens":900,"model"`, 1), 200, "", []string{`"max_completion_tokens":40`}},
-		{"a smaller cap", v1alpha1.AIDialectOpenAI, Options{}, strings.Replace(other, `"model"`, `"max_tokens":9,"model"`, 1), 200, "", []string{`"max_completion_tokens":9`}},
-		{"another model", v1alpha1.AIDialectOpenAI, Options{}, strings.Replace(other, `"chat"`, `"other"`, 1), 200, "", []string{`"acme-model"`}},
-		{"a stream that the client did not ask for", v1alpha1.AIDialectOpenAI, Options{}, strings.Replace(other, `"model"`, `"stream":true,"model"`, 1), 400, "RZ-AI-002", nil},
-		{"no JSON", v1alpha1.AIDialectOpenAI, Options{}, `{"model"`, 400, "RZ-AI-002", nil},
-		{"a tool of the provider beside a Token Budget", v1alpha1.AIDialectOpenAI, Options{Budgeted: true}, strings.Replace(other, `"model"`, `"web_search_options":{},"model"`, 1), 400, "RZ-AI-002", nil},
-		{"more than a request may have", v1alpha1.AIDialectOpenAI, Options{}, strings.Replace(other, "Say", strings.Repeat("a", 1<<20), 1), 413, "RZ-RT-003", nil},
+		{"another prompt", openai, Options{}, ask, other, 200, "", []string{"Say goodbye.", `"acme-model"`, `"max_completion_tokens":40`}},
+		{"another prompt, translated", anthropic, Options{}, ask, other, 200, "", []string{"Say goodbye.", `"acme-model"`, `"max_tokens":40`}},
+		{"a larger cap", openai, Options{}, ask, with(other, `"max_tokens":900`), 200, "", []string{`"max_completion_tokens":40`}},
+		{"a smaller cap", openai, Options{}, ask, with(other, `"max_tokens":9`), 200, "", []string{`"max_completion_tokens":9`}},
+		{"another model", openai, Options{}, ask, strings.Replace(other, `"chat"`, `"other"`, 1), 200, "", []string{`"acme-model"`}},
+		{"a stream that the client did not ask for", openai, Options{}, ask, with(other, `"stream":true`), 400, "RZ-AI-002", nil},
+		{"no JSON", openai, Options{}, ask, `{"model"`, 400, "RZ-AI-002", nil},
+		{"a tool of the provider beside a Token Budget", openai, Options{Budgeted: true}, ask, with(other, `"web_search_options":{}`), 400, "RZ-AI-002", nil},
+		{"more than a request may have", openai, Options{}, ask, strings.Replace(other, "Say", strings.Repeat("a", 1<<20), 1), 413, "RZ-RT-003", nil},
+
+		{"responses, another prompt", openai, Options{}, responses, prompt, 200, "", []string{"Say goodbye.", `"acme-model"`, `"max_output_tokens":40`}},
+		{"responses, another prompt, translated", anthropic, Options{}, responses, prompt, 200, "", []string{"Say goodbye.", "Be brief.", `"acme-model"`, `"max_tokens":40`}},
+		{"responses, a larger cap", anthropic, Options{}, responses, with(prompt, `"max_output_tokens":900`), 200, "", []string{`"max_tokens":40`}},
+		{"responses, a smaller cap", anthropic, Options{}, responses, with(prompt, `"max_output_tokens":9`), 200, "", []string{`"max_tokens":9`}},
+		{"responses, a stream that the client did not ask for", anthropic, Options{}, responses, with(prompt, `"stream":true`), 400, "RZ-AI-002", nil},
+		{"responses, a stream", anthropic, Options{}, respond(`"stream":true`), with(prompt, `"stream":true`), 200, "", []string{"Say goodbye.", `"stream":true`}},
+		{"responses, more than the events of a stream have room for", anthropic, Options{}, respond(`"stream":true`), with(strings.Replace(prompt, "Be brief.", long, 1), `"stream":true`), 400, "RZ-AI-002", nil},
+		{"responses, more than that for a document", anthropic, Options{}, responses, strings.Replace(prompt, "Be brief.", long, 1), 200, "", []string{long}},
+		{"responses, what only a provider keeps", anthropic, Options{}, responses, with(prompt, `"previous_response_id":"resp_1"`), 400, "RZ-AI-002", nil},
+		{"responses, a tool of the provider beside a Token Budget", openai, Options{Budgeted: true}, responses, with(prompt, `"tools":[{"type":"web_search"}]`), 400, "RZ-AI-002", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newRig(t)
@@ -232,7 +255,8 @@ func TestUpstreamPoliciesReplaceTheBody(t *testing.T) {
 				swap(leg.Request, tc.body)
 				return nil
 			}}
-			s := g.send(r, request{body: chat(""), hooks: h})
+			tc.ask.hooks = h
+			s := g.send(r, tc.ask)
 			if s.status() != tc.status || s.code() != tc.code || h.begun != 1 || h.ended != 1 {
 				t.Fatalf("answered %d %s (%v) in %d legs that ended %d times, want %d %s in one", s.status(), s.code(), s.err, h.begun, h.ended, tc.status, tc.code)
 			}
@@ -245,7 +269,14 @@ func TestUpstreamPoliciesReplaceTheBody(t *testing.T) {
 			body := string(g.call("acme", 0).Body)
 			for _, want := range tc.want {
 				if !strings.Contains(body, want) {
-					t.Errorf("the provider reads %s, want %s in it", body, want)
+					t.Errorf("the provider reads %.500s, want %.100s in it", body, want)
+				}
+			}
+			if tc.ask.path == responses.path && tc.dialect == anthropic {
+				// A response repeats what the model was asked.
+				said := aiclient.String(readAnswer(t, s.got.String(), s.u.Source != nil).Final, "instructions")
+				if !strings.Contains(tc.body, `"instructions":"`+said+`"`) {
+					t.Errorf("the client reads the instructions %.100q, want those of the Policy", said)
 				}
 			}
 		})
@@ -414,7 +445,10 @@ func TestUpstreamPoliciesAskForAnotherAttempt(t *testing.T) {
 // and put another one in its place, on every surface and for a stream too, which the
 // client gets as a stream all the same.
 func TestUpstreamPoliciesReadTheAnswer(t *testing.T) {
-	loud := func(b []byte) []byte { return bytes.ReplaceAll(b, []byte("mock"), []byte("MOCK")) }
+	upper := func(b []byte) []byte { return bytes.ReplaceAll(b, []byte("mock"), []byte("MOCK")) }
+	loud := func(b []byte) []byte {
+		return inChunks(upper(b), func(event []byte) []byte { return base64.StdEncoding.AppendEncode(nil, upper(event)) })
+	}
 	for _, o := range operations() {
 		t.Run(o.name, func(t *testing.T) {
 			g := newRig(t)
@@ -449,15 +483,13 @@ func TestUpstreamPoliciesReadTheAnswer(t *testing.T) {
 			}
 		})
 	}
-	for _, native := range []bool{true, false} {
-		t.Run(fmt.Sprintf("in front of the onChunk Policies of the Route, native %v", native), func(t *testing.T) {
+	all := streams()
+	messages := all[slices.IndexFunc(all, func(o operation) bool { return o.dialect == v1alpha1.AIDialectAnthropic })]
+	for _, on := range surfacesOf(messages) {
+		t.Run("in front of the onChunk Policies of the Route, "+on.name, func(t *testing.T) {
 			g := newRig(t)
 			g.provider("acme", v1alpha1.AIDialectAnthropic)
-			q, send := setup{options: Options{Chunks: true}}, request{body: chat(`"stream":true`)}
-			if native {
-				all := streams()
-				q.native, send = v1alpha1.AIDialectAnthropic, all[slices.IndexFunc(all, func(o operation) bool { return o.dialect == v1alpha1.AIDialectAnthropic })].q
-			}
+			q, send := setup{native: on.native, options: Options{Chunks: true}}, on.q
 			q.models = []*modelcall.Model{g.model("chat", capped(), "acme")}
 			send.hooks = &hooks{body: func(leg *filter.Leg) *filter.Response {
 				rewrite(t, leg.Response, loud)
@@ -495,33 +527,50 @@ func TestUpstreamPoliciesReadAnAnswerThatFails(t *testing.T) {
 	}
 	cut, reported := fault(mockai.Fault{Kind: mockai.Cut}), fault(mockai.Fault{Kind: mockai.Report, Failure: mockai.Broken})
 	large := mockai.Answer{Text: slices.Repeat([]string{strings.Repeat("a", 60<<10)}, 20)}
+	most := limits(v1alpha1.AIModelLimits{MaxOutputTokens: ptr(int64(1 << 20))})
 	for _, tc := range []struct {
-		name           string
+		name string
+		// dialect is that of the providers, "" for openai.
+		dialect        v1alpha1.AIDialect
 		native, stream bool
-		options        Options
-		spec           v1alpha1.AIModelSpec
-		acme           mockai.Answer
-		settled        string
-		falls          bool
-		code           string
+		// responses says that it is about that API of the façade alone.
+		responses bool
+		options   Options
+		spec      v1alpha1.AIModelSpec
+		acme      mockai.Answer
+		settled   string
+		// falls says that another candidate can answer, and ends that it is the Node that
+		// ends the answer for it.
+		falls, ends bool
+		code        string
 	}{
 		{name: "a stream that breaks off", stream: true, acme: cut, settled: "interrupted", falls: true, code: "RZ-AI-005"},
 		{name: "a native stream that breaks off", native: true, stream: true, acme: cut, settled: "interrupted", falls: true, code: "RZ-AI-005"},
 		{name: "a stream that reports an error", stream: true, acme: reported, settled: "interrupted", falls: true, code: "RZ-AI-005"},
 		{name: "a stream over its cap", stream: true, spec: capped(), acme: mockai.Answer{Text: words(50)}, settled: "interrupted", code: "RZ-AI-008"},
 		{name: "a stream that is too large", stream: true, acme: large, settled: "oversized", code: "RZ-AI-013"},
+		{name: "a translated stream that breaks off", dialect: v1alpha1.AIDialectAnthropic, stream: true, spec: capped(), acme: cut, settled: "interrupted", falls: true, code: "RZ-AI-005"},
+		{
+			name: "a translated stream whose last event is too long", dialect: v1alpha1.AIDialectAnthropic, stream: true, responses: true, spec: most,
+			acme: mockai.Answer{Text: slices.Repeat([]string{strings.Repeat("a", 1<<10)}, 70)}, settled: "interrupted", falls: true, ends: true, code: "RZ-RT-013",
+		},
 		{name: "a native document that breaks off", native: true, options: Options{HoldDocuments: true}, acme: mockai.Answer{Text: two, Fault: &mockai.Fault{At: mockai.BeforeUsage(), Kind: mockai.Cut}}, settled: "interrupted", falls: true, code: "RZ-AI-005"},
 		{name: "a native document that is too large", native: true, options: Options{HoldDocuments: true}, acme: large, settled: "oversized", code: "RZ-AI-013"},
 	} {
-		for _, second := range []bool{false, true} {
+		d := cmp.Or(tc.dialect, v1alpha1.AIDialectOpenAI)
+		for i, second := range []bool{false, true, false, true} {
+			api := facades()[i/2]
+			if tc.native && api.name != "chat" || tc.responses && api.name != "responses" {
+				continue
+			}
 			for _, mode := range []v1alpha1.FailureMode{v1alpha1.FailureModeClosed, v1alpha1.FailureModeOpen} {
-				t.Run(fmt.Sprintf("%s, a second candidate: %v, failing %s", tc.name, second, mode), func(t *testing.T) {
+				t.Run(fmt.Sprintf("%s, %s, a second candidate: %v, failing %s", tc.name, api.name, second, mode), func(t *testing.T) {
 					g := newRig(t)
-					g.provider("acme", v1alpha1.AIDialectOpenAI)
+					g.provider("acme", d)
 					g.enqueue("acme", tc.acme)
 					names := []string{"acme"}
 					if second {
-						g.provider("second", v1alpha1.AIDialectOpenAI)
+						g.provider("second", d)
 						names = append(names, "second")
 					}
 					q := setup{options: tc.options, models: []*modelcall.Model{g.model("chat", tc.spec, names...)}}
@@ -542,11 +591,16 @@ func TestUpstreamPoliciesReadAnAnswerThatFails(t *testing.T) {
 							return nil
 						}
 					}}
-					s := g.send(g.route(q), request{body: chat(fmt.Sprintf(`"stream":%v`, tc.stream)), hooks: h})
+					send := api.ask(tc.stream, "")
+					send.hooks = h
+					s := g.send(g.route(q), send)
 					want := []string{"acme " + tc.settled}
+					if tc.ends && second {
+						want = []string{"acme abandoned"}
+					}
 					if tc.falls && second {
 						want = append(want, "second reported")
-						if s.status() != http.StatusOK || s.code() != "" || whole != 1 || readChat(t, s.got.String(), tc.stream).text != hello {
+						if s.status() != http.StatusOK || s.code() != "" || whole != 1 || api.read(t, s.got.String(), tc.stream).text != hello {
 							t.Errorf("answered %d %s after the Policy read %d whole answers: %s, want the answer of the second candidate", s.status(), s.code(), whole, s.got.String())
 						}
 					} else if s.status() != http.StatusBadGateway || s.code() != tc.code {

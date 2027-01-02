@@ -1,16 +1,16 @@
 ---
 id: ADR-0005
-title: "Plugin ABI v1: capability-based with Extism-style conventions, proxy-wasm adapter Planned (M4)"
+title: "Plugin ABI v1: capability-based with Extism-style conventions, with a proxy-wasm adapter"
 status: accepted
 ---
 
-# ADR-0005: Plugin ABI v1: capability-based with Extism-style conventions, proxy-wasm adapter Planned (M4)
+# ADR-0005: Plugin ABI v1: capability-based with Extism-style conventions, with a proxy-wasm adapter
 
 ## Context and problem statement
 
 Differentiator (1) runs WASM Plugins on wazero ([ADR-0004](0004-wasm-runtime-wazero.md)) in every Node of Ruralz Gateway (`ruralzd`). Their guest-host contract fixes what Plugins can touch, in which Phases and languages, and whether binaries survive releases ([WASM plugin system](../architecture/05-wasm-plugin-system.md#plugin-abi-v1)). Principles P3, P6 and P7 ([Vision](../vision/01-vision-and-positioning.md#principles)) constrain it.
 
-Go plugin linkage breaks whenever the toolchain changes, and the proxy-wasm ABI defines no per-import grants: which ABI should Ruralz freeze? The proxy-wasm adapter is Planned (M4).
+Go plugin linkage breaks whenever the toolchain changes, and the proxy-wasm ABI defines no per-import grants: which ABI should Ruralz freeze?
 
 ## Decision drivers
 
@@ -30,31 +30,31 @@ Go plugin linkage breaks whenever the toolchain changes, and the proxy-wasm ABI 
 
 ## Decision outcome
 
-Chosen option: "Custom capability-based Plugin ABI v1 (`ruralz.plugin.v1`) with Extism-style memory and Host Function conventions and deny-by-default Capabilities; a proxy-wasm compatibility adapter is Planned (M4)", because only a Ruralz-defined contract can gate each import with a Capability, expose `onChunk` and enforce the one-round-trip rule, while Extism's conventions keep PDKs familiar without the stale go-sdk. Rules, per the owning [Contract](../architecture/05-wasm-plugin-system.md#contract):
+Chosen option: "Custom capability-based Plugin ABI v1 (`ruralz.plugin.v1`) with Extism-style memory and Host Function conventions and deny-by-default Capabilities, and a proxy-wasm compatibility adapter", because only a Ruralz-defined contract can gate each import with a Capability, expose `onChunk` and enforce the one-round-trip rule, while Extism's conventions keep PDKs familiar without the stale go-sdk. Rules, per the owning [Contract](../architecture/05-wasm-plugin-system.md#contract):
 
 | Concern | Rule |
 |---|---|
-| Identifier | `ruralz.plugin.v1` names the ABI, the import namespace and the proto package from which every PDK generates its constants; `Plugin.spec.abi` accepts only that value |
+| Identifier | `ruralz.plugin.v1` names the ABI, the import namespace and the proto package from which every PDK generates its constants; `Plugin.spec.abi` is that value, or `proxy-wasm` for a filter that the adapter runs |
 | Memory | `(ptr i32, len i32)` buffers from the guest's `rz_alloc`; the host copies and never retains guest pointers |
 | Results | Every Host Function returns `i32`, negative only for errors (`-1` ERR_ABSENT to `-7` ERR_DENIED); an output write above its capacity writes nothing and returns the full length, except that `request_body_read`, `response_body_read` (at an offset) and `chunk_read` return bytes written, 0 at the end, streaming a body through a fixed buffer |
 | Exports | `rz_abi_version`, `rz_alloc`, `rz_free`, `rz_configure`, plus `rz_` Phase exports whose set MUST equal `spec.phases` (RZ-CFG-028) |
 | Phase results | `0` CONTINUE, `1` RESPOND after an accepted `response_send`, `2` END_STREAM in `onChunk`; negative means cannot decide, so `failureMode` applies |
-| Capabilities | Each Host Function needs exactly one Capability; the set derived from imports MUST be a subset of `spec.capabilities` (RZ-CFG-028), re-checked with the Phase per call; `ERR_PHASE`, `ERR_BUDGET` and `ERR_DENIED` are sticky: `RZ-PLG-006` |
+| Capabilities | Each Host Function needs exactly one Capability; the set derived from imports MUST be a subset of `spec.capabilities` (RZ-CFG-028), re-checked with the Phase per call; `ERR_PHASE`, `ERR_BUDGET` and `ERR_DENIED` are sticky: `RZ-PLG-006`. Those of a filter are checked per call alone, since its imports name all that its SDK knows |
 | Ambient authority | None: a `wasi_snapshot_preview1` shim maps log, clock and random calls to their Capabilities and fails file and socket calls; ungated, `args_*` and `environ_*` return zero entries and `proc_exit` traps (`RZ-PLG-001`); no outbound calls, timers or shared queues |
 | State Store | One blocking `state_get` or `state_incr` per Plugin Policy per request before commit, a second returning `ERR_BUDGET`; in upstream-leg Phases, later attempts and steps replay the first result for the same Host Function and key without a round trip, parallel steps serializing; `onLog` writes asynchronous; none in `onChunk` |
 | Credentials | Credential headers need `credentials.read` |
 | Keys and secrets | Keys stay in the host: the guest signs, verifies and computes HMACs through handle-based crypto Host Functions, so key bytes never enter guest memory; other secrets reach the guest only as Node-resolved `config` fields passed to `rz_configure` |
 | Evolution | Frozen when it ships; additions are new Host Functions only, each raising an ABI level while `rz_abi_version()` stays 1; anything else needs `ruralz.plugin.v2`, except optional guest JSON fields (OQ-release-versioning-and-compatibility-10) ([versioning](../engineering/04-release-versioning-and-compatibility.md#plugin-abi-versioning)) |
-| proxy-wasm, Planned (M4) | Ruralz adapter with the same host, Capabilities, limits, `RZ-PLG` codes and `failureMode`; a pinned call waits for its instance at most the 1 ms (target) pool wait, else `RZ-PLG-005`; a trap fails every context pinned to that instance, each under its own Policy's `failureMode`; outbound calls, timers and shared queues fail activation (RZ-CFG-028); declaration: OQ-wasm-plugin-system-8 |
+| proxy-wasm | Ruralz adapter with the same host, Capabilities, limits, `RZ-PLG` codes and `failureMode`, for a Plugin with `abi: proxy-wasm`; the marker that the module exports names the version, 0.1.0, 0.2.0 or 0.2.1. A request stays on one instance, where one call runs at a time; a pinned call waits for its instance at most `limits.timeout`, else `RZ-PLG-005`; a trap fails every context pinned to that instance, each under its own Policy's `failureMode`; recycling waits until no request is pinned to the instance, 10 minutes at most (target). An instance has 10 s (target) for its start, which no request waits for. Timers run per instance, at least 100 ms apart (target), and shared data stays on the Node. Outbound calls and shared queues are not served: their functions are linked, since every SDK imports them, and answer that the call failed or that nothing is there, of which the activation warns |
 
-*Figure 1: every Host Function import, native or through the proxy-wasm adapter, passes one Capability gate; WASI imports follow the shim.*
+*Figure 1: every Host Function call, native or through the proxy-wasm adapter, passes one Capability gate; WASI imports follow the shim.*
 
 ```mermaid
 flowchart LR
   pdk["Ruralz PDKs: Rust, Go/TinyGo, TypeScript, C#"]
   guest["Plugin guest: rz_ exports"]
   pw["proxy-wasm filter"]
-  adapter["proxy-wasm adapter, Planned (M4)"]
+  adapter["proxy-wasm adapter"]
   imp["Imports: ruralz.plugin.v1 and WASI shim"]
   online["Online check: imports within spec.capabilities"]
   gate{"Capability granted and Phase valid?"}
@@ -63,7 +63,7 @@ flowchart LR
   rej["RZ-CFG-028: activation fails"]
   sticky["ERR_PHASE, ERR_BUDGET or ERR_DENIED: RZ-PLG-006"]
   pdk --> guest --> imp
-  pw --> adapter --> imp
+  pw --> adapter -->|"each call"| gate
   imp --> online
   online -->|"excess import"| rej
   online -->|"subset"| gate
@@ -97,18 +97,20 @@ sequenceDiagram
 - Good, because authority is visible before a Plugin runs: imports derive Capabilities, the online stage rejects excess, and `ruralz bundle audit` and `ruralz bundle diff` flag grants.
 - Good, because Plugins run in every Phase, `onChunk` included, under built-in Filters' round-trip and `failureMode` rules.
 - Good, because the contract is WASM imports, not Go linkage, so compiled Plugins survive Ruralz and Go upgrades.
-- Bad, because Ruralz maintains four PDKs (Rust, Go/TinyGo, TypeScript and, Planned (M4), C#), the WASI shim and a conformance suite.
+- Good, because the adapter runs filters of the proxy-wasm ABI as they are, each under the root ID that its `Plugin` names, as far as they need no outbound call and no shared queue.
+- Bad, because Ruralz maintains four PDKs (Rust, Go/TinyGo, TypeScript and C#), the WASI shim and a conformance suite.
 - Bad, because no existing binary runs at launch: Extism plugins need rebuilding; proxy-wasm filters wait for the adapter.
-- Bad, because engine-based PDKs need an [import shim](../architecture/05-wasm-plugin-system.md#import-shim) and more memory. A TypeScript Plugin fits the 16 MiB default (hypothesis); a C# one, Planned (M4), may need 64 MiB (hypothesis), with which a `state.*` Plugin gets a parked bound of 12 under the 2 GiB default cap, below the audit threshold of 16 (target), so it needs a 4 GiB cap ([Sizing](../architecture/05-wasm-plugin-system.md#sizing)).
+- Bad, because a PDK that brings a runtime, an engine for TypeScript or .NET's own, needs an [import shim](../architecture/05-wasm-plugin-system.md#import-shim) and more memory. A TypeScript Plugin and a C# one fit the 16 MiB default (hypothesis); a C# one that holds large bodies may need 64 MiB (hypothesis), with which a `state.*` Plugin gets a parked bound of 12 under the 2 GiB default cap, below the audit threshold of 16 (target), so it needs a 4 GiB cap ([Sizing](../architecture/05-wasm-plugin-system.md#sizing)).
 - Bad, because Plugins cannot call out (OQ-wasm-plugin-system-5) or use key bytes: keys stay behind handles, which limit Plugins to the host's sign, verify and HMAC operations.
 - Bad, because an Upstream-scoped Plugin gets one State Store result per request: retries and steps replay it, another key returns `ERR_BUDGET`, and parallel `aggregate` steps wait on the first call.
 - Bad, because once v1 ships, an ABI mistake costs `ruralz.plugin.v2`, served beside v1 for 4 minor releases (target).
-- Bad, because the adapter pins each request to the instance holding its stream state: up to 1,000 contexts (target) share its serialized calls and traps, with recycling and fault radius open (OQ-wasm-plugin-system-17).
+- Bad, because the adapter pins each request to the instance holding its stream state: up to 1,000 contexts (target) share its serialized calls and traps, and an instance outlives its share of calls by its longest request.
+- Bad, because a grant that a filter lacks shows only when it runs: the call fails with `RZ-PLG-006`, and no activation is refused for it.
 
 ### Confirmation
 
 - **Plugin ABI conformance suite** in the PR pipeline's `integration` job, on `ruralzd`, `ruralz plugin test` and every Ruralz PDK ([Conformance suites](../engineering/03-testing-and-quality-strategy.md#conformance-suites)): Host Function, encoding and WASI tables; denied Capabilities; `request.headers.read` alone cannot read `authorization`; key handles work while no key byte reaches guest memory; sticky errors yield `RZ-PLG-006`; a body above `limits.memoryBytes` is read in fixed-size chunks without `RZ-PLG-003`; an Upstream-scoped `state.read` Plugin gets no `RZ-PLG-006` with one retry or two `aggregate` steps.
-- **Adapter conformance**, Planned (M4): the suite plus a proxy-wasm filter corpus; a trapping context leaves other instances' contexts unaffected, and pinned waits respect the 1 ms bound (target).
+- **Adapter conformance**: guests written by hand that call every host function and have every callback of each version, with every Capability denied and every limit reached, and a [corpus of filters](../engineering/03-testing-and-quality-strategy.md#conformance-suites) written against the published Rust SDK; a trapping context leaves other instances' contexts unaffected, and a request waits for its busy instance up to `limits.timeout`, a new one 1 ms (target).
 - **Online Plugin check**: `ruralz bundle build`, `ruralz bundle validate --online`, ingest and activation reject artifacts disagreeing with `Plugin.spec` (RZ-CFG-028).
 - **Host Function fuzzing**: out-of-bounds pointers and lengths trap the guest, never the host ([Fuzzing](../engineering/03-testing-and-quality-strategy.md#fuzzing)).
 - **Amendment trigger**: a pull request that adds an ambient import or a Host Function without exactly one Capability, changes a result code, Phase result, memory convention or required export, or accepts another `abi` value MUST amend this ADR or open `ruralz.plugin.v2`.
@@ -137,5 +139,5 @@ sequenceDiagram
 
 - Owning document: [WASM plugin system](../architecture/05-wasm-plugin-system.md).
 - Related decisions: [ADR-0001](0001-implementation-language-go.md), [ADR-0019](0019-expressions-authorization-comprehension-stop.md) and [ADR-0017](0017-artifact-signing.md).
-- Open questions: OQ-wasm-plugin-system-8 (adapter declaration, blocking Planned (M4); first measure SDK-built filters' import sets), -13 (ABI levels in Rollouts), -17 (adapter recycling and fault radius) and OQ-release-versioning-and-compatibility-10.
+- Open questions: OQ-wasm-plugin-system-13 (ABI levels in Rollouts) and OQ-release-versioning-and-compatibility-10.
 - Revisit if proxy-wasm gains a capability model and a maintained pure-Go host; admitting outbound calls would add Host Functions within v1, plus a Policy-declared timeout and `failureMode` (pack section 8.7 rule 6) that the Configuration model does not define yet (OQ-wasm-plugin-system-5).

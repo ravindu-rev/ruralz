@@ -58,8 +58,8 @@ func TestRunVersions(t *testing.T) {
 		}
 	}
 	// A marker the release has reached is refused in every version.
-	reached, refusal := marked(t)
-	if err := run(sourceDir(beta), out, "", "", reached); err == nil || !strings.Contains(err.Error(), refusal) {
+	marked, reached, refusal := markedCopy(t, beta)
+	if err := run(marked, out, "", "", reached); err == nil || !strings.Contains(err.Error(), refusal) {
 		t.Errorf("a release that has reached a marker: err = %v, want %q", err, refusal)
 	}
 }
@@ -126,8 +126,8 @@ func TestRunErrors(t *testing.T) {
 	// A release that has reached a marker's milestone refuses the marker
 	// and writes nothing, the schema views and the definitions included.
 	out, late, manifests := filepath.Join(t.TempDir(), "schema"), t.TempDir(), filepath.Join(t.TempDir(), "crds")
-	reached, refusal := marked(t)
-	if err := run(pkgDir, out, late, manifests, reached); err == nil || !strings.Contains(err.Error(), refusal) {
+	marked, reached, refusal := markedCopy(t, v1alpha1Version())
+	if err := run(marked, out, late, manifests, reached); err == nil || !strings.Contains(err.Error(), refusal) {
 		t.Errorf("a release that has reached a marker: err = %v, want %q", err, refusal)
 	}
 	for _, p := range []string{out, filepath.Join(late, plannedFile), manifests} {

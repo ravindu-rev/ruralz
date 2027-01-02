@@ -217,6 +217,20 @@ func Kinds(tb testing.TB) []Kind {
 	return f.Kinds()
 }
 
+// NeedContainers is for a suite whose servers are images of its own. It skips
+// tb when EnvStateStore leaves the container flavor out, and fails it when the
+// value is invalid.
+func NeedContainers(tb testing.TB) {
+	tb.Helper()
+	f, err := ParseFlavor(os.Getenv(EnvStateStore))
+	if err != nil {
+		tb.Fatal(err)
+	}
+	if f&FlavorContainer == 0 {
+		tb.Skipf("%s does not select the container flavor; set it to container (Docker) to run this suite", EnvStateStore)
+	}
+}
+
 // host is what the gates read from the machine.
 type host struct {
 	getenv   func(string) string

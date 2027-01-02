@@ -17,8 +17,9 @@ import (
 )
 
 // TestReverseRetries: retryOn has the call as its request, which is a POST unless it came
-// as a Connect GET, and the response of the API with its own HTTP status. Every attempt
-// carries the same request
+// as a Connect GET, and the response of the API with its own HTTP status. By default a POST
+// goes out again by the level of its method, which these have not (TestRepeatedCalls).
+// Every attempt carries the same request
 // (docs/architecture/09-traffic-management-and-resilience.md "Retries").
 func TestReverseRetries(t *testing.T) {
 	var got notes

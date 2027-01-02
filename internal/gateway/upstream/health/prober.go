@@ -8,6 +8,7 @@ import (
 	"container/heap"
 	"context"
 	"errors"
+	"log/slog"
 	"math"
 	"math/bits"
 	"math/rand/v2"
@@ -17,6 +18,8 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -64,6 +67,8 @@ type ProberConfig struct {
 	Status emit.NodeStatus
 	// MaxSlots caps the probe slots; 0 means MaxProbeSlots.
 	MaxSlots int
+	// Log has the stack of a probe that panicked; nil logs nothing.
+	Log *slog.Logger
 }
 
 // Prober runs the active checks of every attached Upstream on the Node.
@@ -75,6 +80,7 @@ type Prober struct {
 	rnd      rand.Source
 	status   emit.NodeStatus
 	maxSlots int
+	log      *slog.Logger
 	wake     chan struct{}
 	running  atomic.Bool
 
@@ -115,6 +121,7 @@ func NewProber(cfg ProberConfig) *Prober {
 		rnd:      cfg.Rand,
 		status:   cfg.Status,
 		maxSlots: cfg.MaxSlots,
+		log:      cfg.Log,
 		wake:     make(chan struct{}, 1),
 		atts:     map[*Tracker]*attachment{},
 	}
@@ -127,6 +134,9 @@ func NewProber(cfg ProberConfig) *Prober {
 	}
 	if p.maxSlots <= 0 {
 		p.maxSlots = MaxProbeSlots
+	}
+	if p.log == nil {
+		p.log = slog.New(slog.DiscardHandler)
 	}
 	return p
 }
@@ -191,8 +201,8 @@ func (p *Prober) Run(ctx context.Context) {
 	defer p.running.Store(false)
 	defer p.setDegraded(false)
 	p.resetSchedule()
-	var wg sync.WaitGroup
-	defer wg.Wait()
+	probes, ctx := goroutine.NewGroup(ctx)
+	defer probes.Stop()
 	var h entryHeap
 	var timer clock.Timer
 	defer func() {
@@ -203,7 +213,7 @@ func (p *Prober) Run(ctx context.Context) {
 	for {
 		now := p.elapsed()
 		p.sync(now, &h)
-		p.launch(ctx, now, &h, &wg)
+		p.launch(ctx, now, &h, probes)
 		p.evaluate(now)
 		next, armed := int64(0), len(h) > 0
 		if armed {
@@ -288,7 +298,7 @@ func (p *Prober) sync(now int64, h *entryHeap) {
 
 // launch starts every probe due by now that finds a slot, skips the others
 // and reschedules each Endpoint interval ±10% later.
-func (p *Prober) launch(ctx context.Context, now int64, h *entryHeap, wg *sync.WaitGroup) {
+func (p *Prober) launch(ctx context.Context, now int64, h *entryHeap, probes *goroutine.Group) {
 	for len(*h) > 0 && (*h)[0].due <= now {
 		en := heap.Pop(h).(entry) //nolint:forcetypeassert // entryHeap holds entries only.
 		a, e := en.att, en.ep
@@ -315,7 +325,7 @@ func (p *Prober) launch(ctx context.Context, now int64, h *entryHeap, wg *sync.W
 		p.win.add(now, false)
 		p.probes.Add(1)
 		pol := *act
-		wg.Go(func() {
+		probes.Go(func() {
 			defer func() {
 				e.probing.Store(false)
 				p.inUse.Add(-1)
@@ -340,14 +350,22 @@ func (p *Prober) acquire() bool {
 
 // probeOnce runs one probe bounded by the policy timeout on the Prober's
 // clock and records its verdict: a status from 200 to 399 within the
-// timeout succeeds. A probe cut short by the Prober stopping records
-// nothing.
+// timeout succeeds, and one that panics has failed
+// (docs/architecture/03-data-plane.md "Goroutines"). A probe cut short by the
+// Prober stopping records nothing.
 func (p *Prober) probeOnce(ctx context.Context, a *attachment, e *endpoint, act ActivePolicy) {
 	pctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	tm := p.clk.AfterFunc(act.Timeout, func() { cancel(ErrProbeTimeout) })
-	status, err := a.probe(pctx, Probe{Upstream: a.t.upstream, Endpoint: e.identity, Path: act.Path, Service: act.Service})
+	var status int
+	err := goroutine.Try(func() (err error) {
+		status, err = a.probe(pctx, Probe{Upstream: a.t.upstream, Endpoint: e.identity, Path: act.Path, Service: act.Service})
+		return err
+	})
 	timedOut := !tm.Stop()
+	if stack := faultlog.Of(err); stack != nil {
+		p.log.ErrorContext(ctx, "health check panic recovered", append([]any{catalog.KeyUpstream, a.t.upstream, catalog.KeyError, err}, stack...)...)
+	}
 	if ctx.Err() != nil {
 		return
 	}

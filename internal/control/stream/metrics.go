@@ -33,13 +33,15 @@ const (
 type meters struct {
 	accepted, reconnected, aggregates emit.Counter
 	enrollments                       map[string]emit.Counter
-	nacks                             *aggregate.Named
+	// ofRelays counts what the leader dropped of regional relays, by kind.
+	ofRelays map[string]emit.Counter
+	nacks    *aggregate.Named
 }
 
 // newMeters resolves the handles. The registry reads s's gauges at each
 // collection.
 func newMeters(reg *aggregate.Registry, s *Service) (*meters, error) {
-	m := &meters{enrollments: map[string]emit.Counter{}}
+	m := &meters{enrollments: map[string]emit.Counter{}, ofRelays: map[string]emit.Counter{}}
 	var err error
 	if m.accepted, err = reg.Counter(catalog.ControlStreamReconnectsTotal, "accepted"); err != nil {
 		return nil, fmt.Errorf("stream: %w", err)
@@ -52,6 +54,11 @@ func newMeters(reg *aggregate.Registry, s *Service) (*meters, error) {
 	}
 	for _, result := range []string{resultIssued, resultRejected, resultRevoked} {
 		if m.enrollments[result], err = reg.Counter(catalog.ControlEnrollmentsTotal, result); err != nil {
+			return nil, fmt.Errorf("stream: %w", err)
+		}
+	}
+	for _, kind := range catalog.FeedDropKinds() {
+		if m.ofRelays[kind], err = reg.Counter(catalog.ControlFeedDroppedTotal, kind); err != nil {
 			return nil, fmt.Errorf("stream: %w", err)
 		}
 	}
@@ -91,6 +98,10 @@ func (m *meters) shed()     { m.reconnected.Add(0, 1) }
 
 // dropped counts a heartbeat aggregate that reached no leader.
 func (m *meters) dropped() { m.aggregates.Add(0, 1) }
+
+// dropOfRelay counts a thing of a kind that the leader did not take from a
+// regional relay.
+func (m *meters) dropOfRelay(kind string) { m.ofRelays[kind].Add(0, 1) }
 
 // enrolled counts n enrollments that ended with a result.
 func (m *meters) enrolled(result string, n uint64) { m.enrollments[result].Add(0, n) }

@@ -1,0 +1,47 @@
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: both}
+spec:
+  match: {topic: "orders.{event}"}
+  eventSources: [orders]
+  listeners: [devices]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: without-topic}
+spec:
+  match: {path: {prefix: /without-topic}}
+  eventSources: [orders]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: over-http}
+spec:
+  match: {topic: "devices/{device}/alerts"}
+  listeners: [devices, http, https]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: from-devices}
+spec:
+  match: {path: {prefix: /from-devices}}
+  listeners: [devices, http, devices-tls]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: on-one}
+spec:
+  match: {topic: "devices/{device}/state"}
+  listeners: [devices-tls]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: on-every-one}
+spec:
+  match: {topic: "devices/{device}/telemetry"}
+  upstreams: [{name: orders}]

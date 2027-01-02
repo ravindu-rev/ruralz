@@ -1,0 +1,71 @@
+Bedrock InvokeModel generate, model "assistant", stream false, usage chunk false
+cap 4000, choices 1, cache key "" false, extended cache false, 4 markers
+approximate true
+tool function "look_up" at tools[0]
+tool server "bash_20250124" at tools[1]
+tool server "computer_20250124" at tools[2]
+tool server "tool_search_tool_regex_20251119" at tools[3]
+stored ID returned "msg_bdrk_1" at diagnostics.previous_message_id
+stored ID foreign "file_1" at messages[1].content[4].source.file_id
+stored ID foreign "profile_1" at user_profile_id
+-1.0  reference (by-reference) diagnostics at diagnostics.previous_message_id
+0.0 user text text at messages[0].content
+	text "Hello there"
+1.0 user text text at messages[1].content[0].text
+	text "Say <amazon-bedrock-guardrails-guardContent_xyz1>what is in these files</amazon-bedrock-guardrails-guardContent_xyz1>"
+1.1 user media (inline-media) image at messages[1].content[1].source.data
+1.2 user text title at messages[1].content[2].title, a source
+	text "Report"
+1.3 user text context at messages[1].content[2].context, a source
+	text "From the archive"
+1.4 user text document at messages[1].content[2].source.data, a source
+	text "It rains in Bergen."
+1.5 user media (inline-media) document at messages[1].content[3].source.data
+1.6 user reference (by-reference) image at messages[1].content[4].source
+1.7 user text source at messages[1].content[5].source, a source
+	text "https://example.com/a b"
+1.8 user text title at messages[1].content[5].title, a source
+	text "A page"
+1.9 user text text at messages[1].content[5].content[0].text, a source
+	text "It snows in Oslo."
+2.0 assistant reasoning thinking at messages[2].content[0].thinking
+	text "They want the weather."
+2.1 assistant reference (by-reference) redacted_thinking at messages[2].content[1]
+2.2 assistant tool call tool_use at messages[2].content[2].input, id "toolu_bdrk_1", name "look_up"
+	text "toolu_bdrk_1"
+	text "look_up"
+	name "city"
+	text "Oslo"
+	name "days"
+	number "3"
+3.0 user tool result text at messages[3].content[0].content[0].text, id "toolu_bdrk_1"
+	text "7 degrees"
+3.1 user reference (by-reference) tool_reference at messages[3].content[0].content[1], id "toolu_bdrk_1"
+3.2 user tool result tool_result, id "toolu_bdrk_1"
+	text "toolu_bdrk_1"
+-1.1  schema json_schema at output_config.format.schema
+	name "type"
+	text "object"
+	name "properties"
+	name "files"
+	name "type"
+	text "integer"
+-1.2 system text text at system[0].text
+	text "Answer in one sentence."
+-1.3  tool definition tool at tools[0]
+	text "look_up"
+	text "Weather of a city"
+	name "type"
+	text "object"
+	name "properties"
+	name "city"
+	name "type"
+	text "string"
+-1.4  reference (by-reference) user_profile_id at user_profile_id
+-1.5  other text exclude_tools at context_management.edits[0].exclude_tools[0]
+	text "look up"
+-1.6  other text stop_sequences at stop_sequences
+	name "stop_sequences"
+	text "END OF"
+-1.7  other text name at tool_choice.name
+	text "look_up"

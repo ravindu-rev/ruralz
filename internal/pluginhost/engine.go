@@ -20,6 +20,8 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -127,6 +129,21 @@ type Engine struct {
 	compile   chan struct{}
 	abandoned int
 
+	// shared is what the filters of each Plugin artifact share, held by their
+	// pools, and builds counts the Builds of filters. filters are the goroutines
+	// that work for them beside the requests, among them those of the instances
+	// that start, which starts holds; none begins once ended is set. They hear of a
+	// panic in the function of a timer too.
+	shared  map[sharedKey]*pwShared
+	builds  int64
+	filters goroutine.Group
+	starts  map[*pwStarting]struct{}
+	ended   bool
+
+	// turns, under a mutex of its own, says when an instance of a filter may
+	// start.
+	turns pwTurns
+
 	// work queues pools for the pool manager.
 	work chan *pool
 	// checks are the compiled configSchemas by their canonical bytes' hash,
@@ -149,6 +166,8 @@ func NewEngine(o Options) *Engine {
 		measure: o.Measure, compileIn: o.compileIn,
 		digests: map[revision.Digest]*digestEntry{},
 		pools:   map[poolKey]*pool{},
+		shared:  map[sharedKey]*pwShared{},
+		starts:  map[*pwStarting]struct{}{},
 		checks:  map[[32]byte]*configCheck{},
 		compile: make(chan struct{}, 1),
 		nodeCap: DefaultNodeCap,
@@ -165,6 +184,7 @@ func NewEngine(o Options) *Engine {
 	if e.procs <= 0 {
 		e.procs = runtime.GOMAXPROCS(0)
 	}
+	e.turns.free = e.managerWorkers()
 	if o.MemLimit == nil {
 		o.MemLimit = goMemLimit
 	}
@@ -205,16 +225,42 @@ func (e *Engine) managerWorkers() int { return max(1, e.procs/2) }
 func (e *Engine) compileWorkers() int { return max(1, e.procs/4) }
 
 // Run serves the pool manager until ctx is done, and returns once its
-// workers exited and every pool closed.
+// workers exited, every pool closed, and the timers and the starts of their
+// filters ended.
+//
+// A panic of a worker, or of one that works for filters, goes on in Run once the
+// workers have ended (docs/architecture/03-data-plane.md "Goroutines"). The pools
+// then stay open for the requests in flight, for which a Drain waits.
 func (e *Engine) Run(ctx context.Context) error {
-	var wg sync.WaitGroup
-	for range e.managerWorkers() {
-		wg.Go(func() { e.manage(ctx) })
-	}
-	<-ctx.Done()
-	wg.Wait()
+	e.serve(ctx)
 	e.closeAll(ctx)
+	e.mu.Lock()
+	e.ended = true
+	e.mu.Unlock()
+	e.endStarts(nil)
+	e.filters.Wait()
 	return nil
+}
+
+// serve is the pool manager until ctx is done.
+func (e *Engine) serve(ctx context.Context) {
+	workers, ctx := goroutine.NewGroup(ctx)
+	defer workers.Wait()
+	for range e.managerWorkers() {
+		workers.Go(func() { e.manage(ctx) })
+	}
+	workers.Go(func() { e.filters.Watch(ctx) })
+}
+
+// goFilter runs f, which works for filters beside the requests, on a goroutine
+// that Run waits for. It is false, and f does not run, once Run is at its end.
+func (e *Engine) goFilter(f func()) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.ended {
+		e.filters.Go(f)
+	}
+	return !e.ended
 }
 
 // manage is one pool manager worker: it fills queued pools.
@@ -226,13 +272,6 @@ func (e *Engine) manage(ctx context.Context) {
 		case p := <-e.work:
 			p.fill(ctx)
 		}
-	}
-}
-
-// randomBytes fills b from the host random source.
-func (e *Engine) randomBytes(b []byte) {
-	if _, err := io.ReadFull(e.rand, b); err != nil {
-		panic(fmt.Errorf("pluginhost: host random source: %w", err))
 	}
 }
 
@@ -364,21 +403,18 @@ func (e *Engine) compileOnce(ctx context.Context, d *digestEntry) (*runtimeEntry
 	// The runtime outlives the activation that compiles it, and an
 	// abandoned compile outlives the attempt: neither ends with ctx.
 	bg := context.WithoutCancel(ctx)
+	info, err := readModule(d.bin)
+	if err != nil {
+		return nil, fail(CodeCompile, "Plugin artifact %s does not compile: %w", d.digest, err)
+	}
 	rt := wazero.NewRuntimeWithConfig(bg, runtimeConfig(d.cache))
-	if err := instantiateHost(bg, rt); err != nil {
+	if err := instantiateHost(bg, rt, info); err != nil {
 		_ = rt.Close(bg)
 		return nil, fmt.Errorf("pluginhost: host modules: %w", err)
 	}
 	cctx, cancel := context.WithCancel(experimental.WithCompilationWorkers(bg, e.compileWorkers()))
-	type result struct {
-		cm  wazero.CompiledModule
-		err error
-	}
-	done := make(chan result, 1)
-	go func() {
-		cm, err := e.compileIn(cctx, rt, d.bin)
-		done <- result{cm, err}
-	}()
+	done := make(chan compileResult, 1)
+	go e.compileArtifact(cctx, rt, d, done)
 	timer := e.clk.NewTimer(coldCompileTimeout)
 	defer timer.Stop()
 	var stopped error
@@ -410,22 +446,52 @@ func (e *Engine) compileOnce(ctx context.Context, d *digestEntry) (*runtimeEntry
 	keepSlot := !abandon
 	held = !keepSlot
 	e.hold(d) // the caller lets go of the digest before the compile ends
-	go func() {
-		r := <-done
-		if r.cm != nil {
-			_ = r.cm.Close(bg)
-		}
-		_ = rt.Close(bg)
-		e.drop(bg, d)
+	go e.endAbandoned(bg, rt, d, done, keepSlot)
+	return nil, stopped
+}
+
+// compileResult is what a compile on a goroutine of its own came to.
+type compileResult struct {
+	cm  wazero.CompiledModule
+	err error
+}
+
+// compileArtifact compiles d in rt and gives the result to done, which has room for it.
+// An artifact on which the compiler panics does not compile, and the log has the panic.
+func (e *Engine) compileArtifact(ctx context.Context, rt wazero.Runtime, d *digestEntry, done chan<- compileResult) {
+	var r compileResult
+	defer func() { done <- r }()
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		r.err = f.Err()
+		e.compileBroke(ctx, d, f)
+	})
+	r.cm, r.err = e.compileIn(ctx, rt, d.bin)
+}
+
+// endAbandoned closes what an abandoned compile of d in rt made, once that has ended, and
+// gives back its place among those that run: the compile slot when it kept that. Nobody
+// waits for it, so a panic in there is for the log.
+func (e *Engine) endAbandoned(ctx context.Context, rt wazero.Runtime, d *digestEntry, done <-chan compileResult, keepSlot bool) {
+	defer goroutine.Catch(func(f goroutine.Fault) { e.compileBroke(ctx, d, f) })
+	defer func() {
 		if keepSlot {
 			<-e.compile
 			return
 		}
 		e.mu.Lock()
+		defer e.mu.Unlock()
 		e.abandoned--
-		e.mu.Unlock()
 	}()
-	return nil, stopped
+	defer e.drop(ctx, d)
+	defer func() { _ = rt.Close(ctx) }()
+	if r := <-done; r.cm != nil {
+		_ = r.cm.Close(ctx)
+	}
+}
+
+// compileBroke logs a panic in a compile of d, or at the end of an abandoned one.
+func (e *Engine) compileBroke(ctx context.Context, d *digestEntry, f goroutine.Fault) {
+	e.log.ErrorContext(ctx, "plugin compile panic recovered", append([]any{catalog.KeyDigest, d.digest.String()}, faultlog.Attrs(f)...)...)
 }
 
 // clip shortens another component's error text for a diagnostic (512

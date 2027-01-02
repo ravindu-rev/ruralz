@@ -1,0 +1,22 @@
+[
+  {
+    "phase": "onRequestHeaders",
+    "leg": "client",
+    "policy": "shop-cache",
+    "type": "cache",
+    "filterClass": "cache",
+    "slot": "cache",
+    "from": "Route",
+    "reason": "slot cache"
+  },
+  {
+    "phase": "onResponse",
+    "leg": "client",
+    "policy": "shop-cache",
+    "type": "cache",
+    "filterClass": "cache",
+    "slot": "cache",
+    "from": "Route",
+    "reason": "slot cache"
+  }
+]

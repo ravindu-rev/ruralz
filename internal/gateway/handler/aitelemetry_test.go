@@ -157,13 +157,26 @@ func spokenIn(t *testing.T, messages string) string {
 	return text
 }
 
-// answeredWith returns what the model says in body, a completion of OpenAI or a message of
-// Anthropic, or a stream of one as far as the client has got it.
+// answeredWith returns what the model says in body, a completion or a response of OpenAI or a
+// message of Anthropic, or a stream of one as far as the client has got it.
 func answeredWith(body string) string {
 	type message struct{ Content string }
 	type block struct{ Text string }
 	text := ""
 	read := func(document string) {
+		var r struct {
+			Object, Type, Delta string
+			Output              []struct{ Content []block }
+		}
+		if json.Unmarshal([]byte(document), &r) == nil && (r.Object == "response" || r.Type == "response.output_text.delta") {
+			text += r.Delta
+			for _, item := range r.Output {
+				for _, b := range item.Content {
+					text += b.Text
+				}
+			}
+			return
+		}
 		var c struct {
 			Choices []struct{ Message, Delta message }
 			Content []block
@@ -916,6 +929,8 @@ func TestTextBehindGuardrails(t *testing.T) {
 	}{
 		{"façade", v1alpha1.AISurfaceOpenAI, v1alpha1.AIDialectOpenAI, "/v1/chat/completions"},
 		{"façade of another API", v1alpha1.AISurfaceOpenAI, v1alpha1.AIDialectAnthropic, "/v1/chat/completions"},
+		{"façade, Responses", v1alpha1.AISurfaceOpenAI, v1alpha1.AIDialectOpenAI, "/v1/responses"},
+		{"façade of another API, Responses", v1alpha1.AISurfaceOpenAI, v1alpha1.AIDialectAnthropic, "/v1/responses"},
 		{"native API", v1alpha1.AISurfaceNative, v1alpha1.AIDialectAnthropic, "/v1/messages"},
 	} {
 		for _, tt := range []struct {
@@ -944,7 +959,11 @@ func TestTextBehindGuardrails(t *testing.T) {
 				n.serve(aiModel("chat", "captureContent: true, limits: {maxOutputTokens: 40}", "acme"), aiUpstream(surface.surface, "", "chat"), aiRoute("", "guard"),
 					document("Policy", "guard", `{type: ai.guardrail, config: {action: `+tt.action+`, streaming: `+tt.streaming+`, detectors: [{name: keys, pattern: "sk-live-[0-9]{4}"}]}}`))
 				tapped := subscribe(t, n.kit)
-				r := n.chatRequest(fmt.Sprintf(`{"model":"chat","max_tokens":40,"stream":%v,"messages":[{"role":"user","content":%q}]}`, tt.stream, tt.prompt), "Anthropic-Version", "2023-06-01")
+				body := `{"model":"chat","max_tokens":40,"stream":%v,"messages":[{"role":"user","content":%q}]}`
+				if surface.path == "/v1/responses" {
+					body = `{"model":"chat","stream":%v,"input":%q}`
+				}
+				r := n.chatRequest(fmt.Sprintf(body, tt.stream, tt.prompt), "Anthropic-Version", "2023-06-01")
 				r.URL.Path = surface.path
 				res := n.do(r)
 				rec := n.record()

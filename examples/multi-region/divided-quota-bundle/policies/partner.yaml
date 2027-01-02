@@ -1,0 +1,16 @@
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata: {name: apikey-partner}
+spec:
+  type: auth.api-key
+  config: {header: x-api-key}           # names the Consumer
+---
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata: {name: token-budget-partner}
+spec:
+  type: ai.token-budget
+  failureMode: closed
+  stateStoreTimeout: 30ms
+  config:
+    consumerQuota: daily-tokens         # the Consumer quota with unit tokens

@@ -476,6 +476,39 @@ func TestBootstrap(t *testing.T) {
 	}
 }
 
+// TestIsStoredBootstrap: a replica that wrote a bootstrap credential finds out
+// whether the Control Store holds that one, another or none, whether or not it
+// still admits.
+func TestIsStoredBootstrap(t *testing.T) {
+	r := newRig(t)
+	ours, err := NewBootstrapCredential(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	theirs, err := NewBootstrapCredential(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect := func(when, cred string, wantStored, wantSame bool) {
+		t.Helper()
+		if stored, same, err := r.d.IsStoredBootstrap(cred); err != nil || stored != wantStored || same != wantSame {
+			t.Errorf("IsStoredBootstrap %s = %v, %v, %v, want %v, %v", when, stored, same, err, wantStored, wantSame)
+		}
+	}
+	expect("before one is stored", ours, false, false)
+	if err := r.d.CreateBootstrap(t.Context(), theirs, admin()); err != nil {
+		t.Fatal(err)
+	}
+	// A second one is without effect, and no error.
+	if err := r.d.CreateBootstrap(t.Context(), ours, admin()); err != nil {
+		t.Fatal(err)
+	}
+	expect("of the one that is not stored", ours, true, false)
+	expect("of the stored one", theirs, true, true)
+	r.clk.Advance(BootstrapLifetime)
+	expect("of the stored one after its end", theirs, true, true)
+}
+
 // TestRoles: inclusion and scope coverage.
 func TestRoles(t *testing.T) {
 	for _, tc := range []struct {

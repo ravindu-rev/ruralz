@@ -83,6 +83,36 @@ func TestEnrollLockout(t *testing.T) {
 	}
 }
 
+// TestEnrollLimitsPerSource: the rate and the lockout of Enroll count all
+// addresses of one /64 of IPv6 as one source, an IPv4 address and its IPv6
+// notation too, and each link-local address as one of its own.
+func TestEnrollLimitsPerSource(t *testing.T) {
+	for _, tt := range []struct {
+		name, a, b string
+		one        bool
+	}{
+		{"two addresses of one /64", "[2001:db8:1:2::1]:50001", "[2001:db8:1:2:a:b:c:d]:50002", true},
+		{"two /64s", "[2001:db8:1:2::1]:50001", "[2001:db8:1:3::1]:50001", false},
+		{"an IPv4 address in both notations", "192.0.2.7:50001", "[::ffff:192.0.2.7]:50002", true},
+		{"two hosts of one link", "[fe80::1%eth0]:50001", "[fe80::2%eth0]:50001", false},
+	} {
+		l := newEnrollLimits(clocktest.New(testStart()))
+		a, b := keyOf(tt.a, prod), keyOf(tt.b, prod)
+		for range enrollBurst {
+			l.take(a)
+		}
+		if _, ok := l.take(b); ok == tt.one {
+			t.Errorf("%s: after the burst of the first, a request of the second is admitted: %v", tt.name, ok)
+		}
+		for range lockFailures {
+			l.fail(a)
+		}
+		if got := l.locked(b) > 0; got != tt.one {
+			t.Errorf("%s: the lock of the first is that of the second: %v", tt.name, got)
+		}
+	}
+}
+
 // TestEnrollSourcesAreBounded: past maxSources, sources that would start
 // anew are forgotten first, and the ones past it share one key, so a sender
 // of many addresses cannot grow the table.
@@ -93,7 +123,7 @@ func TestEnrollSourcesAreBounded(t *testing.T) {
 	for range lockFailures {
 		l.fail(locked)
 	}
-	address := func(i int) sourceKey { return keyOf(fmt.Sprintf("[2001:db8::%x]:443", i), prod) }
+	address := func(i int) sourceKey { return keyOf(fmt.Sprintf("[2001:db8:0:%x::1]:443", i), prod) }
 	for i := range maxSources + 50 {
 		l.take(address(i))
 	}
@@ -123,9 +153,15 @@ func TestOpenRate(t *testing.T) {
 	clk := clocktest.New(testStart())
 	l := newOpenLimits(clk)
 	for i := range openBurst {
+		if !l.open() {
+			t.Fatalf("stream %d would be shed", i)
+		}
 		if d, ok := l.take(); !ok {
 			t.Fatalf("stream %d is shed for %s", i, d)
 		}
+	}
+	if l.open() {
+		t.Error("a stream past the burst would be admitted")
 	}
 	last := time.Duration(0)
 	shed := 0
@@ -148,6 +184,9 @@ func TestOpenRate(t *testing.T) {
 	}
 	clk.Advance(time.Second)
 	for i := range openRate {
+		if !l.open() {
+			t.Fatalf("stream %d a second later would be shed", i)
+		}
 		if _, ok := l.take(); !ok {
 			t.Fatalf("stream %d a second later is shed", i)
 		}

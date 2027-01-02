@@ -5,6 +5,9 @@ package main
 
 import (
 	"bytes"
+	"cmp"
+	"crypto/sha512"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -24,7 +27,8 @@ import (
 )
 
 // pdkFixture is a repository whose commit holds the PDKs with their legal
-// files, the crate cargo packages of it and the package npm packs of it.
+// files, the crate cargo packages of it, the package npm packs of it and the
+// one pack-nuget writes of it.
 type pdkFixture struct {
 	pdkRepo
 	commit string
@@ -34,6 +38,10 @@ type pdkFixture struct {
 	prefix string
 	// npm are the members of the npm package below package/.
 	npm map[string]string
+	// nuget are the members of the C# PDK's package, and pinned the content
+	// hash that ruralz plugin init pins: that of the package when empty.
+	nuget  map[string]string
+	pinned string
 }
 
 const (
@@ -47,7 +55,7 @@ func newPDKFixture(t *testing.T) *pdkFixture {
 	fx := &pdkFixture{pdkRepo: pdkRepo{newRepo(t)}, prefix: "ruralz-pdk-1.0.0/"}
 	fx.write("LICENSE", pdkLicenseText)
 	fx.write("NOTICE", pdkNoticeText)
-	fx.write(".gitignore", "/sdk/rust/target/\n/sdk/typescript/dist/\n")
+	fx.write(".gitignore", "/sdk/rust/target/\n/sdk/typescript/dist/\n/sdk/dotnet/bin/\n")
 	fx.goPDK("1.0.0", goPDKModule)
 	fx.write("sdk/go/pdk/pdk.go", "package pdk\n")
 	fx.write("sdk/go/pdk/pdk_test.go", "package pdk\n")
@@ -66,7 +74,20 @@ func newPDKFixture(t *testing.T) *pdkFixture {
 	fx.write("sdk/Cargo.toml", "[workspace]\nmembers = [\"typescript/engine\"]\n")
 	fx.write("sdk/Cargo.lock", "version = 4\n")
 	fx.write("sdk/typescript/dist/old.js", "ignored\n")
-	for dir, title := range map[string]string{"sdk/go/": goPDKModule, "sdk/rust/": "ruralz-pdk 1.0.0", "sdk/typescript/": "@ruralz/pdk 1.0.0"} {
+	fx.csharpPDK("1.0.0", false)
+	for name, text := range map[string]string{
+		"Directory.Build.targets": "<Project />\n", "global.json": "{}\n", "nuget.config": "<configuration />\n", "README.md": "# Ruralz.Pdk\n",
+		"Ruralz.Pdk.nuspec": pdkNuspec, "build/Ruralz.Pdk.props": "<Project />\n", "build/Ruralz.Pdk.targets": "<Project></Project>\n", "build/pdk.c": "int a;\n",
+		"src/Ruralz.Pdk/Host.cs": "class Host;\n", "test/HostTests.cs": "class HostTests;\n",
+		"bin/out/Ruralz.Pdk/Release/net10.0/Ruralz.Pdk.dll":                       "MZ library",
+		"bin/out/Ruralz.Pdk/Release/net10.0/Ruralz.Pdk.xml":                       "<doc>\r\n</doc>\r\n",
+		"bin/out/Ruralz.Pdk.Generators/Release/net10.0/Ruralz.Pdk.Generators.dll": "MZ generators",
+	} {
+		fx.write("sdk/dotnet/"+name, text)
+	}
+	for dir, title := range map[string]string{
+		"sdk/go/": goPDKModule, "sdk/rust/": "ruralz-pdk 1.0.0", "sdk/typescript/": "@ruralz/pdk 1.0.0", "sdk/dotnet/": "Ruralz.Pdk 1.0.0",
+	} {
 		fx.write(dir+"LICENSE", pdkLicenseText)
 		fx.write(dir+"NOTICE", pdkNoticeText)
 		fx.write(dir+"THIRD_PARTY_LICENSES", "THIRD_PARTY_LICENSES for "+title+"\n")
@@ -94,8 +115,56 @@ func newPDKFixture(t *testing.T) *pdkFixture {
 		"dist/abi/index.d.ts":  "export declare const OK = 0;\n",
 		"dist/engine.wasm":     string(testEngine(ht.NewGuest("clock_now"), "_initialize")),
 	}
+	fx.nuget = map[string]string{
+		"Ruralz.Pdk.nuspec":          strings.ReplaceAll(pdkNuspec, "$version$", "1.0.0"),
+		"README.md":                  "# Ruralz.Pdk\n",
+		"LICENSE":                    pdkLicenseText,
+		"NOTICE":                     pdkNoticeText,
+		"THIRD_PARTY_LICENSES":       "THIRD_PARTY_LICENSES for Ruralz.Pdk 1.0.0\n",
+		"build/Ruralz.Pdk.props":     "<Project />\n",
+		"build/Ruralz.Pdk.targets":   "<Project></Project>\n",
+		"build/pdk.c":                "int a;\n",
+		"lib/net10.0/Ruralz.Pdk.dll": "MZ library",
+		"lib/net10.0/Ruralz.Pdk.xml": "<doc>\n</doc>\n",
+		"analyzers/dotnet/cs/Ruralz.Pdk.Generators.dll": "MZ generators",
+		"[Content_Types].xml":                           pdkContentTypes,
+		"_rels/.rels":                                   pdkRelations,
+	}
 	return fx
 }
+
+// What the package of the fixture's C# PDK is made of besides its files: the
+// nuspec, and the two parts of the format OPC.
+const (
+	pdkNuspec = `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
+  <metadata>
+    <id>Ruralz.Pdk</id>
+    <version>$version$</version>
+  </metadata>
+</package>
+`
+	pdkContentTypes = `<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="c" ContentType="application/octet" />
+  <Default Extension="dll" ContentType="application/octet" />
+  <Default Extension="md" ContentType="application/octet" />
+  <Default Extension="nuspec" ContentType="application/octet" />
+  <Default Extension="props" ContentType="application/octet" />
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml" />
+  <Default Extension="targets" ContentType="application/octet" />
+  <Default Extension="xml" ContentType="application/octet" />
+  <Override PartName="/LICENSE" ContentType="application/octet" />
+  <Override PartName="/NOTICE" ContentType="application/octet" />
+  <Override PartName="/THIRD_PARTY_LICENSES" ContentType="application/octet" />
+</Types>
+`
+	pdkRelations = `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Type="http://schemas.microsoft.com/packaging/2010/07/manifest" Target="/Ruralz.Pdk.nuspec" Id="R0" />
+</Relationships>
+`
+)
 
 // pdkNPMManifest is the package.json of the fixture's TypeScript PDK.
 const pdkNPMManifest = `{
@@ -157,23 +226,57 @@ func crateBytes(t *testing.T, prefix string, members map[string]string) []byte {
 	return b.Bytes()
 }
 
-// files writes the crate and the npm package of the fixture.
-func (fx *pdkFixture) files() (crate, npm string) {
+// nugetBytes writes members as pack-nuget does.
+func nugetBytes(members map[string]string) []byte {
+	var ms []member
+	for _, name := range slices.Sorted(maps.Keys(members)) {
+		ms = append(ms, member{Path: name, Mode: modeFile, Data: []byte(members[name])})
+	}
+	return writeNuGet(ms)
+}
+
+// pdkFiles are the package files that the tools of the languages wrote.
+type pdkFiles struct{ crate, npm, nuget string }
+
+// files writes the crate, the npm package and the C# PDK's package of the
+// fixture.
+func (fx *pdkFixture) files() pdkFiles {
 	fx.t.Helper()
 	dir := fx.t.TempDir()
-	crate, npm = filepath.Join(dir, "ruralz-pdk-1.0.0.crate"), filepath.Join(dir, "ruralz-pdk-1.0.0.tgz")
-	writeFile(fx.t, crate, string(crateBytes(fx.t, fx.prefix, fx.crate)))
-	writeFile(fx.t, npm, string(crateBytes(fx.t, npmRoot, fx.npm)))
-	return crate, npm
+	f := pdkFiles{
+		crate: filepath.Join(dir, "ruralz-pdk-1.0.0.crate"), npm: filepath.Join(dir, "ruralz-pdk-1.0.0.tgz"), nuget: filepath.Join(dir, "Ruralz.Pdk.1.0.0.nupkg"),
+	}
+	writeFile(fx.t, f.crate, string(crateBytes(fx.t, fx.prefix, fx.crate)))
+	writeFile(fx.t, f.npm, string(crateBytes(fx.t, npmRoot, fx.npm)))
+	writeFile(fx.t, f.nuget, string(nugetBytes(fx.nuget)))
+	return f
+}
+
+// hashOf is the content hash of the package in a file.
+func hashOf(t *testing.T, file string) string {
+	t.Helper()
+	hash, err := contentHash(readBack(t, file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hash
 }
 
 // pack runs pdk-package on the fixture at a product version and returns
 // the output directory besides the result.
 func (fx *pdkFixture) pack(version string) (string, pdkPackages, error) {
 	fx.t.Helper()
-	crate, npm := fx.files()
+	return fx.packFiles(version, fx.files())
+}
+
+// packFiles is pack of the files f.
+func (fx *pdkFixture) packFiles(version string, f pdkFiles) (string, pdkPackages, error) {
+	fx.t.Helper()
 	out := filepath.Join(fx.t.TempDir(), "pdk")
-	p, err := runPDKPackage(fx.t.Context(), pdkPackageOptions{root: fx.dir, version: version, commit: fx.commit, crate: crate, npm: npm, out: out}, runGit)
+	p, err := runPDKPackage(fx.t.Context(), pdkPackageOptions{
+		root: fx.dir, version: version, commit: fx.commit, crate: f.crate, npm: f.npm, nuget: f.nuget, out: out,
+		nugetPinned: cmp.Or(fx.pinned, hashOf(fx.t, f.nuget)),
+	}, runGit)
 	return out, p, err
 }
 
@@ -196,8 +299,9 @@ func filesBelow(t *testing.T, dir string) []string {
 }
 
 // TestPDKPackage packages the PDKs: the Go module as a module proxy's
-// files, exactly the ones Git holds, and the crate and the npm package
-// unchanged; a rerun of the commit reproduces the module byte for byte.
+// files, exactly the ones Git holds, and the crate, the npm package and the C#
+// PDK's package unchanged; a rerun of the commit reproduces the module byte for
+// byte.
 func TestPDKPackage(t *testing.T) {
 	fx := newPDKFixture(t)
 	out, p, err := fx.pack("0.2.0")
@@ -205,7 +309,7 @@ func TestPDKPackage(t *testing.T) {
 		t.Fatal(err)
 	}
 	const module = "go/github.com/ravindu-rev/ruralz/sdk/go/@v/"
-	want := []string{module + "list", module + "v1.0.0.info", module + "v1.0.0.mod", module + "v1.0.0.zip", "ruralz-pdk-1.0.0.crate", "ruralz-pdk-1.0.0.tgz"}
+	want := []string{"Ruralz.Pdk.1.0.0.nupkg", module + "list", module + "v1.0.0.info", module + "v1.0.0.mod", module + "v1.0.0.zip", "ruralz-pdk-1.0.0.crate", "ruralz-pdk-1.0.0.tgz"}
 	if got := filesBelow(t, out); !slices.Equal(got, want) {
 		t.Errorf("packages %q, want %q", got, want)
 	}
@@ -226,11 +330,12 @@ func TestPDKPackage(t *testing.T) {
 	}
 	if p.Module != goPDKModule || p.ModuleVersion != "v1.0.0" || p.Crate != "ruralz-pdk-1.0.0.crate" ||
 		p.CrateSHA256 != sha256Hex(readBack(t, filepath.Join(out, p.Crate))) ||
-		p.NPM != "ruralz-pdk-1.0.0.tgz" || p.NPMIntegrity != integrity(readBack(t, filepath.Join(out, p.NPM))) {
+		p.NPM != "ruralz-pdk-1.0.0.tgz" || p.NPMIntegrity != integrity(readBack(t, filepath.Join(out, p.NPM))) ||
+		p.NuGet != "Ruralz.Pdk.1.0.0.nupkg" || p.NuGetHash != hashOf(t, filepath.Join(out, p.NuGet)) {
 		t.Errorf("packages %+v", p)
 	}
-	crate, npm := fx.files()
-	for name, file := range map[string]string{p.Crate: crate, p.NPM: npm} {
+	files := fx.files()
+	for name, file := range map[string]string{p.Crate: files.crate, p.NPM: files.npm, p.NuGet: files.nuget} {
 		if !bytes.Equal(readBack(t, filepath.Join(out, name)), readBack(t, file)) {
 			t.Errorf("%s differs from what its tool packaged", name)
 		}
@@ -533,6 +638,91 @@ func TestPDKPackageAuditsTheNPMPackage(t *testing.T) {
 	}
 }
 
+// TestPDKPackageAuditsTheNuGetPackage: a member that is added, missing or not
+// what sdk/dotnet gives, an assembly whose bytes come from the paths of the
+// machine that built it, another version, one the pipeline never publishes,
+// stale legal files, an archive that pack-nuget does not write so and another
+// digest than the one ruralz plugin init pins are findings, and nothing is
+// packaged.
+func TestPDKPackageAuditsTheNuGetPackage(t *testing.T) {
+	const library = "lib/net10.0/Ruralz.Pdk.dll"
+	// naming makes the library name a source of the checkout, in an encoding.
+	naming := func(encode func(string) []byte) func(fx *pdkFixture) {
+		return func(fx *pdkFixture) {
+			root, err := realPath(fx.dir)
+			if err != nil {
+				fx.t.Fatal(err)
+			}
+			fx.nuget[library] += string(encode(filepath.Join(root, "sdk", "dotnet", "src", "Ruralz.Pdk", "Host.cs")))
+		}
+	}
+	// versioned packages the PDK at another version, which the repository
+	// declares too.
+	versioned := func(version, title string) func(fx *pdkFixture) {
+		return func(fx *pdkFixture) {
+			fx.csharpPDK(version, false)
+			fx.nuget["Ruralz.Pdk.nuspec"] = strings.ReplaceAll(pdkNuspec, "$version$", version)
+			fx.nuget["THIRD_PARTY_LICENSES"] = "THIRD_PARTY_LICENSES for " + title + "\n"
+			fx.write("sdk/dotnet/THIRD_PARTY_LICENSES", fx.nuget["THIRD_PARTY_LICENSES"])
+			fx.recommit()
+		}
+	}
+	for name, c := range map[string]struct {
+		change func(fx *pdkFixture)
+		want   string
+	}{
+		"added member":          {func(fx *pdkFixture) { fx.nuget["tools/install.ps1"] = "x" }, "holds tools/install.ps1, which the package does not include"},
+		"added source":          {func(fx *pdkFixture) { fx.nuget["src/Ruralz.Pdk/Host.cs"] = "class Host;\n" }, "holds src/Ruralz.Pdk/Host.cs, which the package does not include"},
+		"missing library":       {func(fx *pdkFixture) { delete(fx.nuget, library) }, "lacks lib/net10.0/Ruralz.Pdk.dll: run make pdk-dotnet"},
+		"missing documentation": {func(fx *pdkFixture) { delete(fx.nuget, "lib/net10.0/Ruralz.Pdk.xml") }, "lacks lib/net10.0/Ruralz.Pdk.xml: run make pdk-dotnet"},
+		"missing build file":    {func(fx *pdkFixture) { delete(fx.nuget, "build/pdk.c") }, "lacks build/pdk.c: run make pdk-dotnet"},
+		"changed build file":    {func(fx *pdkFixture) { fx.nuget["build/pdk.c"] += "int b;\n" }, "build/pdk.c differs from what sdk/dotnet gives"},
+		"changed nuspec": {func(fx *pdkFixture) {
+			fx.nuget["Ruralz.Pdk.nuspec"] = strings.Replace(fx.nuget["Ruralz.Pdk.nuspec"], "</version>", "</version><authors>x</authors>", 1)
+		}, "Ruralz.Pdk.nuspec differs from what sdk/dotnet gives"},
+		"documentation of another system": {func(fx *pdkFixture) { fx.nuget["lib/net10.0/Ruralz.Pdk.xml"] = "<doc>\r\n</doc>\r\n" }, "lib/net10.0/Ruralz.Pdk.xml differs from what sdk/dotnet gives"},
+		"another relationship":            {func(fx *pdkFixture) { fx.nuget["_rels/.rels"] += "\n" }, "_rels/.rels differs from what sdk/dotnet gives"},
+		"library that names a source":     {naming(func(s string) []byte { return []byte(s) }), "lib/net10.0/Ruralz.Pdk.dll names a path of the machine that built it, below "},
+		"library with a path in a string": {naming(utf16Bytes), "lib/net10.0/Ruralz.Pdk.dll names a path of the machine that built it, below "},
+		"library that names a slashed path": {
+			naming(func(s string) []byte { return []byte(filepath.ToSlash(s)) }), "lib/net10.0/Ruralz.Pdk.dll names a path of the machine that built it, below ",
+		},
+		"another version":   {func(fx *pdkFixture) { fx.csharpPDK("1.0.1", false); fx.recommit() }, "is of version 1.0.0, but sdk/dotnet/Directory.Build.props declares 1.0.1"},
+		"no X.Y.Z":          {versioned("1.0.0-rc.1", "Ruralz.Pdk 1.0.0-rc.1"), `version "1.0.0-rc.1" is not X.Y.Z, the only versions a PDK is published at`},
+		"stale legal files": {versioned("1.1.0", "Ruralz.Pdk 1.0.0"), "THIRD_PARTY_LICENSES is not for Ruralz.Pdk 1.1.0: run make generate"},
+		"no NOTICE":         {func(fx *pdkFixture) { delete(fx.nuget, "NOTICE") }, "NOTICE is missing"},
+		"another digest": {func(fx *pdkFixture) { fx.pinned = "other" }, "its content hash is " + func() string {
+			sum := sha512.Sum512(nugetBytes(newPDKFixture(t).nuget))
+			return base64.StdEncoding.EncodeToString(sum[:])
+		}() + ", and ruralz plugin init pins other: write it into ContentHash of internal/cli/plugin/csharp, and raise Version in sdk/dotnet/Directory.Build.props if 1.0.0 is published"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newPDKFixture(t)
+			c.change(fx)
+			out, _, err := fx.pack("0.2.0")
+			wantPDKFinding(t, err, "Ruralz.Pdk: "+c.want)
+			if got := filesBelow(t, out); slices.ContainsFunc(got, func(name string) bool { return strings.HasSuffix(name, ".nupkg") }) {
+				t.Errorf("a refused run packaged %q", got)
+			}
+		})
+	}
+	t.Run("compressed", func(t *testing.T) {
+		fx := newPDKFixture(t)
+		f := fx.files()
+		var ms []member
+		for name, text := range fx.nuget {
+			ms = append(ms, member{Path: name, Mode: modeFile, Data: []byte(text)})
+		}
+		var b bytes.Buffer
+		if err := writeZip(&b, ms, time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, f.nuget, b.String())
+		_, _, err := fx.packFiles("0.2.0", f)
+		wantPDKFinding(t, err, "Ruralz.Pdk: is not written as releasekit pack-nuget writes it, so a rebuild has other bytes")
+	})
+}
+
 // recommit commits the fixture's working tree, which its crate names.
 func (fx *pdkFixture) recommit() {
 	fx.t.Helper()
@@ -562,6 +752,8 @@ func TestPDKPackageOfAModifiedTree(t *testing.T) {
 	fx.crate[crateVCSInfo] = `{"git":{"sha1":"` + fx.commit + `","dirty":true},"path_in_vcs":"sdk/rust"}`
 	fx.write("sdk/typescript/src/kv.ts", "export {};\n")
 	fx.npm["dist/kv.js"], fx.npm["dist/kv.d.ts"] = "export {};\n", "export {};\n"
+	fx.write("sdk/dotnet/README.md", "# The C# PDK\n")
+	fx.nuget["README.md"] = "# The C# PDK\n"
 	out, _, err := fx.pack(dev)
 	if err != nil {
 		t.Fatal(err)
@@ -582,15 +774,15 @@ func TestPDKPackageOfAModifiedTree(t *testing.T) {
 		t.Errorf("a development crate without its commit: %v", err)
 	}
 	_, _, err = fx.pack("0.2.0")
-	wantPDKFinding(t, err, "the release 0.2.0 packages PDKs that "+short(fx.commit)+" does not hold: sdk/go/pdk/pdk_test.go, sdk/rust/src/lib.rs, sdk/go/pdk/new.go and 1 more")
+	wantPDKFinding(t, err, "the release 0.2.0 packages PDKs that "+short(fx.commit)+" does not hold: sdk/dotnet/README.md, sdk/go/pdk/pdk_test.go, sdk/rust/src/lib.rs and 2 more")
 }
 
-// TestPDKPackageErrors: an unreadable crate or npm package, a bad version or
-// commit, a filled output directory and a file no package holds are errors;
-// only a development build may package the Go PDK alone.
+// TestPDKPackageErrors: an unreadable crate, npm package or C# PDK package, a
+// bad version or commit, a filled output directory and a file no package holds
+// are errors; only a development build may package the Go PDK alone.
 func TestPDKPackageErrors(t *testing.T) {
 	fx := newPDKFixture(t)
-	crate, npm := fx.files()
+	files := fx.files()
 	filled := t.TempDir()
 	writeFile(t, filepath.Join(filled, "x"), "x")
 	noTar := filepath.Join(t.TempDir(), "x.crate")
@@ -603,7 +795,17 @@ func TestPDKPackageErrors(t *testing.T) {
 	manifest := func(text string) string {
 		return write("m.tgz", "package/", map[string]string{"package.json": text})
 	}
-	ok := pdkPackageOptions{root: fx.dir, version: "0.2.0", commit: fx.commit, crate: crate, npm: npm}
+	// nuspec writes a package of the C# PDK that holds the nuspec alone.
+	nuspec := func(text string) string {
+		p := filepath.Join(t.TempDir(), "n.nupkg")
+		writeFile(t, p, string(nugetBytes(map[string]string{"Ruralz.Pdk.nuspec": text})))
+		return p
+	}
+	empty := filepath.Join(t.TempDir(), "e.nupkg")
+	writeFile(t, empty, string(nugetBytes(nil)))
+	ok := pdkPackageOptions{
+		root: fx.dir, version: "0.2.0", commit: fx.commit, crate: files.crate, npm: files.npm, nuget: files.nuget, nugetPinned: hashOf(t, files.nuget),
+	}
 	for name, c := range map[string]struct {
 		change func(o *pdkPackageOptions)
 		want   string
@@ -621,6 +823,12 @@ func TestPDKPackageErrors(t *testing.T) {
 		"another package":  {func(o *pdkPackageOptions) { o.npm = manifest(`{"name": "pdk", "version": "1.0.0"}`) }, `package.json names the package "pdk", not @ruralz/pdk`},
 		"no npm version":   {func(o *pdkPackageOptions) { o.npm = manifest(`{"name": "@ruralz/pdk"}`) }, "package.json declares no version"},
 		"no npm manifest":  {func(o *pdkPackageOptions) { o.npm = manifest(`[]`) }, "package.json: json: "},
+		"no C# package":    {func(o *pdkPackageOptions) { o.nuget = filepath.Join(filled, "absent") }, "run make pdk-dotnet first"},
+		"no C# archive":    {func(o *pdkPackageOptions) { o.nuget = noTar }, "the package is no zip as NuGet writes one"},
+		"no nuspec":        {func(o *pdkPackageOptions) { o.nuget = empty }, "the package has no Ruralz.Pdk.nuspec"},
+		"no XML":           {func(o *pdkPackageOptions) { o.nuget = nuspec("x") }, "Ruralz.Pdk.nuspec: EOF"},
+		"another C# name":  {func(o *pdkPackageOptions) { o.nuget = nuspec(strings.Replace(pdkNuspec, "Ruralz.Pdk", "Pdk", 1)) }, `Ruralz.Pdk.nuspec names the package "Pdk" at version "$version$", not a version of Ruralz.Pdk`},
+		"no C# version":    {func(o *pdkPackageOptions) { o.nuget = nuspec(strings.Replace(pdkNuspec, "$version$", "", 1)) }, `names the package "Ruralz.Pdk" at version ""`},
 		"filled directory": {func(o *pdkPackageOptions) { o.out = filled }, "is not empty"},
 		"no repository":    {func(o *pdkPackageOptions) { o.root = filled }, ""},
 	} {
@@ -633,16 +841,24 @@ func TestPDKPackageErrors(t *testing.T) {
 		}
 	}
 	dev := ok
-	dev.version, dev.crate, dev.npm, dev.out = "0.2.0-dev", "", "", filepath.Join(t.TempDir(), "pdk")
-	if p, err := runPDKPackage(t.Context(), dev, runGit); err != nil || p.Crate != "" || p.NPM != "" || p.Sum == "" {
-		t.Errorf("a development build without a crate and an npm package: %+v, %v; want the Go PDK alone", p, err)
+	dev.version, dev.crate, dev.npm, dev.nuget, dev.out = "0.2.0-dev", "", "", "", filepath.Join(t.TempDir(), "pdk")
+	if p, err := runPDKPackage(t.Context(), dev, runGit); err != nil || p.Crate != "" || p.NPM != "" || p.NuGet != "" || p.Sum == "" {
+		t.Errorf("a development build without the other packages: %+v, %v; want the Go PDK alone", p, err)
 	}
-	dev.version, dev.npm, dev.out = "0.2.0", npm, filepath.Join(t.TempDir(), "pdk")
-	_, err := runPDKPackage(t.Context(), dev, runGit)
-	wantPDKFinding(t, err, "ruralz-pdk: the release 0.2.0 has no crate: package it with cargo")
-	dev.crate, dev.npm, dev.out = crate, "", filepath.Join(t.TempDir(), "pdk")
-	_, err = runPDKPackage(t.Context(), dev, runGit)
-	wantPDKFinding(t, err, "@ruralz/pdk: the release 0.2.0 has no package of it: build it with make pdk-typescript and package it with npm")
+	for _, c := range []struct {
+		without func(o *pdkPackageOptions)
+		want    string
+	}{
+		{func(o *pdkPackageOptions) { o.crate = "" }, "ruralz-pdk: the release 0.2.0 has no crate: package it with cargo"},
+		{func(o *pdkPackageOptions) { o.npm = "" }, "@ruralz/pdk: the release 0.2.0 has no package of it: build it with make pdk-typescript and package it with npm"},
+		{func(o *pdkPackageOptions) { o.nuget = "" }, "Ruralz.Pdk: the release 0.2.0 has no package of it: build it with make pdk-dotnet"},
+	} {
+		o := ok
+		o.out = filepath.Join(t.TempDir(), "pdk")
+		c.without(&o)
+		_, err := runPDKPackage(t.Context(), o, runGit)
+		wantPDKFinding(t, err, c.want)
+	}
 	mixed := write("c.crate", "", map[string]string{"ruralz-pdk-1.0.0/a": "a", "ruralz-pdk-1.0.1/b": "b"})
 	if _, _, err := crateFiles(readBack(t, mixed)); err == nil || !strings.Contains(err.Error(), "is not of version") {
 		t.Errorf("a crate of two versions: err %v", err)
@@ -658,27 +874,33 @@ func TestPDKPackageErrors(t *testing.T) {
 }
 
 // TestPDKPackageCommand: the subcommand prints the checksums go.sum,
-// crates.io and npm list, exits 1 on findings and needs its flags.
+// crates.io, npm and a lock file of NuGet list, holds the C# PDK to the digest
+// that ruralz plugin init pins, exits 1 on findings and needs its flags.
 func TestPDKPackageCommand(t *testing.T) {
 	fx := newPDKFixture(t)
-	crate, npm := fx.files()
+	files := fx.files()
+	env := testEnv(nil, nil)
+	env.csharpPDK = hashOf(t, files.nuget)
 	pack := func(args ...string) (int, string, string) {
 		var stdout, stderr bytes.Buffer
-		code := run(t.Context(), append([]string{"pdk-package", "-C", fx.dir, "-version", "0.2.0", "-commit", fx.commit}, args...), &stdout, &stderr, testEnv(nil, nil))
+		code := run(t.Context(), append([]string{"pdk-package", "-C", fx.dir, "-version", "0.2.0", "-commit", fx.commit}, args...), &stdout, &stderr, env)
 		return code, stdout.String(), stderr.String()
 	}
-	code, stdout, stderr := pack("-crate", crate, "-npm", npm, "-out", filepath.Join(t.TempDir(), "pdk"))
+	packages := []string{"-crate", files.crate, "-npm", files.npm, "-nuget", files.nuget}
+	code, stdout, stderr := pack(append(packages, "-out", filepath.Join(t.TempDir(), "pdk"))...)
 	lines := strings.Split(stdout, "\n")
-	if code != 0 || len(lines) != 4 || !strings.HasPrefix(lines[0], "releasekit: packaged github.com/ravindu-rev/ruralz/sdk/go v1.0.0, h1:") || !strings.Contains(lines[0], ", go.mod h1:") ||
-		lines[1] != "releasekit: packaged ruralz-pdk-1.0.0.crate, sha256 "+sha256Hex(readBack(t, crate)) ||
-		lines[2] != "releasekit: packaged ruralz-pdk-1.0.0.tgz, "+integrity(readBack(t, npm)) {
+	if code != 0 || len(lines) != 5 || !strings.HasPrefix(lines[0], "releasekit: packaged github.com/ravindu-rev/ruralz/sdk/go v1.0.0, h1:") || !strings.Contains(lines[0], ", go.mod h1:") ||
+		lines[1] != "releasekit: packaged ruralz-pdk-1.0.0.crate, sha256 "+sha256Hex(readBack(t, files.crate)) ||
+		lines[2] != "releasekit: packaged ruralz-pdk-1.0.0.tgz, "+integrity(readBack(t, files.npm)) ||
+		lines[3] != "releasekit: packaged Ruralz.Pdk.1.0.0.nupkg, sha512 "+env.csharpPDK {
 		t.Errorf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
-	fx.write("sdk/go/LICENSE", "MIT\n")
-	if code, stdout, stderr := pack("-crate", crate, "-npm", npm, "-out", filepath.Join(t.TempDir(), "pdk")); code != 1 || stdout != "" || !strings.Contains(stderr, "releasekit pdk-package: 1 finding(s)") {
+	env.csharpPDK = ""
+	if code, stdout, stderr := pack(append(packages, "-out", filepath.Join(t.TempDir(), "pdk"))...); code != 1 || stdout != "" ||
+		!strings.Contains(stderr, "and ruralz plugin init pins none: ") || !strings.Contains(stderr, "releasekit pdk-package: 1 finding(s)") {
 		t.Errorf("findings: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
-	if code, _, stderr := pack("-crate", crate); code != 2 || !strings.Contains(stderr, "releasekit pdk-package: -out is required") {
+	if code, _, stderr := pack("-crate", files.crate); code != 2 || !strings.Contains(stderr, "releasekit pdk-package: -out is required") {
 		t.Errorf("without -out: exit %d, stderr %q", code, stderr)
 	}
 }

@@ -9,24 +9,19 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/control/backup"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
-	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 )
-
-// reportFresh is how old a replica's newest status report may be while it
-// counts as reporting: three report intervals (target), so one lost
-// report raises nothing.
-const reportFresh = 3 * raft.ReportInterval
 
 // healthView is the replicas' health for a viewer
 // (docs/architecture/04-control-plane-and-gitops.md "Ruralz Console"):
-// the Control Store version, the voters against the majority a write
+// the Control Store version, the voters against how many of them a write
 // needs, the restore hold and each replica. It names no peer address, log
 // index or configuration digest, which replicas.list and
 // control-store.get give an admin.
 type healthView struct {
 	Version string `json:"version"`
 	Voters  int    `json:"voters"`
-	// Majority is how many voters a write needs.
+	// Majority is how many voters a write needs: one, the leader, where a
+	// database holds the Control Store.
 	Majority int `json:"majority"`
 	// Reporting is how many voters the leader heard from lately.
 	Reporting int             `json:"reporting"`
@@ -34,15 +29,18 @@ type healthView struct {
 	Replicas  []replicaHealth `json:"replicas"`
 }
 
-// replicaHealth is one replica of a healthView.
+// replicaHealth is one replica or relay of a healthView.
 type replicaHealth struct {
 	ServerID   string `json:"serverId"`
 	Membership string `json:"membership"`
-	Leader     bool   `json:"leader"`
-	// Reporting is whether its newest report is no older than reportFresh.
+	// Clusters are those that a relay may serve.
+	Clusters []string `json:"clusters,omitempty"`
+	Leader   bool     `json:"leader"`
+	// Reporting is whether its newest report is no older than
+	// controlstore.ReportFresh.
 	Reporting     bool       `json:"reporting"`
 	BinaryVersion string     `json:"binaryVersion,omitempty"`
-	ConfigMatches bool       `json:"configMatches"`
+	ConfigMatches *bool      `json:"configMatches,omitempty"`
 	LastReport    *time.Time `json:"lastReport,omitempty"`
 }
 
@@ -62,17 +60,20 @@ func (s *Server) replicaHealth(w http.ResponseWriter, _ *request) error {
 	if err := s.o.Store.View(func(v controlstore.View) { version, _ = v.Version() }); err != nil {
 		return err
 	}
-	return writeJSON(w, http.StatusOK, viewHealth(version, rec.Hold, replicas, s.o.Clock.Now()))
+	out := viewHealth(version, rec.Hold, replicas, s.o.Clock.Now())
+	out.Majority = s.o.Store.WriteQuorum(out.Voters)
+	return writeJSON(w, http.StatusOK, out)
 }
 
-// viewHealth reduces the replicas an admin lists to their health at now.
+// viewHealth reduces the replicas an admin lists to their health at now, all
+// but how many of them a write needs.
 func viewHealth(version controlstore.Version, hold *backup.Hold, replicas []replicaView, now time.Time) healthView {
 	out := healthView{Version: version.String(), Hold: hold, Replicas: make([]replicaHealth, 0, len(replicas))}
 	for _, r := range replicas {
 		h := replicaHealth{
-			ServerID: r.ServerID, Membership: r.Membership, Leader: r.Leader, BinaryVersion: r.BinaryVersion,
+			ServerID: r.ServerID, Membership: r.Membership, Clusters: r.Clusters, Leader: r.Leader, BinaryVersion: r.BinaryVersion,
 			ConfigMatches: r.ConfigMatches, LastReport: r.LastReport,
-			Reporting: r.LastReport != nil && now.Sub(*r.LastReport) <= reportFresh,
+			Reporting: r.LastReport != nil && now.Sub(*r.LastReport) <= controlstore.ReportFresh,
 		}
 		if r.Membership == membershipVoter {
 			out.Voters++
@@ -82,7 +83,6 @@ func viewHealth(version controlstore.Version, hold *backup.Hold, replicas []repl
 		}
 		out.Replicas = append(out.Replicas, h)
 	}
-	out.Majority = out.Voters/2 + 1
 	return out
 }
 
@@ -94,7 +94,8 @@ type finalizeView struct {
 	Target      string                `json:"target,omitempty"`
 	LastAdvance *advanceView          `json:"lastAdvance,omitempty"`
 	Replicas    []replicaFinalizeView `json:"replicas"`
-	// SoakStart is when the last replica began to report Target, and
+	Relays      []relayFinalizeView   `json:"relays,omitempty"`
+	// SoakStart is when the last replica or relay began to report Target, and
 	// SoakEnds when a finalize may commit.
 	SoakStart time.Time `json:"soakStart,omitzero"`
 	SoakEnds  time.Time `json:"soakEnds,omitzero"`
@@ -122,6 +123,13 @@ type replicaFinalizeView struct {
 	SnapshotIndex uint64 `json:"snapshotIndex,omitempty"`
 }
 
+// relayFinalizeView is one relay's part of a finalizeView.
+type relayFinalizeView struct {
+	ServerID      string `json:"serverId"`
+	Reported      bool   `json:"reported"`
+	BinaryVersion string `json:"binaryVersion,omitempty"`
+}
+
 // viewFinalize renders a finalize status.
 func viewFinalize(st controlstore.FinalizeStatus) finalizeView {
 	out := finalizeView{
@@ -141,6 +149,9 @@ func viewFinalize(st controlstore.FinalizeStatus) finalizeView {
 		out.Replicas = append(out.Replicas, replicaFinalizeView{
 			ServerID: string(r.ServerID), Reported: r.Reported, BinaryVersion: r.BinaryVersion, SnapshotIndex: r.SnapshotIndex,
 		})
+	}
+	for _, r := range st.Relays {
+		out.Relays = append(out.Relays, relayFinalizeView{ServerID: string(r.ServerID), Reported: r.Reported, BinaryVersion: r.BinaryVersion})
 	}
 	return out
 }

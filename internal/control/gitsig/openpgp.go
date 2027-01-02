@@ -100,7 +100,8 @@ func (r *Keyring) verifyOpenPGP(c *Commit) (signer *openpgp.Entity, err error) {
 // commit wrote, and returns a panic as an error matching errPanicked. It is a
 // backstop for a fault of the library not yet known: the leader reads the
 // commits of a tracked branch, so one it panics on would end each replica in
-// turn.
+// turn. The error has the value of the panic: fn reads a commit or a public key,
+// and nothing of a secret or a request.
 func contain(fn func() error) (err error) {
 	defer func() {
 		if v := recover(); v != nil {

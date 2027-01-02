@@ -11,14 +11,16 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
+	"github.com/ravindu-rev/ruralz/internal/testkit/unserved"
 	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 )
 
 // Tests of what a run says of the items that its build does not serve
 // (docs/architecture/02-configuration-model.md "Diagnostics and source map").
-// Their builds are of milestones that no release of this source changes: what
-// M4 delivers is not served by a build of M3, and a Policy type of M3 is not
-// served by one of M2.
+// Their builds are of milestones, and their served-feature table is that of
+// internal/testkit/unserved, so no release of this source changes them: what M4
+// delivers is not served by a build of M3, and a Policy type of M3 is not served
+// by one of M2.
 
 // eventsDoc is a kafka Upstream with messaging, two uses of what milestone M4
 // delivers, on lines 6 and 9.
@@ -62,7 +64,7 @@ func warning(at, what, tag string) string {
 // and warns of the rest, as that of ruralz does.
 func newWarner(t testing.TB, s milestone.Serving) *Pipeline {
 	t.Helper()
-	return newPipeline(t, Options{Serving: &s, Converters: versions.All(), WarnUnserved: true})
+	return newPipeline(t, Options{Serving: &s, Registry: unserved.Registry(s), Converters: versions.All(), WarnUnserved: true})
 }
 
 // TestWarnUnserved warns of each use of what the build does not serve, whether
@@ -70,8 +72,8 @@ func newWarner(t testing.TB, s milestone.Serving) *Pipeline {
 // Bundle its Revision, the one it has without the warnings.
 func TestWarnUnserved(t *testing.T) {
 	m2, m3 := milestone.Serving{Release: 2}, milestone.Serving{Release: 3}
-	kafka := warning("events.yaml:6:13 warning RZ-CFG-040 Upstream/events spec.protocol", `protocol "kafka"`, "Planned (M4)")
-	messaging := warning("events.yaml:9:5 warning RZ-CFG-040 Upstream/events spec.messaging", `field "messaging"`, "Planned (M4)")
+	kafka := warning("events.yaml:6:13 warning RZ-CFG-040 Upstream/events spec.protocol", `protocol "kafka"`, "Planned (M4: Event publishing)")
+	messaging := warning("events.yaml:9:5 warning RZ-CFG-040 Upstream/events spec.messaging", `field "messaging"`, "Planned (M4: Event publishing)")
 	guard := warning("p.yaml:6:9 warning RZ-CFG-040 Policy/guard spec.type", `Policy type "ai.guardrail"`, "Planned (M3: AI gateway)")
 	orders := docs(upstreamDoc("orders"), routeDoc("a", "orders", ""))
 	for _, tt := range []struct {
@@ -92,8 +94,8 @@ func TestWarnUnserved(t *testing.T) {
 			"the same use in two Upstreams", m3,
 			map[string]string{"stock.yaml": docs(stockDoc, strings.Replace(stockDoc, "name: stock", "name: spare", 1))},
 			[]string{
-				warning("stock.yaml:6:13 warning RZ-CFG-040 Upstream/stock spec.protocol", `protocol "nats"`, "Planned (M4)"),
-				warning("stock.yaml:14:13 warning RZ-CFG-040 Upstream/spare spec.protocol", `protocol "nats"`, "Planned (M4)"),
+				warning("stock.yaml:6:13 warning RZ-CFG-040 Upstream/stock spec.protocol", `protocol "nats"`, "Planned (M4: Event publishing)"),
+				warning("stock.yaml:14:13 warning RZ-CFG-040 Upstream/spare spec.protocol", `protocol "nats"`, "Planned (M4: Event publishing)"),
 			},
 			true,
 		},
@@ -136,7 +138,7 @@ func TestWarnUnserved(t *testing.T) {
 			if got.HasErrors() == tt.revision || (got.Validated != nil) != tt.revision {
 				t.Fatalf("HasErrors %v and a Revision %v, want a Revision %v", got.HasErrors(), got.Validated != nil, tt.revision)
 			}
-			plain := run(t, newPipeline(t, Options{Serving: &tt.serving, Converters: versions.All()}), bundle(tt.files), Request{})
+			plain := run(t, newPipeline(t, Options{Serving: &tt.serving, Registry: unserved.Registry(tt.serving), Converters: versions.All()}), bundle(tt.files), Request{})
 			if n := len(withCode(plain.Diagnostics, registry.CodeUnserved)); n != 0 {
 				t.Errorf("a Pipeline that does not warn has %d findings of %s", n, registry.CodeUnserved)
 			}
@@ -164,7 +166,7 @@ func TestWarnUnservedPerEnvironment(t *testing.T) {
 	}
 	wantClean(t, "shared", res.Shared)
 	wantClean(t, "staging", res.Runs[0].Diagnostics)
-	const planned = "is not served by this release (Planned (M4)) [environment=prod]"
+	const planned = "is not served by this release (Planned (M4: Event publishing)) [environment=prod]"
 	wantTexts(t, "prod", res.Runs[1].Diagnostics,
 		`overlays/prod/events.yaml:6:13 warning RZ-CFG-040 Upstream/events spec.protocol: protocol "kafka" `+planned,
 		`overlays/prod/events.yaml:9:5 warning RZ-CFG-040 Upstream/events spec.messaging: field "messaging" `+planned,

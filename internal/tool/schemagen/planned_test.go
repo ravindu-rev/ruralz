@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -239,7 +240,7 @@ func TestPlannedMilestones(t *testing.T) {
 // TestPlannedMarkerPlaces checks where +ruralz:planned may stand: not on a
 // struct type that is no kind's spec type, not on a Kind or PolicyType
 // constant, not on a named string type, and a constant takes no other
-// marker.
+// marker than it and +ruralz:since.
 func TestPlannedMarkerPlaces(t *testing.T) {
 	cases := []struct {
 		name, src, want string
@@ -334,21 +335,21 @@ func TestCommittedPlannedIsCurrent(t *testing.T) {
 
 // TestReleasePlanned pins the served-feature table of the release to the
 // RZ-CFG-040 row of docs/architecture/02-configuration-model.md "Error
-// codes": the match.topic of a Route, and the protocols kafka, nats and mqtt of
-// an Upstream with messaging. Policy types take theirs from the Policy type
-// registry, so none is a row.
+// codes": event sources, match.topic and MQTT listeners with event-ingress.
+// Policy types take theirs from the Policy type registry, so none is a row.
 func TestReleasePlanned(t *testing.T) {
 	rows, err := plannedTable(realInput(t), milestone.Released())
 	if err != nil {
 		t.Fatal(err)
 	}
-	m4 := milestone.Item{Milestone: 4}
+	ingress := milestone.Item{Milestone: 4, Track: milestone.EventIngress}
 	want := []feature{
-		{kind: "Route", path: "spec.match.topic", planned: m4},
-		{kind: "Upstream", path: "spec.messaging", planned: m4},
-		{kind: "Upstream", path: "spec.protocol", value: "kafka", planned: m4},
-		{kind: "Upstream", path: "spec.protocol", value: "mqtt", planned: m4},
-		{kind: "Upstream", path: "spec.protocol", value: "nats", planned: m4},
+		{kind: "Gateway", path: "spec.eventSources", planned: ingress},
+		{kind: "Gateway", path: "spec.listeners[].mqtt", planned: ingress},
+		{kind: "Gateway", path: "spec.listeners[].protocol", value: "mqtt", planned: ingress},
+		{kind: "Gateway", path: "spec.listeners[].protocol", value: "mqtts", planned: ingress},
+		{kind: "Route", path: "spec.eventSources", planned: ingress},
+		{kind: "Route", path: "spec.match.topic", planned: ingress},
 	}
 	if !slices.Equal(rows, want) {
 		t.Errorf("served-feature table =\n%+v\nwant\n%+v", rows, want)
@@ -361,19 +362,37 @@ func TestReleasePlanned(t *testing.T) {
 	}
 }
 
-// marked returns what a release serves once it has reached the first marker that
-// the types still have, and what the refusal of that marker says.
-func marked(t *testing.T) (milestone.Serving, string) {
+// markedCopy returns the directory of a copy of the sources of v in which one
+// field, and nothing else, has a marker, of the last milestone; what a release
+// serves that has reached it; and what the refusal of the marker says. So no
+// test needs the types of a version to have a marker left.
+func markedCopy(t *testing.T, v version) (dir string, reached milestone.Serving, refusal string) {
 	t.Helper()
-	rows, err := plannedTable(realInput(t), milestone.Released())
+	files, err := sourceFiles(sourceDir(v))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) == 0 {
-		t.Fatal("no type has a marker left to refuse")
+	const field = "\tAdmin *Admin `json:\"admin,omitempty\"`\n"
+	marker := fmt.Sprintf("// +ruralz:planned=M%d", milestone.Last)
+	markers := regexp.MustCompile(`(?m)^[ \t]*// \+ruralz:planned=.*\n`)
+	dir = t.TempDir()
+	marked := 0
+	for _, f := range files {
+		src, err := os.ReadFile(f) //nolint:gosec // Test reads the sources of a version.
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := markers.ReplaceAllString(string(src), "")
+		marked += strings.Count(text, field)
+		text = strings.ReplaceAll(text, field, "\t"+marker+"\n"+field)
+		if err := os.WriteFile(filepath.Join(dir, filepath.Base(f)), []byte(text), 0o600); err != nil { //nolint:gosec // Test writes into its own directory.
+			t.Fatal(err)
+		}
 	}
-	first := slices.MinFunc(rows, func(a, b feature) int { return milestone.Compare(a.planned, b.planned) }).planned.Milestone
-	return milestone.Serving{Release: first}, fmt.Sprintf("after the release's own (M%d)", first)
+	if marked != 1 {
+		t.Fatalf("the sources of %s have the field to mark %d times, want once", v.apiVersion, marked)
+	}
+	return dir, milestone.Serving{Release: milestone.Last}, fmt.Sprintf("GatewaySpec.Admin: %s: want a milestone after the release's own (M%d)", strings.TrimPrefix(marker, "// "), milestone.Last)
 }
 
 // TestPlannedPathsResolve checks every row of the committed table against

@@ -26,6 +26,7 @@ func run(t *testing.T) map[string]string {
 	fd.SourceCodeInfo = &descriptorpb.SourceCodeInfo{Location: []*descriptorpb.SourceCodeInfo_Location{
 		{Path: []int32{5, 0}, Span: []int32{0, 0, 0}, LeadingComments: proto.String(" Err is the error results.\n Second line.\n")},
 		{Path: []int32{5, 0, 2, 1}, Span: []int32{0, 0, 0}, LeadingComments: proto.String(" Advisory: absent.\n")},
+		{Path: []int32{5, 0, 2, 2}, Span: []int32{0, 0, 0}, LeadingComments: proto.String(" Sticky: a < b & c.\n Not <c>here</c>.\n")},
 	}}
 	req := &pluginpb.CodeGeneratorRequest{
 		FileToGenerate: []string{abiProto},
@@ -51,12 +52,13 @@ func run(t *testing.T) map[string]string {
 
 // TestGenerate covers every PDK's constants: one type per enum, its values
 // named after the enum without the proto prefix (Go keeping the SHA
-// initialism), the proto comments as doc comments, Rust's from_i32, and
-// TypeScript's object and type of the same name.
+// initialism), the proto comments as doc comments, Rust's from_i32,
+// TypeScript's object and type of the same name, and C#'s enum with its
+// comments escaped for XML.
 func TestGenerate(t *testing.T) {
 	out := run(t)
-	if len(out) != 3 {
-		t.Fatalf("generated %d files, want 3: %v", len(out), out)
+	if len(out) != 4 {
+		t.Fatalf("generated %d files, want 4: %v", len(out), out)
 	}
 	// protogen formats Go output, aligning the constants: compare with
 	// every run of blanks as one space.
@@ -102,6 +104,21 @@ func TestGenerate(t *testing.T) {
 	} {
 		if !strings.Contains(ts, want) {
 			t.Errorf("TypeScript output lacks %q:\n%s", want, ts)
+		}
+	}
+	cs := out[csharpOut]
+	for _, want := range []string{
+		"// " + header + "\n",
+		"namespace Ruralz.Pdk;\n",
+		"/// <summary>\n/// Err is the error results.\n/// Second line.\n/// </summary>\npublic enum Err\n{\n    Unspecified = 0,\n\n",
+		"    /// <summary>Advisory: absent.</summary>\n    Absent = -1,\n",
+		"    /// <summary>\n    /// Sticky: a &lt; b &amp; c.\n    /// Not &lt;c&gt;here&lt;/c&gt;.\n    /// </summary>\n    Phase = -2,\n",
+		"    Denied = -7,\n}\n",
+		"    Sha256 = 1,\n",
+		"public enum Direction\n{\n",
+	} {
+		if !strings.Contains(cs, want) {
+			t.Errorf("C# output lacks %q:\n%s", want, cs)
 		}
 	}
 }

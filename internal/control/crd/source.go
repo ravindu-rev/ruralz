@@ -17,6 +17,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
@@ -50,7 +51,7 @@ type source struct {
 type taken struct {
 	*snapshot
 	source fleet.Source
-	// index is the Raft index the source's ObjectSet committed at.
+	// index is the log index the source's ObjectSet committed at.
 	index uint64
 	// failed reports that the last try to act on the set failed.
 	failed bool
@@ -86,10 +87,10 @@ func scope(namespace string) string {
 
 // run runs the source until ctx ends.
 func (s *source) run(ctx context.Context) {
-	var wg sync.WaitGroup
-	defer wg.Wait()
-	wg.Go(func() { s.follow(ctx) })
-	wg.Go(func() { s.writeStatus(ctx) })
+	parts, ctx := goroutine.NewGroup(ctx)
+	defer parts.Stop()
+	parts.Go(func() { s.follow(ctx) })
+	parts.Go(func() { s.writeStatus(ctx) })
 	s.work(ctx)
 }
 
@@ -98,19 +99,17 @@ func (s *source) run(ctx context.Context) {
 func (s *source) follow(ctx context.Context) {
 	limit := kube.ObjectLimit{Objects: s.w.max.objects + 1, Bytes: s.w.max.bytes + 1}
 	for ctx.Err() == nil {
-		fctx, cancel := context.WithCancel(ctx)
-		var wg sync.WaitGroup
+		kinds, fctx := goroutine.NewGroup(ctx)
 		for i, k := range s.set.kinds {
-			wg.Go(func() {
+			kinds.Go(func() {
 				s.api.Follow(fctx, k.resource(), s.namespace, limit, s.w.backoff, observer{s: s.set, k: i})
 			})
 		}
 		select {
-		case <-ctx.Done():
+		case <-fctx.Done():
 		case <-s.relist:
 		}
-		cancel()
-		wg.Wait()
+		kinds.Stop()
 		s.set.restart()
 	}
 }

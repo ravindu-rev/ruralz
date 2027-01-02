@@ -10,47 +10,71 @@ import (
 	"time"
 )
 
-// TestBackoffCeiling is min(250 ms, 25 ms × 2^(n−1)).
+// TestBackoffCeiling is min(max, base × 2^(n−1)), which no number of doublings
+// carries past the largest Duration.
 func TestBackoffCeiling(t *testing.T) {
-	want := map[int]time.Duration{
-		-1: 25 * time.Millisecond, 0: 25 * time.Millisecond, 1: 25 * time.Millisecond,
-		2: 50 * time.Millisecond, 3: 100 * time.Millisecond, 4: 200 * time.Millisecond,
-		5: 250 * time.Millisecond, 6: 250 * time.Millisecond, 64: 250 * time.Millisecond,
-		math.MaxInt: 250 * time.Millisecond,
+	const ms = time.Millisecond
+	tests := []struct {
+		name string
+		cfg  BackoffConfig
+		want map[int]time.Duration
+	}{
+		{"defaults", DefaultRetryConfig().Backoff, map[int]time.Duration{
+			-1: 25 * ms, 0: 25 * ms, 1: 25 * ms, 2: 50 * ms, 3: 100 * ms, 4: 200 * ms,
+			5: 250 * ms, 6: 250 * ms, 64: 250 * ms, math.MaxInt: 250 * ms,
+		}},
+		{"no doubling fits", BackoffConfig{Base: 40 * ms, Max: 40 * ms}, map[int]time.Duration{
+			1: 40 * ms, 2: 40 * ms, math.MaxInt: 40 * ms,
+		}},
+		{"max between two doublings", BackoffConfig{Base: 10 * ms, Max: 79 * ms}, map[int]time.Duration{
+			1: 10 * ms, 2: 20 * ms, 3: 40 * ms, 4: 79 * ms, 5: 79 * ms,
+		}},
+		{"max on a doubling", BackoffConfig{Base: 10 * ms, Max: 80 * ms}, map[int]time.Duration{
+			3: 40 * ms, 4: 80 * ms, 5: 80 * ms,
+		}},
+		{"the longest times", BackoffConfig{Base: 1, Max: math.MaxInt64}, map[int]time.Duration{
+			1: 1, 63: 1 << 62, 64: 1 << 62, math.MaxInt: 1 << 62,
+		}},
+		{"a base that overflows at once", BackoffConfig{Base: math.MaxInt64 - 1, Max: math.MaxInt64}, map[int]time.Duration{
+			1: math.MaxInt64 - 1, 2: math.MaxInt64, 64: math.MaxInt64,
+		}},
 	}
-	for n, w := range want {
-		if got := BackoffCeiling(n); got != w {
-			t.Errorf("BackoffCeiling(%d) = %v, want %v", n, got, w)
+	for _, tt := range tests {
+		for n, w := range tt.want {
+			if got := tt.cfg.Ceiling(n); got != w {
+				t.Errorf("%s: Ceiling(%d) = %v, want %v", tt.name, n, got, w)
+			}
 		}
 	}
 }
 
-// TestBackoffBounds covers the backoff: full jitter within
-// [0, min(250 ms, 25 ms × 2^(n−1))] with fixed draws, zero-jitter draws
-// included.
+// TestBackoffBounds covers the backoff: full jitter within [0, Ceiling(n)] with
+// fixed draws, zero-jitter draws included, for the defaults and for other values.
 func TestBackoffBounds(t *testing.T) {
 	src := newLockedSource(7)
-	for n := 1; n <= 8; n++ {
-		ceiling := BackoffCeiling(n)
-		if got := Backoff(n, 0); got != 0 {
-			t.Errorf("zero draw, retry %d: %v", n, got)
-		}
-		if got := Backoff(n, math.MaxUint64); got != ceiling {
-			t.Errorf("largest draw, retry %d: %v, want %v", n, got, ceiling)
-		}
-		if got := Backoff(n, 1<<63); got != ceiling/2 && got != ceiling/2+1 {
-			t.Errorf("middle draw, retry %d: %v", n, got)
-		}
-		prev := time.Duration(-1)
-		for i := range 1000 {
-			d := uint64(i) << 54
-			got := Backoff(n, d)
-			if got < prev {
-				t.Fatalf("retry %d: Backoff is not monotonic in the draw", n)
+	for _, cfg := range []BackoffConfig{DefaultRetryConfig().Backoff, {Base: 3 * time.Second, Max: time.Minute}} {
+		for n := 1; n <= 8; n++ {
+			ceiling := cfg.Ceiling(n)
+			if got := cfg.Delay(n, 0); got != 0 {
+				t.Errorf("zero draw, retry %d: %v", n, got)
 			}
-			prev = got
-			if r := Backoff(n, src.Uint64()); r < 0 || r > ceiling {
-				t.Fatalf("retry %d: %v outside [0, %v]", n, r, ceiling)
+			if got := cfg.Delay(n, math.MaxUint64); got != ceiling {
+				t.Errorf("largest draw, retry %d: %v, want %v", n, got, ceiling)
+			}
+			if got := cfg.Delay(n, 1<<63); got != ceiling/2 && got != ceiling/2+1 {
+				t.Errorf("middle draw, retry %d: %v", n, got)
+			}
+			prev := time.Duration(-1)
+			for i := range 1000 {
+				d := uint64(i) << 54
+				got := cfg.Delay(n, d)
+				if got < prev {
+					t.Fatalf("retry %d: Delay is not monotonic in the draw", n)
+				}
+				prev = got
+				if r := cfg.Delay(n, src.Uint64()); r < 0 || r > ceiling {
+					t.Fatalf("retry %d: %v outside [0, %v]", n, r, ceiling)
+				}
 			}
 		}
 	}

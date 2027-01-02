@@ -16,16 +16,17 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost/configschema"
+	"github.com/ravindu-rev/ruralz/internal/pluginhost/proxywasm"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // plugin checks a Plugin: spec.image ends in "@sha256:" and 64 lower-case
 // hexadecimal characters (revision.Parse), so every Node fetches the
-// bytes the Revision names (RZ-CFG-021); the tag is informational; and its
-// configSchema's markers and rules (pluginMarkers). The configSchema's
-// JSON Schema and the configs of the plugin Policies naming the Plugin
-// are checked after every resource (checkPluginConfigs).
+// bytes the Revision names (RZ-CFG-021); the tag is informational; its root
+// ID (rootID); and its configSchema's markers and rules (pluginMarkers). The
+// configSchema's JSON Schema and the configs of the plugin Policies naming the
+// Plugin are checked after every resource (checkPluginConfigs).
 func (u *unit) plugin() {
 	p, ok := hub.Object[v1alpha1.Plugin](u.r)
 	if !ok || p == nil {
@@ -35,7 +36,27 @@ func (u *unit) plugin() {
 		u.report(CodePlugin, specPath(diag.Field("image")), "Plugin image "+quote(p.Spec.Image)+" "+why,
 			"pin the artifact by digest, as in <repository>:<tag>@sha256:<64 hex>", nil)
 	}
+	u.rootID(p)
 	u.pluginMarkers(p)
+}
+
+// rootID reports a spec.rootId that the Plugin cannot have (RZ-CFG-005): any
+// under an ABI other than proxy-wasm, whose guests have no root contexts, and
+// one that is no root ID (proxywasm.CheckRootID). The schema counts its
+// characters, and the limit is one of bytes.
+func (u *unit) rootID(p *v1alpha1.Plugin) {
+	id := p.Spec.RootID
+	if id == "" {
+		return
+	}
+	if p.Spec.ABI != v1alpha1.PluginABIProxyWasm {
+		u.report(CodeSchema, specPath(diag.Field("rootId")), "rootId "+quote(id)+" of a Plugin whose abi is "+quote(string(p.Spec.ABI))+
+			": only a filter of the proxy-wasm ABI has a root ID", "remove rootId, or set abi: proxy-wasm when the artifact is such a filter", nil)
+		return
+	}
+	if err := proxywasm.CheckRootID(id); err != nil {
+		u.report(CodeSchema, specPath(diag.Field("rootId")), "rootId "+quote(id)+": "+err.Error(), "", nil)
+	}
 }
 
 // digestProblem returns why image names no artifact by digest, or "".
@@ -110,16 +131,20 @@ func (u *unit) pluginSecrets(p *v1alpha1.Policy) {
 }
 
 // pluginMarkers reports a configSchema whose markers or rules the host
-// cannot honor (RZ-CFG-021, configschema.Read): a malformed marker, a
-// malformed x-ruralz-validations, or one of the three keywords where the
-// host would not honor it.
+// cannot honor (RZ-CFG-021, configschema.Read and Layout.Fits): a malformed
+// marker, a malformed x-ruralz-validations, or a keyword where the host would
+// not honor it or under an ABI that has nothing for it.
 func (u *unit) pluginMarkers(p *v1alpha1.Plugin) {
-	_, err := configschema.Read(p.Spec.ConfigSchema)
-	if err == nil {
-		return
-	}
+	layout, err := configschema.Read(p.Spec.ConfigSchema)
 	hint := "mark a secret field x-ruralz-secret: true and a key field x-ruralz-key: {algorithm: <JWA>, operations: [sign, verify] or [hmac]}"
 	switch {
+	case err == nil:
+		if err = layout.Fits(p.Spec.ABI); err == nil {
+			return
+		}
+		hint = "x-ruralz-key is for abi ruralz.plugin.v1, and x-ruralz-raw for abi proxy-wasm"
+	case strings.HasPrefix(err.Error(), configschema.KeywordRaw):
+		hint = "mark x-ruralz-raw: true the only property of the configSchema, of type string, beside additionalProperties: false"
 	case errors.Is(err, configschema.ErrPlacement):
 		hint = "state markers and x-ruralz-validations on the root or under properties, items and additionalProperties, not inside a marked field"
 	case errors.Is(err, configschema.ErrRule):
@@ -242,7 +267,8 @@ const (
 // its limits, and pools whose warm minimums, one instance each, pass the
 // cap together, at the Gateway's limits.maxPluginMemoryBytes. Plugin
 // Policies share a pool, as on a Node, when their Plugins' image digests
-// and limits and their canonical configs are equal.
+// and limits and their canonical configs are equal, but for those of the
+// proxy-wasm ABI, which have one each, and no larger share for their state.*.
 func checkPluginPools(ix *bundleIndex, l locator, out *sink) {
 	nodeCap := int64(defaultNodeCap)
 	if ix.gw != nil && ix.gw.Spec.Limits != nil && ix.gw.Spec.Limits.MaxPluginMemoryBytes != nil {
@@ -268,8 +294,9 @@ func checkPluginPools(ix *bundleIndex, l locator, out *sink) {
 		if lim := pl.Spec.Limits; lim != nil && lim.MemoryBytes != nil {
 			mem = int64(*lim.MemoryBytes)
 		}
+		filters := pl.Spec.ABI == v1alpha1.PluginABIProxyWasm
 		share := int64(poolShare)
-		if slices.Contains(pl.Spec.Capabilities, v1alpha1.CapabilityStateRead) || slices.Contains(pl.Spec.Capabilities, v1alpha1.CapabilityStateWrite) {
+		if !filters && (slices.Contains(pl.Spec.Capabilities, v1alpha1.CapabilityStateRead) || slices.Contains(pl.Spec.Capabilities, v1alpha1.CapabilityStateWrite)) {
 			share = statePoolShare
 		}
 		if mem > nodeCap*share/100 {
@@ -296,6 +323,9 @@ func checkPluginPools(ix *bundleIndex, l locator, out *sink) {
 			digest = digest[i+1:]
 		}
 		key := digest + "\x00" + strconv.FormatInt(mem, 10) + "\x00" + timeout + "\x00" + configOf(r)
+		if filters {
+			key = p.Metadata.Name
+		}
 		if !pools[key] {
 			pools[key] = true
 			warm += mem

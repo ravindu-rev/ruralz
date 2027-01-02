@@ -6,7 +6,6 @@ package ai
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
@@ -80,7 +79,7 @@ func (r *run) fail(err error, whole bool) {
 	case coded:
 	case errors.Is(err, filter.ErrBudget):
 		f.Err = errcode.Wrap(codeMemory, err)
-	case errors.Is(err, filter.ErrTooLarge), whole && tooLarge(err):
+	case errors.Is(err, filter.ErrTooLarge), whole && tooLarge(err) && !errors.Is(err, dialect.ErrFrameTooLarge):
 		f.Err = errcode.Wrap(r.tooLong(), err)
 	case tooLarge(err):
 		f.Class, f.Err = dialect.FailurePreContent, errcode.Wrap(codeFrame, err)
@@ -153,9 +152,9 @@ func (r *run) tooLong() string {
 
 // options returns how to read the answer, for which each frame may take most bytes.
 func (r *run) options(most int64) dialect.AnswerOptions {
-	o := dialect.AnswerOptions{StoredIDs: r.ids, Runs: r.chunks(), MaxCost: most}
+	o := dialect.AnswerOptions{StoredIDs: r.known.back, Runs: r.chunks(), MaxCost: most}
 	if r.own != nil {
-		o.StoredIDs = r.own.ids
+		o.StoredIDs = r.own.known.back
 	}
 	if r.o.Isolated {
 		o.Tag = r.env.Keeper.Tagger(r.principal, r.to.Provider.Name)
@@ -166,11 +165,11 @@ func (r *run) options(most int64) dialect.AnswerOptions {
 // chunks reports whether the Policies read the texts of a stream event by event.
 func (r *run) chunks() bool { return r.o.Chunks && !r.o.HoldStreams }
 
-// flow returns the flow of an answer that raw has in the framing.
+// flow returns the flow of an answer that raw has in the framing. What the answer repeats
+// of the request may be there longer than the call that has it, as the names are.
 func (r *run) flow(raw io.Reader, framing dialect.Framing, read parser) *flow {
-	names := r.names()
 	f := &flow{
-		names: names, charged: names,
+		names: r.names() + echoed(r.made),
 		clock: r.env.Clock, memory: &r.memory, raw: raw, read: read, longest: r.env.Limits.Chunk,
 		frames: splitter{s: dialect.NewSplitter(framing, int(r.env.Limits.Chunk))},
 	}
@@ -185,6 +184,7 @@ func (r *run) flow(raw io.Reader, framing dialect.Framing, read parser) *flow {
 func (r *run) translator(framing dialect.Framing, most int64) *dialect.Translator {
 	return dialect.NewTranslator(r.made.Format, framing, dialect.TranslatorOptions{
 		AnswerOptions: r.options(most), MaxBody: r.largest(), ID: r.id, Created: r.env.Clock.Now(),
+		Echo: r.made.Echo, MaxEvent: r.env.Limits.Chunk, Now: r.env.Clock.Now,
 	})
 }
 
@@ -200,9 +200,10 @@ func (r *run) stream(resp *http.Response, framing dialect.Framing) {
 	}
 	f := r.flow(resp.Body, framing, read)
 	f.pace = r.pace()
-	// Without content the stream is held as long as that is not too much. One that the
-	// Node holds anyway goes on to its end.
-	limit := int64(maxHeld)
+	// Without content the stream is held as long as that is not too much, beside what the
+	// two events in front of it repeat of the request. One that the Node holds anyway goes on
+	// to its end.
+	limit := int64(maxHeld + 2*len(r.made.Echo))
 	if r.o.HoldStreams {
 		limit = r.env.Limits.ResponseBody
 	}
@@ -336,9 +337,12 @@ func (r *run) pass(ctx context.Context, resp *http.Response) {
 	o := r.options(0)
 	s := &scanned{
 		clock: r.env.Clock, memory: &r.memory, raw: resp.Body, tagged: o.Tag != nil, off: r.off,
-		scan: dialect.NewScanner(r.made.Format, o), charged: r.names(),
+		scan: dialect.NewScanner(r.made.Format, o),
 	}
 	r.answer = s
+	if err := s.reserve(r.names()); err != nil {
+		s.finish(err)
+	}
 	if s.tagged {
 		resize(resp.Header, -1)
 		resp.ContentLength = -1
@@ -370,14 +374,4 @@ func (r *run) pass(ctx context.Context, resp *http.Response) {
 	r.judge(s.over, &said, s.broke, true)
 	resp.ContentLength = d.r.Size()
 	resize(resp.Header, resp.ContentLength)
-}
-
-// answerID returns an ID for an answer whose provider gives none, as OpenAI writes
-// one.
-func answerID(random io.Reader) (string, error) {
-	var b [16]byte
-	if _, err := io.ReadFull(random, b[:]); err != nil {
-		return "", err
-	}
-	return "chatcmpl-" + hex.EncodeToString(b[:]), nil
 }

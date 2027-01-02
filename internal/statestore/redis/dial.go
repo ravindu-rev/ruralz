@@ -19,6 +19,8 @@ import (
 
 	"github.com/redis/rueidis"
 
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
@@ -69,7 +71,11 @@ func (d *Driver) dial(ctx context.Context, dst string, dialer *net.Dialer, tlsCf
 	if !sh.pace.TryDialAddr(dst) {
 		return nil, errPaced
 	}
-	nc, err := d.connect(ctx, dst, sh, dialer, !sentinel)
+	var nc net.Conn
+	err := goroutine.Try(func() (err error) {
+		nc, err = d.connect(ctx, dst, sh, dialer, !sentinel)
+		return err
+	})
 	sh.pace.ResultAddr(dst, err == nil)
 	if err != nil {
 		switch {
@@ -86,7 +92,7 @@ func (d *Driver) dial(ctx context.Context, dst string, dialer *net.Dialer, tlsCf
 			d.single.brk.ConnectFailed()
 		}
 		if sh.connLog.allow(d.clk.Now()) {
-			d.log.WarnContext(ctx, "state store dial failed", slog.String(catalog.KeyShard, sh.id), slog.String(catalog.KeyErrorType, errType(err)))
+			d.log.WarnContext(ctx, "state store dial failed", append([]any{catalog.KeyShard, sh.id, catalog.KeyErrorType, errType(err)}, faultlog.Of(err)...)...)
 		}
 		return nil, err
 	}
@@ -137,38 +143,41 @@ func (d *Driver) connect(ctx context.Context, dst string, sh *shard, dialer *net
 	if !d.goStart() {
 		return nil, errClosed
 	}
-	go func() {
-		defer d.goEnd()
+	d.goRun(func() {
 		select {
 		case <-d.closing:
 			cancel()
 		case <-ctx.Done():
 		}
-	}()
-	nc, err := dialer.DialContext(ctx, "tcp", dst)
+	})
+	raw, err := dialer.DialContext(ctx, "tcp", dst)
 	if err != nil {
 		return nil, err
 	}
+	opened := false
+	defer func() {
+		if !opened {
+			_ = raw.Close()
+		}
+	}()
+	nc := raw
 	if d.ep.tls {
 		host, _, err := net.SplitHostPort(dst)
 		if err != nil {
-			_ = nc.Close()
 			return nil, err
 		}
 		tc := tls.Client(nc, d.tlsFor(host))
 		if err := tc.HandshakeContext(ctx); err != nil {
-			_ = nc.Close()
 			return nil, err
 		}
 		nc = tc
 	}
-	if !preload {
-		return nc, nil
+	if preload {
+		if err := d.preload(ctx, nc, sh); err != nil {
+			return nil, err
+		}
 	}
-	if err := d.preload(ctx, nc, sh); err != nil {
-		_ = nc.Close()
-		return nil, err
-	}
+	opened = true
 	return nc, nil
 }
 

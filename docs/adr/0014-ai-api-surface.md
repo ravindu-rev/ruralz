@@ -37,8 +37,8 @@ Chosen option: "OpenAI-compatible façade plus native passthrough, provider usag
 | Concern | Rule | Planned |
 |---|---|---|
 | Surface decoder | At the start of `onRequestBody`, before any `onRequestBody` Policy, after the `onRequestHeaders` Policies: strict JSON (invalid UTF-8 or repeated members are `RZ-AI-002`), `model` resolved in `ai.models` (`RZ-AI-001`), the Node's Region checked against `allowedRegions` (`RZ-AI-015`), C computed, E only when a reader needs it. It runs before `onRoute` picks an entry of `upstreams`, so an `ai` Upstream is the only entry of that list (RZ-CFG-005); a `composition` step decodes the body it sends, and its response is buffered, never streamed ([Several models in one Route](../architecture/06-ai-llm-gateway.md#several-models-in-one-route)) | |
-| `surface: openai` | Chat Completions, streamed or not, embeddings and the model list, translated to each candidate's dialect and back to OpenAI chunks ending `data: [DONE]`; an inexpressible feature is `RZ-AI-002`; Responses API Planned (M4) | |
-| `surface: native` | Only the operations in [Native APIs, caps and events](../architecture/06-ai-llm-gateway.md#native-apis-caps-and-events), including Anthropic Messages, Gemini and Bedrock Converse; bytes edited in place, never re-serialized from a typed schema; all candidates share one dialect (RZ-CFG-055); Bedrock InvokeModel Planned (M4) | |
+| `surface: openai` | Chat Completions and Responses, streamed or not, embeddings and the model list, translated to each candidate's dialect and back into the API of the client; an inexpressible feature is `RZ-AI-002`; the Node keeps no state for a client, so what needs the store of OpenAI or a tool that OpenAI runs is refused for any other dialect | |
+| `surface: native` | Only the operations in [Native APIs, caps and events](../architecture/06-ai-llm-gateway.md#native-apis-caps-and-events), including Anthropic Messages, Gemini, Bedrock Converse and, for Claude models, Bedrock InvokeModel; bytes edited in place, never re-serialized from a typed schema; all candidates share one dialect (RZ-CFG-055) | |
 | Native request edits | Only: rewrite `model` or the model path segment; write C into the cap field and remove the others; set `stream_options.include_usage` on streamed Chat Completions of `openai`; keep only allowlisted headers and query parameters before credentials attach, beta headers with the values of `allowedBetas`; redact in place for `ai.guardrail`; remove cache markers under `cache.prompt.mode: disabled`; on Routes with an auth-class Policy, write `prompt_cache_key` and check, remove and add the tags of stored IDs ([Shared provider accounts](../architecture/06-ai-llm-gateway.md#shared-provider-accounts)) | |
 | Usage | Provider-reported usage, read per attempt keeping each field's latest value, since Anthropic `message_delta.usage` is cumulative ([source](https://platform.claude.com/docs/en/build-with-claude/streaming)), is authoritative for settlement, cost and every export | |
 | Tokenizer | `tiktoken-go/tokenizer` computes E (the `o200k_base` count times the candidates' largest `tokenEstimate` ratio, which `ruralz ai calibrate` measures) and the `onChunk` guard count; never billed; no count call on the request path | |
@@ -101,7 +101,7 @@ flowchart LR
 ### OpenAI-compatible façade only
 
 - Good, because one decoder and one fixture set cover every client.
-- Bad, because rebuilding from typed parameters drops `cache_control` markers the types omit, and translation loses provider features such as Bedrock `guardrailConfig` ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStream.html)).
+- Bad, because rebuilding from typed parameters drops `cache_control` markers the types omit, and translation loses provider features such as Bedrock `performanceConfig` ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStream.html)).
 
 ### Native passthrough only
 

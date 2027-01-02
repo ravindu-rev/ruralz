@@ -15,6 +15,8 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/gateway/listener"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -70,7 +72,7 @@ type AdminSocket struct {
 	port    int
 	serving bool // cur's listeners are served
 	stopped bool
-	wg      sync.WaitGroup // Serve goroutines
+	serves  goroutine.Group // one Serve for each listener
 }
 
 // NewAdminSocket returns an AdminSocket bound to nothing yet.
@@ -111,37 +113,46 @@ func (a *AdminSocket) Bind(ctx context.Context, port int) error {
 	if err != nil {
 		return err
 	}
-	a.mu.Lock()
-	if a.stopped {
-		a.mu.Unlock()
-		stopAll(np)
-		return listener.ErrStopped
-	}
-	old := a.cur
-	a.cur, a.port, a.serving = np, port, false
-	var came bool
-	var lerr error
-	if steer {
-		came, lerr = a.listenLocked()
-	}
-	a.mu.Unlock()
+	old, came, err := a.take(np, port, steer)
 	if came {
 		a.tell(ctx)
 	}
 	stopAll(old)
-	return lerr
+	return err
+}
+
+// take makes np, bound on port, the current sockets, which listen and are served
+// at once with listen set. It returns the sockets to stop, the former ones or np
+// once the admin port stopped, and whether np came to listen.
+func (a *AdminSocket) take(np []*listener.AdminPort, port int, listen bool) (old []*listener.AdminPort, came bool, err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.stopped {
+		return np, false, listener.ErrStopped
+	}
+	old = a.cur
+	a.cur, a.port, a.serving = np, port, false
+	if listen {
+		came, err = a.listenLocked()
+	}
+	return old, came, err
 }
 
 // Listen makes the current sockets listen and serves them, unless they
 // already are: a handover successor's, once its handover is accepted.
 func (a *AdminSocket) Listen(ctx context.Context) error {
-	a.mu.Lock()
-	came, err := a.listenLocked()
-	a.mu.Unlock()
+	came, err := a.listen()
 	if came {
 		a.tell(ctx)
 	}
 	return err
+}
+
+// listen is listenLocked for a caller that does not hold mu.
+func (a *AdminSocket) listen() (bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.listenLocked()
 }
 
 // tell calls AdminSocketConfig.Listening, which may ask for Addrs: its callers
@@ -180,16 +191,17 @@ func listenAll(ps []*listener.AdminPort) ([]net.Listener, error) {
 	return lns, nil
 }
 
-// serveLocked serves each listener of lns on a goroutine Close waits for.
+// serveLocked serves each listener of lns on a goroutine Close waits for. A
+// panic there ends the Serve as an error does.
 func (a *AdminSocket) serveLocked(lns []net.Listener) {
 	a.serving = true
 	for _, ln := range lns {
-		a.wg.Go(func() {
-			err := a.cfg.Server.Serve(ln)
+		a.serves.Go(func() {
+			err := goroutine.Try(func() error { return a.cfg.Server.Serve(ln) })
 			if err == nil || errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) {
 				return
 			}
-			a.log.Error("admin server stopped serving", catalog.KeyError, err.Error())
+			a.log.Error("admin server stopped serving", append([]any{catalog.KeyError, err.Error()}, faultlog.Of(err)...)...)
 			if a.cfg.Fail != nil {
 				a.cfg.Fail(err)
 			}
@@ -228,26 +240,34 @@ type adminSwitch struct {
 // serving when a new one cannot listen.
 func (s *adminSwitch) Commit(ctx context.Context) error {
 	a := s.a
-	a.mu.Lock()
-	if a.stopped {
-		a.mu.Unlock()
+	old, oldPort, moved, err := a.move(s.np, s.port)
+	if !moved {
 		stopAll(s.np)
-		return nil
+		return err
 	}
-	lns, err := listenAll(s.np)
-	if err != nil {
-		a.mu.Unlock()
-		stopAll(s.np)
-		return errcode.Wrap(codeBind, fmt.Errorf("admin port %d: %w", s.port, err))
-	}
-	old, oldPort := a.cur, a.port
-	a.cur, a.port = s.np, s.port
-	a.serveLocked(lns)
-	a.mu.Unlock()
 	a.tell(ctx)
 	stopAll(old)
 	a.log.InfoContext(ctx, "admin port moved", "from", strconv.Itoa(oldPort), "to", strconv.Itoa(s.port))
 	return nil
+}
+
+// move serves np, bound on port, in place of the current sockets, which it
+// returns with their port. moved is false when np cannot listen, with the error,
+// and once the admin port stopped.
+func (a *AdminSocket) move(np []*listener.AdminPort, port int) (old []*listener.AdminPort, oldPort int, moved bool, err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.stopped {
+		return nil, 0, false, nil
+	}
+	lns, err := listenAll(np)
+	if err != nil {
+		return nil, 0, false, errcode.Wrap(codeBind, fmt.Errorf("admin port %d: %w", port, err))
+	}
+	old, oldPort = a.cur, a.port
+	a.cur, a.port = np, port
+	a.serveLocked(lns)
+	return old, oldPort, true, nil
 }
 
 // Abort closes the new sockets.
@@ -301,7 +321,7 @@ func (a *AdminSocket) StopAccepting() {
 // Close stops accepting and waits for every Serve goroutine.
 func (a *AdminSocket) Close() error {
 	a.StopAccepting()
-	a.wg.Wait()
+	a.serves.Wait()
 	return nil
 }
 

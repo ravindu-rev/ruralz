@@ -13,6 +13,7 @@ import (
 	"maps"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -34,9 +35,9 @@ import (
 
 const (
 	// storedVersion is the version in which the definitions store objects,
-	// and laterVersion the one they serve beside it.
-	storedVersion = "ruralz.io/v1alpha1"
-	laterVersion  = "ruralz.io/v1beta1"
+	// and earlierVersion the one they serve beside it.
+	storedVersion  = "ruralz.io/v1beta1"
+	earlierVersion = "ruralz.io/v1alpha1"
 	// The Service that the definitions name for the webhook.
 	webhookNamespace, webhookName = "gateways", "ruralz-control-webhook"
 )
@@ -116,7 +117,7 @@ func newWebhook(t testing.TB) (*webhook, error) {
 			scope = "Cluster"
 		}
 		w.definitions = append(w.definitions, fmt.Sprintf(`{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"name":"%s.%s"},`+
-			`"spec":{"group":%q,"names":{"kind":%q,"plural":%q},"scope":%q,"versions":[{"name":"v1alpha1","served":true,"storage":true},{"name":"v1beta1","served":true,"storage":false}],"conversion":%s}}`,
+			`"spec":{"group":%q,"names":{"kind":%q,"plural":%q},"scope":%q,"versions":[{"name":"v1alpha1","served":true,"storage":false},{"name":"v1beta1","served":true,"storage":true}],"conversion":%s}}`,
 			k.Plural, k.Group, k.Group, k.Kind, k.Plural, scope, stanza))
 	}
 	return w, nil
@@ -174,15 +175,15 @@ func TestGoldenObjects(t *testing.T) {
 	}
 	for _, g := range goldenResources(t, mustSuite(t)) {
 		t.Run(g.name, func(t *testing.T) {
-			for _, written := range []string{storedVersion, laterVersion} {
+			for _, written := range []string{storedVersion, earlierVersion} {
 				checkObjects(t, hook, g.docs, written)
 			}
 		})
 	}
 }
 
-// goldenGroup is what one entry of the golden corpus, or the examples
-// together, put into a cluster.
+// goldenGroup is what one entry of the golden corpus, or the examples of one
+// control/ directory together, put into a cluster.
 type goldenGroup struct {
 	name string
 	// docs are the resources by their namespace, one for each Bundle, and in no
@@ -217,12 +218,16 @@ func goldenResources(t *testing.T, s *suite) []goldenGroup {
 			out = append(out, group(goldenName(e), bundles, envFile))
 		}
 	}
-	examples := map[string]string{}
-	for _, x := range exampleBundles(t, s) {
-		examples[x] = s.path(examplesDir + "/" + x)
+	for _, control := range exampleControls(t, s) {
+		examples := map[string]string{}
+		for _, x := range exampleBundles(t, s) {
+			if exampleControl(x) == control {
+				examples[exampleEntry(x)] = s.path(examplesDir + "/" + x)
+			}
+		}
+		dir := s.path(examplesDir + "/" + control)
+		out = append(out, group(path.Join(examplesDir, path.Dir(control)), examples, filepath.Join(dir, environmentsName), filepath.Join(dir, "clusters.yaml")))
 	}
-	control := s.path(examplesDir + "/" + controlDir)
-	out = append(out, group(examplesDir, examples, filepath.Join(control, environmentsName), filepath.Join(control, "clusters.yaml")))
 
 	kinds := map[string]bool{}
 	for _, g := range out {
@@ -242,8 +247,8 @@ func goldenResources(t *testing.T, s *suite) []goldenGroup {
 
 // TestFindingsOfObjects checks which findings of ruralz the path of a
 // namespace is held to: all but the warning that an apiVersion is deprecated,
-// since an object has the stored one, which no author chose. The other paths
-// build what an author wrote, and are held to every finding.
+// since an object has the one it is read in, which no author chose. The other
+// paths build what an author wrote, and are held to every finding.
 func TestFindingsOfObjects(t *testing.T) {
 	const fixture = corpus.NegativeDir + "/RZ-CFG-025-deprecated-field"
 	s := mustSuite(t)
@@ -314,7 +319,7 @@ func checkObjects(t *testing.T, hook *webhook, docs map[string][]profile.Documen
 			if i < 0 {
 				t.Fatalf("no definition of the kind of %s", id)
 			}
-			for _, read := range []string{storedVersion, laterVersion} {
+			for _, read := range []string{storedVersion, earlierVersion} {
 				o, err := api.Get(t.Context(), read, kubeapi.RuralzKinds()[i].Plural, namespace, id.Name)
 				if err != nil {
 					t.Fatalf("%s written in %s and read in %s: %v", id, written, read, err)

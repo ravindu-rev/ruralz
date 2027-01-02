@@ -1,0 +1,89 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 13,
+    "column": 28,
+    "resource": {
+      "kind": "Gateway",
+      "name": "edge"
+    },
+    "path": [
+      "spec",
+      "eventSources",
+      {
+        "name": "orders"
+      },
+      "topics",
+      {
+        "item": "orders.created"
+      }
+    ],
+    "message": "topics \"orders.created\" and \"orders.>\" of event source \"orders\" can be for one message",
+    "hint": "name each message once",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 13,
+        "column": 16,
+        "message": "\"orders.>\" set in"
+      }
+    ]
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 13,
+    "column": 62,
+    "resource": {
+      "kind": "Gateway",
+      "name": "edge"
+    },
+    "path": [
+      "spec",
+      "eventSources",
+      {
+        "name": "orders"
+      },
+      "topics",
+      {
+        "item": "returns.7.*"
+      }
+    ],
+    "message": "topics \"returns.7.*\" and \"returns.*.eu\" of event source \"orders\" can be for one message",
+    "hint": "name each message once",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 13,
+        "column": 46,
+        "message": "\"returns.*.eu\" set in"
+      }
+    ]
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 13,
+    "column": 77,
+    "resource": {
+      "kind": "Gateway",
+      "name": "edge"
+    },
+    "path": [
+      "spec",
+      "eventSources",
+      {
+        "name": "orders"
+      },
+      "topics",
+      {
+        "item": "stock.a*"
+      }
+    ],
+    "message": "topics \"stock.a*\" of event source \"orders\": in a subject of NATS * stands for one whole token, and > for all tokens at the end"
+  }
+]

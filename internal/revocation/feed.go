@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -431,7 +432,8 @@ func openEntries(cluster string, epoch signed.Time, keys keySet, envs []signed.E
 }
 
 // inParallel calls do with every number below n, on as many processors as
-// there are when that is worth it.
+// there are when that is worth it. A panic of do goes on in inParallel
+// (docs/architecture/03-data-plane.md "Goroutines").
 func inParallel(n int, do func(i int)) {
 	const batch = 64
 	workers := min(runtime.GOMAXPROCS(0), (n+batch-1)/batch)
@@ -442,9 +444,9 @@ func inParallel(n int, do func(i int)) {
 		return
 	}
 	var next atomic.Int64
-	var wg sync.WaitGroup
+	var calls goroutine.Group
 	for range workers {
-		wg.Go(func() {
+		calls.Go(func() {
 			for {
 				end := int(next.Add(batch))
 				if end-batch >= n {
@@ -456,7 +458,7 @@ func inParallel(n int, do func(i int)) {
 			}
 		})
 	}
-	wg.Wait()
+	calls.Wait()
 }
 
 // openEntry verifies one entry of cluster, in the storeEpoch epoch unless

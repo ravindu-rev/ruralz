@@ -99,7 +99,7 @@ func TestLegAloneRetryCap(t *testing.T) {
 		if d.Retry {
 			continue
 		}
-		if d.Reason != ReasonBudget || n != RetryBudgetMin+1 || l.Retries() != RetryBudgetMin {
+		if d.Reason != ReasonBudget || n != DefaultBudgetMin+1 || l.Retries() != DefaultBudgetMin {
 			t.Fatalf("attempt %d stopped for %v holding %d retries", n, d.Reason, l.Retries())
 		}
 		break
@@ -235,25 +235,42 @@ func TestLegDecide(t *testing.T) {
 	}
 }
 
-// TestLegBackoffGrows: retry n draws from [0, min(250 ms,
-// 25 ms × 2^(n−1))].
+// TestLegBackoffGrows: retry n draws from [0, min(max, base × 2^(n−1))] of its own
+// Upstream's retries.backoff.
 func TestLegBackoffGrows(t *testing.T) {
-	f := newLegFixture(fixedSource{math.MaxUint64})
-	f.cfg.Retry.Attempts = 7
-	f.cfg.Timeout = time.Hour
-	for range 40 { // budget room for seven retries
-		f.rt.Budget().BeginLeg()
+	const ms = time.Millisecond
+	tests := []struct {
+		name    string
+		backoff BackoffConfig
+		want    []time.Duration
+	}{
+		{"defaults", DefaultRetryConfig().Backoff, []time.Duration{25 * ms, 50 * ms, 100 * ms, 200 * ms, 250 * ms, 250 * ms, 250 * ms}},
+		{"own values", BackoffConfig{Base: time.Second, Max: 3 * time.Second}, []time.Duration{1000 * ms, 2000 * ms, 3000 * ms, 3000 * ms}},
 	}
-	l := f.begin(t)
-	for n := 1; n <= 7; n++ {
-		l.StartAttempt()
-		d := l.Decide(wantRetry())
-		if !d.Retry || d.Delay != BackoffCeiling(n) {
-			t.Fatalf("retry %d: %+v", n, d)
-		}
-		f.clk.Advance(d.Delay)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newLegFixture(fixedSource{math.MaxUint64})
+			f.cfg.Retry.Attempts = len(tt.want)
+			f.cfg.Retry.Backoff = tt.backoff
+			f.cfg.Timeout = time.Hour
+			for range 40 { // budget room for every retry
+				f.rt.Budget().BeginLeg()
+			}
+			var l Leg
+			if g := l.Begin(f.rt, &f.cfg, time.Time{}, 1); g != GateNone {
+				t.Fatalf("Begin: gate %d", g)
+			}
+			for i, want := range tt.want {
+				l.StartAttempt()
+				d := l.Decide(wantRetry())
+				if !d.Retry || d.Delay != want {
+					t.Fatalf("retry %d: %+v, want a delay of %v", i+1, d, want)
+				}
+				f.clk.Advance(d.Delay)
+			}
+			l.End(LegSuccess)
+		})
 	}
-	l.End(LegSuccess)
 }
 
 // TestLegBreakerOpen: no retry while the breaker is open.
@@ -463,8 +480,8 @@ func TestLegBudgetAmplification(t *testing.T) {
 					l.StartAttempt()
 				}
 				o, r := f.rt.Budget().InFlight()
-				if r > RetryBudgetLimit(o) || 5*(o+r) > 6*o {
-					t.Fatalf("%d legs: %d retries in flight, limit %d", n, r, RetryBudgetLimit(o))
+				if r > f.cfg.Retry.Budget.Limit(o) || 5*(o+r) > 6*o {
+					t.Fatalf("%d legs: %d retries in flight, limit %d", n, r, f.cfg.Retry.Budget.Limit(o))
 				}
 			}
 		}
@@ -472,8 +489,8 @@ func TestLegBudgetAmplification(t *testing.T) {
 		for _, l := range legs {
 			held += l.Retries()
 		}
-		if _, r := f.rt.Budget().InFlight(); r != held || r != RetryBudgetLimit(n) {
-			t.Fatalf("%d legs: %d retries in flight, legs hold %d, limit %d", n, r, held, RetryBudgetLimit(n))
+		if _, r := f.rt.Budget().InFlight(); r != held || r != f.cfg.Retry.Budget.Limit(n) {
+			t.Fatalf("%d legs: %d retries in flight, legs hold %d, limit %d", n, r, held, f.cfg.Retry.Budget.Limit(n))
 		}
 		for _, l := range legs {
 			l.End(LegFailure)

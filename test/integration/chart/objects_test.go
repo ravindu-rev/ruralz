@@ -411,9 +411,15 @@ func TestReplacementJob(t *testing.T) {
 // TestHelperArguments holds the names the helper gets to the objects the
 // pods mount: the bootstrap and the replacement Job write the Secret and the
 // ConfigMaps the init containers and the Nodes read, and look at the pods of
-// the StatefulSet.
+// the StatefulSet. Relays have no bootstrap Job, no install marker and no peers
+// of their own release.
 func TestHelperArguments(t *testing.T) {
-	m := render(t, "defaults")
+	for _, name := range []string{"defaults", relayValues} {
+		t.Run(name, func(t *testing.T) { helperArguments(t, render(t, name), name == relayValues) })
+	}
+}
+
+func helperArguments(t *testing.T, m manifest, relays bool) {
 	control := get[*appsv1.StatefulSet](t, m, release+"-control")
 	spec := control.Spec.Template.Spec
 	nodes := get[*appsv1.StatefulSet](t, m, release+"-nodes").Spec.Template.Spec
@@ -427,17 +433,21 @@ func TestHelperArguments(t *testing.T) {
 	want := map[string]string{
 		"--statefulset": control.Name,
 		"--join-secret": secretOf(volume(t, spec, container(t, spec, "join"), "/etc/ruralz/join")),
-		"--marker":      configMapOf(volume(t, spec, container(t, spec, "volume"), "/etc/ruralz/installed")),
 		"--pins":        pins,
 		"--selector":    strings.Join([]string{"app.kubernetes.io/name=ruralz", "app.kubernetes.io/instance=" + release, "app.kubernetes.io/component=control"}, ","),
 		"--labels":      strings.Join([]string{"app.kubernetes.io/name=ruralz", "app.kubernetes.io/instance=" + release, "app.kubernetes.io/managed-by=ruralz-control-kube"}, ","),
 		// Named in what the Jobs report when it is missing.
 		"--replacement-secret": secretOf(volume(t, cron, container(t, cron, "replace"), "/etc/ruralz/replacement")),
 	}
-	for _, c := range []corev1.Container{container(t, job(t, m).Spec.Template.Spec, "bootstrap"), container(t, cron, "replace")} {
+	jobs := []corev1.Container{container(t, cron, "replace")}
+	if !relays {
+		want["--marker"] = configMapOf(volume(t, spec, container(t, spec, "volume"), "/etc/ruralz/installed"))
+		jobs = append(jobs, container(t, job(t, m).Spec.Template.Spec, "bootstrap"))
+	}
+	for _, c := range jobs {
 		got := map[string]string{}
 		for _, a := range c.Args[1:] {
-			if k, v, ok := strings.Cut(a, "="); ok && want[k] != "" {
+			if k, v, ok := strings.Cut(a, "="); ok && (want[k] != "" || k == "--marker") {
 				got[k] = v
 			}
 		}
@@ -445,30 +455,34 @@ func TestHelperArguments(t *testing.T) {
 	}
 	peers := control.Spec.ServiceName + ".$(POD_NAMESPACE).svc"
 	for _, c := range []corev1.Container{container(t, spec, "volume"), container(t, cron, "replace")} {
-		if !slices.Contains(c.Args, "--peers="+peers) {
-			t.Errorf("%s: args %q look for the peers elsewhere than %s", c.Name, c.Args, peers)
+		if slices.Contains(c.Args, "--peers="+peers) == relays {
+			t.Errorf("%s: args %q, and the peers are at %s", c.Name, c.Args, peers)
 		}
 	}
 }
 
-// TestControlServices holds the T4 row "ruralz-control Services", that of the
-// conversion webhook included.
+// TestControlServices holds the T4 row "ruralz-control Services", those of the
+// conversion webhook and of the relays of other Regions included.
 func TestControlServices(t *testing.T) {
 	m := renderChart(t, webhookChart(t, true), "", "defaults")
 	spec := get[*appsv1.StatefulSet](t, m, release+"-control").Spec.Template.Spec
-	for name, port := range map[string]int32{"api": 8090, "stream": 8091, "peers": 8092, "webhook": 8093} {
+	for name, port := range map[string]int32{"api": 8090, "stream": 8091, "peers": 8092, "relays": 8092, "webhook": 8093} {
 		s := get[*corev1.Service](t, m, release+"-control-"+name)
 		equal(t, name+": type", s.Spec.Type, corev1.ServiceTypeClusterIP)
 		equal(t, name+": number of ports", len(s.Spec.Ports), 1)
 		equal(t, name+": port", s.Spec.Ports[0].Port, port)
 		equal(t, name+": pod port", targetPort(t, container(t, spec, "ruralz-control"), s.Spec.Ports[0].TargetPort), port)
-		// A replica dials its peers before any of them is ready; clients
-		// reach ready replicas alone.
+		// A replica dials its peers before any of them is ready; clients and
+		// relays reach ready replicas alone.
 		equal(t, name+": publishNotReadyAddresses", s.Spec.PublishNotReadyAddresses, name == "peers")
 		equal(t, name+": headless", s.Spec.ClusterIP == corev1.ClusterIPNone, name == "peers")
 	}
-	if n := len(all[*corev1.Service](m)); n != 5 {
-		t.Errorf("%d Services, want the four of ruralz-control and the Nodes'", n)
+	if n := len(all[*corev1.Service](m)); n != 6 {
+		t.Errorf("%d Services, want the five of ruralz-control and the Nodes'", n)
+	}
+	// Without relays to dial it a release has no Service for them.
+	if s, has := find[*corev1.Service](renderChart(t, multiRegionChart(t, false), "", "defaults"), release+"-control-relays"); has {
+		t.Errorf("the chart of a release that serves no relays renders the Service %s", s.Name)
 	}
 }
 
@@ -507,13 +521,14 @@ func TestNodeStatefulSet(t *testing.T) {
 				equal(t, "RURALZ_ZONE", e.ValueFrom.FieldRef.FieldPath, "metadata.labels['topology.kubernetes.io/zone']")
 			}
 		}
-		equal(t, "RURALZ_REGION", env(c)["RURALZ_REGION"], map[string]string{"large": "eu-west-1"}[name])
+		equal(t, "RURALZ_REGION", env(c)["RURALZ_REGION"], map[string]string{"large": "eu-west-1", relayValues: "us-east-1"}[name])
 
 		// The scheme of RURALZ_CONFIG selects the mode.
 		config := map[string]string{
 			"defaults": "ruralz-control://" + release + "-control-stream." + namespace + ".svc:8091", "crd": "ruralz-control://" + release + "-control-stream." + namespace + ".svc:8091",
 			"large": "ruralz-control://" + release + "-control-stream." + namespace + ".svc:8091", "nodes-only": "ruralz-control://control.shop.example:8091",
 			"file-oci": "oci://registry.shop.example/shop/bundle:prod", "file-path": "/etc/ruralzd/files/bundle.yaml",
+			relayValues: "ruralz-control://" + release + "-control-stream." + namespace + ".svc:8091,control.shop.example:8091",
 		}[name]
 		equal(t, "RURALZ_CONFIG", env(c)["RURALZ_CONFIG"], config)
 		token := env(c)["RURALZ_ENROLLMENT_TOKEN_FILE"]
@@ -569,27 +584,49 @@ func TestZoneSpread(t *testing.T) {
 	})
 }
 
-// TestNodeService holds the T4 row "Node Service": UDP 8443 is there with
-// nodes.http3 alone, since not every load balancer serves it beside TCP.
+// TestNodeService holds the T4 row "Node Service": the ports for HTTP/3 and for
+// devices are there with their switches alone.
 func TestNodeService(t *testing.T) {
 	eachValues(t, func(t *testing.T, name string, m manifest) {
 		s := get[*corev1.Service](t, m, release+"-nodes")
 		equal(t, "type", s.Spec.Type, corev1.ServiceTypeLoadBalancer)
 		// source.ip and per-client limits read the client's own address.
 		equal(t, "externalTrafficPolicy", s.Spec.ExternalTrafficPolicy, corev1.ServiceExternalTrafficPolicyLocal)
-		c := container(t, get[*appsv1.StatefulSet](t, m, release+"-nodes").Spec.Template.Spec, "ruralzd")
-		var ports, targets []string
-		for _, p := range s.Spec.Ports {
-			ports = append(ports, fmt.Sprintf("%s %d/%s", p.Name, p.Port, cmp.Or(p.Protocol, corev1.ProtocolTCP)))
-			targets = append(targets, fmt.Sprintf("%s %d/%s", p.Name, targetPort(t, c, p.TargetPort), targetProtocol(c, p.TargetPort)))
-		}
 		want := []string{"http 8080/TCP", "https 8443/TCP"}
 		if name == "large" {
-			want = append(want, "http3 8443/UDP")
+			want = append(want, "http3 8443/UDP", "mqtt 1883/TCP", "mqtts 8883/TCP")
 		}
-		equal(t, "ports", ports, want)
-		equal(t, "pod ports", targets, want)
+		nodePorts(t, m, want...)
 	})
+}
+
+// TestNodePortSwitches holds the same row for each switch by itself: it opens
+// its own port, and no other. UDP 8443 has one since not every load balancer
+// serves it beside TCP, and the ports for devices since few Bundles have a
+// listener for them, and the one of an mqtt listener is cleartext.
+func TestNodePortSwitches(t *testing.T) {
+	for value, port := range map[string]string{
+		"nodes.http3": "http3 8443/UDP", "nodes.mqtt": "mqtt 1883/TCP", "nodes.mqtts": "mqtts 8883/TCP",
+	} {
+		t.Run(value, func(t *testing.T) {
+			nodePorts(t, render(t, "", "--set", value+"=true"), "http 8080/TCP", "https 8443/TCP", port)
+		})
+	}
+}
+
+// nodePorts checks that the Service of the Nodes has the ports of want, each a
+// name with a number and a protocol, and that each leads to the port of the
+// pods that has the same.
+func nodePorts(t *testing.T, m manifest, want ...string) {
+	t.Helper()
+	c := container(t, get[*appsv1.StatefulSet](t, m, release+"-nodes").Spec.Template.Spec, "ruralzd")
+	var ports, targets []string
+	for _, p := range get[*corev1.Service](t, m, release+"-nodes").Spec.Ports {
+		ports = append(ports, fmt.Sprintf("%s %d/%s", p.Name, p.Port, cmp.Or(p.Protocol, corev1.ProtocolTCP)))
+		targets = append(targets, fmt.Sprintf("%s %d/%s", p.Name, targetPort(t, c, p.TargetPort), targetProtocol(c, p.TargetPort)))
+	}
+	equal(t, "ports", ports, want)
+	equal(t, "pod ports", targets, want)
 }
 
 // targetProtocol returns the protocol of the port a named target port reaches.
@@ -746,10 +783,11 @@ func TestZoneShare(t *testing.T) {
 }
 
 // TestDisruptionBudgets holds the T4 row "PodDisruptionBudgets": one
-// ruralz-control pod, whatever their number, which keeps the quorum.
+// ruralz-control pod, whatever their number, which keeps the quorum, and of two
+// relays one.
 func TestDisruptionBudgets(t *testing.T) {
 	one := intstr.FromInt32(1)
-	for _, name := range []string{"defaults", "large"} {
+	for _, name := range []string{"defaults", "large", relayValues} {
 		b := get[*policyv1.PodDisruptionBudget](t, render(t, name), release+"-control")
 		equal(t, name+": maxUnavailable", b.Spec.MaxUnavailable, &one)
 		if b.Spec.MinAvailable != nil {
@@ -767,8 +805,10 @@ func TestTermination(t *testing.T) {
 	nodes := get[*appsv1.StatefulSet](t, m, release+"-nodes").Spec.Template.Spec
 	equal(t, "grace period of a Node", *nodes.TerminationGracePeriodSeconds, int64(45))
 	equal(t, "preStop of a Node", container(t, nodes, "ruralzd").Lifecycle.PreStop, &corev1.LifecycleHandler{Sleep: &corev1.SleepAction{Seconds: 5}})
-	control := get[*appsv1.StatefulSet](t, m, release+"-control").Spec.Template.Spec
-	equal(t, "grace period of a replica", *control.TerminationGracePeriodSeconds, int64(30))
+	for role, m := range map[string]manifest{"replica": m, "relay": render(t, relayValues)} {
+		control := get[*appsv1.StatefulSet](t, m, release+"-control").Spec.Template.Spec
+		equal(t, "grace period of a "+role, *control.TerminationGracePeriodSeconds, int64(30))
+	}
 }
 
 // rights renders the rules of a Role as "verbs resources [names]".
@@ -896,6 +936,15 @@ func TestRBAC(t *testing.T) {
 				"Role payments/shop-nodes-discovery":  {"list,watch endpointslices.discovery.k8s.io"},
 				"ServiceAccount token of shop-nodes ": nil,
 			},
+			// No right to the definitions, and its one token checks the Nodes'
+			// service account tokens.
+			relayValues: {
+				"Role edge/shop-control-replacement": {
+					"list pods", "create secrets,configmaps", "get,update secrets [shop-control-join]",
+					"get,update configmaps [shop-enrollment-pins shop-control-relay-ids]",
+				},
+				"ServiceAccount token of shop-control ": nil,
+			},
 		}
 		if webhook {
 			definitions := "get,patch customresourcedefinitions.apiextensions.k8s.io [" + strings.Join(names, " ") + "]"
@@ -960,7 +1009,7 @@ func TestImages(t *testing.T) {
 }
 
 // copyChart copies the chart into a directory of t.
-func copyChart(t *testing.T) string {
+func copyChart(t testing.TB) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "ruralz")
 	if err := os.CopyFS(dir, os.DirFS(chartDir)); err != nil {
@@ -991,25 +1040,27 @@ func TestUpgradeReplacesNoPodByItself(t *testing.T) {
 	equal(t, "bootstrap Job", job(t, after).Name, job(t, before).Name)
 }
 
-// TestNames renders the longest release name: every name built on it fits
-// its object, a Job and a Service 63 characters and a CronJob 52.
+// TestNames renders the longest release name with either role: every name built
+// on it fits its object, a Job and a Service 63 characters and a CronJob 52.
 func TestNames(t *testing.T) {
-	long := strings.Repeat("r", 32)
-	out, errs, err := helm(t, "", "template", long, webhookChart(t, true), "--namespace", strings.Repeat("n", 63), "--set-json", bindings)
-	if err != nil {
-		t.Fatalf("helm template: %v\n%s", err, errs)
-	}
-	for _, o := range decode(t, out) {
-		limit := 253
-		switch kind(o) {
-		case "Job", "Service":
-			limit = 63
-		case "CronJob", "StatefulSet":
-			// A StatefulSet's pods carry its name and a hash as a label.
-			limit = 52
+	long, chart := strings.Repeat("r", 32), webhookChart(t, true)
+	for role, args := range map[string][]string{"replicas": {"--set-json", bindings}, "relays": {"--values", filepath.Join(valuesDir, relayValues+".yaml")}} {
+		out, errs, err := helm(t, "", append([]string{"template", long, chart, "--namespace", strings.Repeat("n", 63)}, args...)...)
+		if err != nil {
+			t.Fatalf("%s: helm template: %v\n%s", role, err, errs)
 		}
-		if len(o.GetName()) > limit {
-			t.Errorf("%s %s has %d characters, more than %d", kind(o), o.GetName(), len(o.GetName()), limit)
+		for _, o := range decode(t, out) {
+			limit := 253
+			switch kind(o) {
+			case "Job", "Service":
+				limit = 63
+			case "CronJob", "StatefulSet":
+				// A StatefulSet's pods carry its name and a hash as a label.
+				limit = 52
+			}
+			if len(o.GetName()) > limit {
+				t.Errorf("%s: %s %s has %d characters, more than %d", role, kind(o), o.GetName(), len(o.GetName()), limit)
+			}
 		}
 	}
 }

@@ -18,10 +18,18 @@ func (e *encoder) geminiParts() []object {
 	for _, t := range e.a.Thinking {
 		out = append(out, object{{"text", t}, {"thought", true}})
 	}
-	signed := len(e.a.Thinking) > 0 // the first part after reasoning is signed
+	// The first part behind the reasoning is signed, and by the newer models the first
+	// call, or without any the last text.
+	at := len(out)
+	if signsCalls(e.q.model) {
+		at += len(e.a.Text)
+		if len(e.a.ToolCalls) == 0 {
+			at--
+		}
+	}
 	sign := func(o object) object {
-		if signed {
-			o, signed = append(o, member{"thoughtSignature", signature}), false
+		if len(e.a.Thinking) > 0 && len(out) == at {
+			o = append(o, member{"thoughtSignature", e.signature()})
 		}
 		return o
 	}

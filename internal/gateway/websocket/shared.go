@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -18,6 +17,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/websocket/handshake"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
@@ -111,17 +112,9 @@ func (e *Engine) newShared(conn *Conn, held *stream.Stream, maxMessage int64, up
 // so.
 func (c *shared) run(ctx context.Context) {
 	defer c.held.Close()
-	defer func() {
-		if f := recovered(recover()); f != nil {
-			if in, ok := f.Value.(snapshot.Fault); ok {
-				f = &in
-			}
-			c.log.LogAttrs(ctx, slog.LevelError, "shared WebSocket connection panic recovered",
-				slog.String(catalog.KeyUpstream, c.upstream),
-				slog.String(catalog.KeyPanicType, fmt.Sprintf("%T", f.Value)),
-				slog.String(catalog.KeyStack, string(f.Stack)))
-		}
-	}()
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		c.log.ErrorContext(ctx, "shared WebSocket connection panic recovered", append([]any{catalog.KeyUpstream, c.upstream}, faultlog.Attrs(f)...)...)
+	})
 	c.loop.Run(ctx, c.read, c.write)
 }
 

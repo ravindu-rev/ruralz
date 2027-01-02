@@ -6,7 +6,6 @@
 package testrun
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,7 +15,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -25,6 +23,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/launch/launchtest"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/binaries"
@@ -37,14 +36,13 @@ const buildTimeout = 10 * time.Minute
 // between two moves.
 const step = 100 * time.Millisecond
 
-// builtRuralzd holds the ruralzd TestMain built, or took from
+// builtRuralzd holds the ruralzd runTests built, or took from
 // RURALZ_TEST_BIN_DIR.
 var builtRuralzd binaries.Set
 
-// TestMain builds ruralzd once per test binary as the controllable-clock
-// build, and removes it when the tests end.
-func TestMain(m *testing.M) { os.Exit(runTests(m)) }
-
+// runTests builds ruralzd once per test binary as the controllable-clock
+// build that serves the milestone in progress, runs the tests, and removes it
+// when they end.
 func runTests(m *testing.M) int {
 	dir, err := os.MkdirTemp("", "ruralz-test-bin-")
 	if err != nil {
@@ -59,30 +57,12 @@ func runTests(m *testing.M) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), buildTimeout)
 	defer cancel()
-	builtRuralzd, err = binaries.Build(ctx, root, dir, binaries.BuildOptions{TestClock: true, Commands: []string{binaries.Ruralzd}})
+	builtRuralzd, err = binaries.Build(ctx, root, dir, binaries.BuildOptions{TestClock: true, Preview: true, Commands: []string{binaries.Ruralzd}})
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "testrun: %v\n", err)
 		return 2
 	}
 	return m.Run()
-}
-
-// lockedBuffer is a buffer safe for concurrent use.
-type lockedBuffer struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
-
-func (b *lockedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.b.Write(p)
-}
-
-func (b *lockedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.b.String()
 }
 
 // bundleYAML is a Bundle whose one Route redirects /old to /new.
@@ -174,7 +154,10 @@ func startCases(t *testing.T, mutate func(*Options), environ []string, dir strin
 	node, child := launchtest.CommandSocket(t)
 	ctx, stop := context.WithCancelCause(context.Background())
 	r := &caseRun{t: t, clk: clocktest.New(epoch()), node: node, stop: stop, done: make(chan int, 1), stdout: &lockedBuffer{}, stderr: &lockedBuffer{}}
-	o := Options{Clock: r.clk, Version: launchtest.BinaryVersion(t, builtRuralzd.Ruralzd), Serves: servesRelease}
+	o := Options{Clock: r.clk, Version: launchtest.BinaryVersion(t, builtRuralzd.Ruralzd), Serves: builtRuralzd.Serves}
+	if builtRuralzd.Preview {
+		o.Serving = new(milestone.Preview())
+	}
 	o.Launch.ExtraFiles = []*os.File{child}
 	o.Notify = func(chan<- os.Signal, ...os.Signal) {}
 	o.StopNotify = func(chan<- os.Signal) {}
@@ -261,42 +244,51 @@ func TestBundleRun(t *testing.T) {
 }
 
 // TestBundleRunStopsAtOnce: once the command is done with the ruralzd that it
-// launched, after the last case or an exit 2, the second SIGTERM takes the Drain
-// to its deadline, though the clock of ruralzd stands still from its start on.
+// launched, after the last case, an exit 2 or a panic, the second SIGTERM takes the
+// Drain to its deadline, though the clock of ruralzd stands still from its start on,
+// and its private directory goes.
 func TestBundleRunStopsAtOnce(t *testing.T) {
 	for name, tc := range map[string]struct {
 		mutate func(*Options)
 		code   int
+		stderr string
 	}{
 		"after the cases": {code: command.ExitNegative},
 		"after a ruralzd of another release": {
 			mutate: func(o *Options) { o.Version = "9.9.9" }, code: command.ExitNoResult,
+		},
+		"after a panic": {
+			mutate: func(o *Options) { o.Clock = goroutinetest.OnUse(o.Clock, goroutinetest.PanicIn("(*target).runCase(")) },
+			code:   command.ExitNoResult, stderr: "\nruralz test run: internal error: " + goroutinetest.Value + "\n",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			write(t, dir, "bundle/ruralz.yaml", bundleYAML)
 			code, stdout, stderr := startCases(t, tc.mutate, nil, filepath.Join(dir, "bundle"), write(t, dir, "redirects.yaml", bundleCases)).end()
-			if code != tc.code || !strings.Contains(stderr, jumpRecord) {
-				t.Errorf("exit %d, want %d and the record %q\n--- stdout ---\n%s\n--- stderr ---\n%s", code, tc.code, jumpRecord, stdout, stderr)
+			if code != tc.code || !strings.Contains(stderr, jumpRecord) || !strings.Contains(stderr, tc.stderr) {
+				t.Errorf("exit %d, want %d, the record %q and %q\n--- stdout ---\n%s\n--- stderr ---\n%s", code, tc.code, jumpRecord, tc.stderr, stdout, stderr)
+			}
+			if entries, _ := os.ReadDir(os.TempDir()); len(entries) != 0 {
+				t.Errorf("the private directory stays: %v", entries)
 			}
 		})
 	}
 }
 
 // TestBundleRunRefused: a Bundle that ruralzd refuses for good, here one with an
-// Upstream of a protocol that no release serves before milestone M4, ends the
-// command at once, though the ready timeout is far away: no case runs, and it
+// Upstream that asks for HTTP/3, which no release serves in FIPS 140-3 mode, ends
+// the command at once, though the ready timeout is far away: no case runs, and it
 // exits 2 with the cause on standard error, in both forms of the output.
 func TestBundleRunRefused(t *testing.T) {
-	const cause = `RZ-CFG-040 protocol "kafka" is not served by this release (Planned (M4))`
+	const cause = `RZ-CFG-040 HTTP/3 is not served in FIPS 140-3 mode`
 	dir := t.TempDir()
-	write(t, dir, "bundle/ruralz.yaml", bundleYAML+"---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: events}\n"+
-		"spec:\n  protocol: kafka\n  endpoints: [{address: \"127.0.0.1:9092\"}]\n")
+	write(t, dir, "bundle/ruralz.yaml", bundleYAML+"---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: quic}\n"+
+		"spec:\n  protocol: http\n  httpVersion: http3\n  endpoints: [{address: \"127.0.0.1:9443\"}]\n  tls: {}\n")
 	cases := write(t, dir, "redirects.yaml", bundleCases)
 	for _, output := range []string{"text", "json"} {
 		t.Run(output, func(t *testing.T) {
-			r := startCases(t, nil, nil, filepath.Join(dir, "bundle"), "--ready-timeout", "10h", "--output", output, cases)
+			r := startCases(t, nil, []string{"GODEBUG=fips140=on"}, filepath.Join(dir, "bundle"), "--ready-timeout", "10h", "--output", output, cases)
 			r.until("ruralzd to refuse the Bundle", func() { time.Sleep(10 * time.Millisecond) }, func() bool { return r.logged("revision rejected") })
 			// The clock of ruralzd stands still, so it tries nothing again.
 			r.until("the command to stop ruralzd", func() { r.clk.Advance(step); time.Sleep(step) }, func() bool { return r.logged(drainRecord) })

@@ -12,9 +12,10 @@
 // # Taking a set
 //
 // Each source follows its kinds through internal/kube and holds their
-// objects in the Bundle form: the API group changed, the fields that are null
-// dropped and, but for the name, labels and annotations, what the API server
-// sets dropped. A change of that form, of nothing else, starts a window; once
+// objects in the Bundle form: the API group changed, the version that of the
+// hub whichever one they were read in, the fields that are null dropped and,
+// but for the name, labels and annotations, what the API server sets dropped.
+// A change of that form, of nothing else, starts a window; once
 // the set was quiet for Window, or MaxDelay after the first change, it is
 // taken, so one apply of many objects is one change. Nothing is taken while a
 // kind is not known as it is: an API server outage, a missing permission or a
@@ -56,6 +57,12 @@
 // conditions in the CRD path"). An object that changed since its set was
 // taken waits for the next one. A failure to write a condition stops no
 // build.
+//
+// # Faults
+//
+// A panic in the work of one source ends that source alone: it is logged with
+// its stack, and the source lists its kinds and goes on as a new one after a
+// backoff (docs/architecture/04-control-plane-and-gitops.md "Faults").
 package crd
 
 import (
@@ -78,9 +85,10 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/config"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
-	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // Timing and bounds of a CRD source, every one a target
@@ -200,8 +208,8 @@ type Options struct {
 	// Rand draws jitter; nil selects the math/rand/v2 global source. It is
 	// called from several goroutines at once.
 	Rand rand.Source
-	// Views check the objects of control kinds in the version they are read
-	// in; nil is the embedded schema of it, compiled for the first of them.
+	// Views check the objects of control kinds in the hub's version; nil is
+	// the embedded schema of it, compiled for the first of them.
 	Views *schemaview.Set
 }
 
@@ -231,7 +239,7 @@ func New(o Options) *Watcher {
 			return o.Views, nil
 		}
 		// Compiling a schema takes a while and only control kinds need it.
-		idx, err := schemaidx.EmbeddedOf(v1alpha1.APIVersion)
+		idx, err := schemaidx.EmbeddedOf(convert.HubAPIVersion)
 		if err != nil {
 			return nil, err
 		}
@@ -244,6 +252,8 @@ func New(o Options) *Watcher {
 // change. Without a binding it reads nothing and opens no connection.
 func (w *Watcher) Lead(ctx context.Context) {
 	var api API
+	sources, ctx := goroutine.NewGroup(ctx)
+	defer sources.Stop()
 	running := map[string]*runner{}
 	defer func() {
 		for _, r := range running {
@@ -277,7 +287,7 @@ func (w *Watcher) Lead(ctx context.Context) {
 		if api != nil {
 			for namespace, environments := range want {
 				if running[namespace] == nil {
-					running[namespace] = w.start(ctx, api, namespace, environments)
+					running[namespace] = w.start(ctx, sources, api, namespace, environments)
 				}
 			}
 		}
@@ -317,16 +327,39 @@ type runner struct {
 	done         chan struct{}
 }
 
-// start runs the source of a namespace, or of the control kinds for "".
-func (w *Watcher) start(ctx context.Context, api API, namespace string, environments []string) *runner {
+// start runs the source of a namespace, or of the control kinds for "", on a
+// goroutine of sources.
+func (w *Watcher) start(ctx context.Context, sources *goroutine.Group, api API, namespace string, environments []string) *runner {
 	ctx, cancel := context.WithCancel(ctx)
 	r := &runner{environments: environments, cancel: cancel, done: make(chan struct{})}
-	src := w.newSource(api, namespace, environments)
-	go func() {
+	sources.Go(func() {
 		defer close(r.done)
-		src.run(ctx)
-	}()
+		w.keep(ctx, api, namespace, environments)
+	})
 	return r
+}
+
+// keep runs the source of a namespace until ctx ends. A source that panics has
+// nothing that another one takes over, so a new one begins, after the backoff of
+// the failures in a row: the faults that are less than RetryMax apart.
+func (w *Watcher) keep(ctx context.Context, api API, namespace string, environments []string) {
+	for failures := 1; ; failures++ {
+		src, begun := w.newSource(api, namespace, environments), w.o.Clock.Now()
+		err := goroutine.Try(func() error {
+			src.run(ctx)
+			return nil
+		})
+		if err == nil {
+			return
+		}
+		src.log.ErrorContext(ctx, "kubernetes object source panicked, started again", faultlog.Of(err)...)
+		if w.o.Clock.Since(begun) >= RetryMax {
+			failures = 1
+		}
+		if w.o.Clock.Sleep(ctx, w.backoff(failures)) != nil {
+			return
+		}
+	}
 }
 
 // stop ends the source and waits for it.

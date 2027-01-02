@@ -841,7 +841,8 @@ func caseSupergraphReload(t *testing.T, n *operationNode) {
 
 // traced renders a Bundle with one Route on the supergraph of version 2, whose effective
 // Filter Chain subscribes every Phase, onRoute and onChunk through the Plugin of image.
-// The Upstream of loans retries an attempt that is answered with 503.
+// The Upstream of loans has the retries of the default, so a query that is answered with
+// 503 is sent once more.
 func (n *operationNode) traced(image string) []byte {
 	var b graphQLBundle
 	b.gateway("traced", n.telemetry)
@@ -862,7 +863,7 @@ spec: {type: plugin, plugin: guest, config: {}}
 `, image)
 	const policies = "\n  policies: [{name: leg}, {name: answer}]"
 	b.upstream("books-h1", "graphql", n.origin.addr(upH1), once+policies)
-	b.upstream("loans-h1", "graphql", n.origin.addr(upH1), "\n  retries: {attempts: 1, retryOn: 'response.status == 503'}"+policies)
+	b.upstream("loans-h1", "graphql", n.origin.addr(upH1), policies)
 	b.upstream("people-h1", "graphql", n.origin.addr(upH1), once+policies)
 	b.route("library", "path: {exact: /library}", n.onGraph(graphFile(version2), upH1, "  timeout: 120s\n"), "edge", "rules", "guest")
 	return []byte(b.text.String())

@@ -1,0 +1,19 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: Plugin
+metadata:
+  name: filters
+spec:
+  image: ghcr.io/acme/proxy-wasm-filters:2.1.0@sha256:fc37c2971bb6e82aa12a871aed718818afcf45ab42bd093f0cf52f4ad8045435
+  abi: proxy-wasm
+  rootId: ""
+  phases: [onRequestHeaders]

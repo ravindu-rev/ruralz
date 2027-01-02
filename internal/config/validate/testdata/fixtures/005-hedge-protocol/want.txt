@@ -1,0 +1,8 @@
+extra.yaml:7:25 error RZ-CFG-005 Upstream/websocket spec.retries.hedgeDelay: retries.hedgeDelay applies to protocol http, graphql or grpc only, and this Upstream has protocol websocket
+extra.yaml:15:38 error RZ-CFG-005 Upstream/ai spec.retries.hedgeDelay: retries.hedgeDelay applies to protocol http, graphql or grpc only, and this Upstream has protocol ai
+extra.yaml:24:25 error RZ-CFG-005 Upstream/kafka spec.retries.hedgeDelay: retries.hedgeDelay applies to protocol http, graphql or grpc only, and this Upstream has protocol kafka
+extra.yaml:33:25 error RZ-CFG-005 Upstream/nats spec.retries.hedgeDelay: retries.hedgeDelay applies to protocol http, graphql or grpc only, and this Upstream has protocol nats
+extra.yaml:42:25 error RZ-CFG-005 Upstream/mqtt spec.retries.hedgeDelay: retries.hedgeDelay applies to protocol http, graphql or grpc only, and this Upstream has protocol mqtt
+extra.yaml:50:25 error RZ-CFG-005 Upstream/grpc spec.retries.hedgeDelay: the descriptors of a grpc Upstream say which calls may be hedged, and this Upstream pins none (pin a FileDescriptorSet of the services as grpc.descriptors)
+extra.yaml:59:25 error RZ-CFG-005 Upstream/grpc-without-descriptors spec.retries.hedgeDelay: retries.hedgeDelay is zero, which leaves the first attempt no time to answer (remove hedgeDelay for no hedge)
+extra.yaml:59:25 error RZ-CFG-005 Upstream/grpc-without-descriptors spec.retries.hedgeDelay: the descriptors of a grpc Upstream say which calls may be hedged, and this Upstream pins none (pin a FileDescriptorSet of the services as grpc.descriptors)

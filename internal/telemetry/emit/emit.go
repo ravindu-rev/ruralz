@@ -38,6 +38,13 @@ type Gauge interface {
 	Set(v int64)
 }
 
+// OptionalGauge is a gauge handle for a number that at times nobody knows: its series is
+// there from Set to Clear, and not before the first Set.
+type OptionalGauge interface {
+	Set(v int64)
+	Clear()
+}
+
 // Histogram records integers: nanoseconds for duration sets, bytes for the
 // bytes set, millionths for the ratio set.
 type Histogram interface {
@@ -62,11 +69,14 @@ type Exemplar struct {
 // Label value indexes. Each enumerated label of catalog.Families is an
 // index into the handle arrays below; Num* is the array length.
 
-// Protocols of a connection: http1, http2, http3.
+// Protocols of a connection: http1, http2, http3, and mqtt for that of a
+// device (catalog.ConnectionProtocols). A message counts under mqtt too, whether
+// a device or an MQTT broker has sent it.
 const (
 	ProtoHTTP1 = iota
 	ProtoHTTP2
 	ProtoHTTP3
+	ProtoMQTT
 	NumProtocols
 )
 
@@ -78,9 +88,17 @@ const (
 	ProtoWebSocket
 	ProtoGRPC
 	ProtoGraphQL
-	NumRequestProtocols
 	// NumSessionProtocols is how many protocols sessions have.
-	NumSessionProtocols = NumRequestProtocols - NumProtocols
+	NumSessionProtocols = iota
+)
+
+// Protocols of a message that comes from a broker: kafka, nats. Nobody has a
+// connection of these to a listener, so they follow those of the sessions.
+const (
+	ProtoKafka = iota + NumProtocols + NumSessionProtocols
+	ProtoNATS
+	// NumRequestProtocols is how many protocols a request can count under.
+	NumRequestProtocols
 )
 
 // Origins: upstream, node, dependency.
@@ -154,6 +172,13 @@ const (
 	NumMirrorResults
 )
 
+// Hedge results: won, lost (catalog.HedgeResults).
+const (
+	HedgeWon = iota
+	HedgeLost
+	NumHedgeResults
+)
+
 // Results of an operation on a GraphQL session: completed, refused, failed,
 // canceled (catalog.SessionOperationResults).
 const (
@@ -218,13 +243,14 @@ const (
 	NumModes
 )
 
-// Attempt errors: none, connect, timeout, reset, tls.
+// Attempt errors: none, connect, timeout, reset, tls, refused.
 const (
 	ErrNone = iota
 	ErrConnect
 	ErrTimeout
 	ErrReset
 	ErrTLS
+	ErrRefused
 	NumAttemptErrors
 )
 
@@ -243,21 +269,28 @@ const (
 	NumEjectReasons
 )
 
-// Upstream degraded reasons: panic, discovery_stale, balancer_budget.
+// Upstream degraded reasons: panic, discovery_stale, balancer_budget,
+// broker_unreachable.
 const (
 	UpDegradedPanic = iota
 	UpDegradedDiscoveryStale
 	UpDegradedBalancerBudget
+	UpDegradedBrokerUnreachable
 	NumUpDegraded
 )
 
 // CEL fields that a request to an Upstream evaluates: hashKey, retryOn and
-// failureWhen of the Upstream, and when of the candidates of its AIModels.
+// failureWhen of the Upstream, when of the candidates of its AIModels, and
+// topicExpression, key, headers and messageId of the messaging settings of a broker.
 const (
 	CELHashKey = iota
 	CELRetryOn
 	CELFailureWhen
 	CELWhen
+	CELTopicExpression
+	CELKey
+	CELHeaders
+	CELMessageID
 	NumCELFields
 )
 
@@ -340,12 +373,13 @@ const (
 )
 
 // ListenerRequests counts ruralz_http_listener_requests_total; protocol is
-// a connection's or a session's.
+// a connection's, a session's or a message's.
 type ListenerRequests interface {
 	Inc(s Stripe, protocol int, status int, origin int)
 }
 
-// ListenerMetrics are one listener's handles.
+// ListenerMetrics are the handles of one value of the label listener: a listener
+// or an event source.
 type ListenerMetrics struct {
 	Requests        ListenerRequests
 	GatewayDuration Histogram
@@ -358,6 +392,10 @@ type ListenerMetrics struct {
 	// Sessions records ruralz_http_session_duration_seconds; Session
 	// returns the handle of a protocol.
 	Sessions [NumSessionProtocols]Histogram
+	// Devices are for an mqtt or mqtts listener (Shape.DeviceListeners), and Source is
+	// for an event source (Shape.EventSources).
+	Devices DeviceMetrics
+	Source  EventSourceMetrics
 }
 
 // Session returns the histogram of the sessions of protocol, one of the
@@ -477,6 +515,7 @@ type UpstreamMetrics struct {
 	AttemptDuration      Histogram
 	Retries              Counter
 	RetryBudgetExhausted Counter
+	Hedges               [NumHedgeResults]Counter
 	BreakerState         [NumBreakerStates]Gauge
 	Ejections            [NumEjectReasons]Counter
 	HealthyEndpoints     Gauge
@@ -484,6 +523,12 @@ type UpstreamMetrics struct {
 	Degraded             [NumUpDegraded]Gauge
 	CELErrors            [NumCELFields]Counter
 	PoolConnections      [NumPoolStates]Gauge
+	// Unconfirmed is ruralz_upstream_unconfirmed_messages, of the Upstream of a message
+	// broker (Shape.Brokers).
+	Unconfirmed Gauge
+	// Credential records what the Node fetches to sign in at the brokers of an Upstream
+	// (BrokerShape.Fetches).
+	Credential *CredentialMetrics
 }
 
 // StateMetrics are the State Store handles, indexed by the StateOp*,
@@ -540,10 +585,21 @@ type NodeMetrics struct {
 
 // Shape is what admission needs from a compiled Revision.
 type Shape struct {
+	// Listeners are the listeners of the Gateway and its event sources, no two
+	// with one name.
 	Listeners []string
 	Routes    []string
 	Upstreams []string
 	Policies  []PolicyShape
+	// DeviceListeners are the names (a subset of Listeners) of the mqtt and
+	// mqtts listeners. Of the families with the label protocol they have the
+	// label sets of mqtt alone, which no other listener has, and only they have
+	// those of ListenerMetrics.Devices.
+	DeviceListeners []string
+	// EventSources are those of Listeners that are event sources. Of the families
+	// with the label protocol each has the label sets of its own protocol alone, and it
+	// has none about the connections of clients, since the Node connects to its broker.
+	EventSources []EventSourceShape
 	// CachedRoutes are the names (a subset of Routes) of the Routes whose
 	// effective chain holds a cache Policy at any scope. Only these get
 	// ruralz_cache_requests_total and ruralz_cache_revalidations_total
@@ -562,12 +618,35 @@ type Shape struct {
 	// ruralz_graphql_session_operation_duration_seconds; every other Route's
 	// RouteMetrics.Operations holds no-op handles.
 	SessionRoutes []string
+	// Brokers are the Upstreams of a message broker, each one of Upstreams. Only these
+	// get a ruralz_upstream_unconfirmed_messages label set, and they get none of
+	// ruralz_upstream_ejections_total, ruralz_upstream_healthy_endpoints and
+	// ruralz_upstream_probes_skipped_total, since neither a balancer nor a health check
+	// chooses among brokers: those handles are no-ops.
+	Brokers []BrokerShape
 	// Mirrors are the Route mirrors, each named by its Route (one of
 	// Routes) and the Upstream it copies requests to: each gets the label
 	// sets of ruralz_upstream_mirrors_total.
 	Mirrors []MirrorShape
 	// AI are the AI Routes and what they call; empty without any.
 	AI AIShape
+}
+
+// EventSourceShape names an event source for admission.
+type EventSourceShape struct {
+	Name string
+	// Protocol is the protocol of its messages: ProtoKafka, ProtoNATS or ProtoMQTT.
+	Protocol int
+}
+
+// BrokerShape names the Upstream of a message broker for admission.
+type BrokerShape struct {
+	Upstream string
+	// Fetches is set when the Node fetches what it signs in with: an access token or
+	// keyless AWS credentials. Only then does the Upstream get the label sets of
+	// ruralz_upstream_token_age_seconds and ruralz_upstream_token_refresh_failures_total;
+	// the handles of any other one are no-ops.
+	Fetches bool
 }
 
 // MirrorShape names one Route mirror for admission.
@@ -610,7 +689,7 @@ type Plan interface {
 	// AICredential returns the handles of the token or the keyless credentials
 	// that the Node fetches for the AIProvider provider; those of one with an API
 	// key or static keys record nothing.
-	AICredential(provider string) *AICredentialMetrics
+	AICredential(provider string) *CredentialMetrics
 }
 
 // Binding tracks which label sets a snapshot references.
@@ -686,9 +765,46 @@ type FilterAttrs struct {
 
 // UpstreamAttrs are the attributes of ruralz.upstream.<name>.
 type UpstreamAttrs struct {
+	// Hedge marks the attempt that a leg sent to another Endpoint while its
+	// first one still waited for its answer.
+	Hedge    bool
 	Attempt  int
 	Endpoint string
 	Step     string
+	// Messaging is the messaging system, such as "kafka", when the attempt sends a
+	// message to a broker: the span is then of kind PRODUCER and has the attributes of
+	// the messaging conventions (catalog.AttrMessagingDestination and those after it)
+	// instead of those for HTTP.
+	Messaging string
+}
+
+// MessageAttrs are the attributes of the CONSUMER span of an attempt of a message that
+// is a request, known at its start (docs/architecture/10-observability.md "Span model").
+type MessageAttrs struct {
+	// Listener is the event source or the MQTT listener that the message came from, and
+	// System its messaging system: kafka, nats or mqtt.
+	Listener, System string
+	// Topic is the topic or the subject, and ID the ID of the message, "" without one.
+	Topic, ID string
+	// Group is the consumer group of an event source, "" for the message of a device.
+	Group string
+	// Partition and Offset are where Kafka has the message; Partition is "" for every
+	// other system.
+	Partition string
+	Offset    int64
+	// Tentative says that the attempt may turn out to be none, so the spans below this
+	// one wait until it has ended (MessageSpan).
+	Tentative bool
+}
+
+// MessageSpan is the span of a sampled attempt of a message. Where the attempt is
+// Tentative, the spans below it, which end before it does, are exported once End says
+// that it was an attempt.
+type MessageSpan interface {
+	Span
+	// Discard takes the place of End for a tentative attempt that was none: neither
+	// this span nor any below it is exported, and nothing counts them.
+	Discard()
 }
 
 // Tracer makes the per-request trace decision and starts spans. Span names
@@ -708,6 +824,10 @@ type Tracer interface {
 	// allocates nothing.
 	DecideChild(parent, d *Decision)
 	StartServer(ctx context.Context, d *Decision, method string, a ServerAttrs) (context.Context, Span)
+	// StartMessage starts the CONSUMER span of an attempt of a message that is a
+	// request, which takes the place of the server span. It is a MessageSpan while the
+	// spans of sampled requests are exported.
+	StartMessage(ctx context.Context, d *Decision, a MessageAttrs) (context.Context, Span)
 	StartRouteMatch(ctx context.Context) (context.Context, Span)
 	StartFilter(ctx context.Context, spanName string, a FilterAttrs) (context.Context, Span)
 	StartUpstream(ctx context.Context, spanName string, a UpstreamAttrs) (context.Context, Span)
@@ -743,7 +863,10 @@ func (noopExcluder) Leave(time.Time) {}
 // never views of pooled buffers; the writer truncates and encodes. Messages
 // is true for a stream or session whose messages were counted, MessagesIn
 // those the client sent and MessagesOut those it got; the record of any
-// other request holds no counts.
+// other request holds no counts. MessagePosition is where the broker of an event
+// source has the message that the request stands for, "" where it says no place, and
+// MessageAttempt which attempt of the message this is, from 1 and zero for every other
+// request.
 type AccessRecord struct {
 	Start                                time.Time
 	TraceID                              [16]byte
@@ -758,6 +881,8 @@ type AccessRecord struct {
 	RequestBytes, ResponseBytes          int64
 	Messages                             bool
 	MessagesIn, MessagesOut              int64
+	MessagePosition                      string
+	MessageAttempt                       int
 	GatewayDuration                      time.Duration
 	GatewayDurationSkipped               bool
 	UpstreamDuration, StateStoreDuration time.Duration

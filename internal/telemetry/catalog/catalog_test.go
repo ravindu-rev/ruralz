@@ -30,10 +30,10 @@ type family struct {
 
 const (
 	sc    = "status_class=1xx|2xx|3xx|4xx|5xx"
-	proto = "protocol=http1|http2|http3"
+	proto = "protocol=http1|http2|http3|mqtt"
 	// reqProto are the protocols a request counts under, sessionProto
 	// those of the ones measured as sessions.
-	reqProto     = proto + "|sse|websocket|grpc|graphql"
+	reqProto     = proto + "|sse|websocket|grpc|graphql|kafka|nats"
 	sessionProto = "protocol=sse|websocket|grpc|graphql"
 	ph           = "phase=onRequestHeaders|onRequestBody|onRoute|onUpstreamRequest|onUpstreamResponseHeaders|onUpstreamResponseBody|onResponse|onLog|onChunk"
 	ops          = "gcra|quota|cache_get|script_multi|pipeline|cache_set|cache_invalidate|refund|plugin_get|plugin_incr|budget|settle|semantic_get|semantic_set"
@@ -73,6 +73,9 @@ func m1Families() []family {
 		{ListenerOpenConnections, Gauge, BoundsNone, "{connections}", []string{"listener", proto}, L, false},
 		{ListenerConnectionsTotal, Counter, BoundsNone, "{connections}", []string{"listener", proto, "result=accepted|tls_failure|refused"}, L, false},
 		{ListenerTLSHandshakeDurationSeconds, Histogram, BoundsRequest, "s", []string{"listener"}, L, false},
+		{MQTTConnections, Gauge, BoundsNone, "{connections}", []string{"listener", "version=3.1.1|5.0"}, L, false},
+		{MQTTConnectsTotal, Counter, BoundsNone, "{connects}", []string{"listener", "version=3.1.1|5.0", "result=accepted|denied|unavailable|invalid|lost"}, L, false},
+		{MQTTDisconnectsTotal, Counter, BoundsNone, "{disconnects}", []string{"listener", "reason=disconnected|lost|invalid|taken_over|revoked|withdrawn|expired|superseded|resend|shutdown|fault"}, L, false},
 		{FilterDurationSeconds, Histogram, BoundsFast, "s", []string{"policy", ph}, P, true},
 		{FilterShortCircuitsTotal, Counter, BoundsNone, "{responses}", []string{"policy", ph, sc}, P, true},
 		{FilterFailuresTotal, Counter, BoundsNone, "{failures}", []string{"policy", ph, "mode=open|closed"}, P, false},
@@ -89,17 +92,21 @@ func m1Families() []family {
 		{CacheStoreSkippedTotal, Counter, BoundsNone, "{stores}", []string{"policy", "reason=size_limit|buffer_budget|memory"}, P, false},
 		{CacheRevalidationsTotal, Counter, BoundsNone, "{revalidations}", []string{"route", "result=refreshed|ended|kept|skipped"}, R, false},
 		{CacheRevalidationDropsTotal, Counter, BoundsNone, "{revalidations}", []string{"reason=queue_full|queue_wait|partitions_full"}, L, false},
-		{UpstreamAttemptsTotal, Counter, BoundsNone, "{attempts}", []string{"upstream", sc, "error=none|connect|timeout|reset|tls"}, U, true},
+		{UpstreamAttemptsTotal, Counter, BoundsNone, "{attempts}", []string{"upstream", sc, "error=none|connect|timeout|reset|tls|refused"}, U, true},
 		{UpstreamAttemptDurationSeconds, Histogram, BoundsRequest, "s", []string{"upstream"}, U, true},
 		{UpstreamRetriesTotal, Counter, BoundsNone, "{retries}", []string{"upstream"}, U, false},
 		{UpstreamRetryBudgetExhaustedTotal, Counter, BoundsNone, "{retries}", []string{"upstream"}, U, false},
+		{UpstreamHedgesTotal, Counter, BoundsNone, "{hedges}", []string{"upstream", "result=won|lost"}, U, false},
 		{UpstreamBreakerStateInfo, Gauge, BoundsNone, "1", []string{"upstream", "state=closed|open|half_open"}, U, false},
 		{UpstreamEjectionsTotal, Counter, BoundsNone, "{ejections}", []string{"upstream", "reason=passive|active"}, U, false},
 		{UpstreamHealthyEndpoints, Gauge, BoundsNone, "{endpoints}", []string{"upstream"}, U, false},
 		{UpstreamProbesSkippedTotal, Counter, BoundsNone, "{probes}", []string{"upstream"}, U, false},
-		{UpstreamDegradedInfo, Gauge, BoundsNone, "1", []string{"upstream", "reason=panic|discovery_stale|balancer_budget"}, U, false},
-		{UpstreamCELErrorsTotal, Counter, BoundsNone, "{errors}", []string{"upstream", "field=hashKey|retryOn|failureWhen|when"}, U, false},
+		{UpstreamDegradedInfo, Gauge, BoundsNone, "1", []string{"upstream", "reason=panic|discovery_stale|balancer_budget|broker_unreachable"}, U, false},
+		{UpstreamCELErrorsTotal, Counter, BoundsNone, "{errors}", []string{"upstream", "field=hashKey|retryOn|failureWhen|when|topicExpression|key|headers|messageId"}, U, false},
 		{UpstreamPoolConnections, Gauge, BoundsNone, "{connections}", []string{"upstream", "state=idle|active"}, U, false},
+		{UpstreamUnconfirmedMessages, Gauge, BoundsNone, "{messages}", []string{"upstream"}, U, false},
+		{UpstreamSignInAgeSeconds, Gauge, BoundsNone, "s", []string{"upstream"}, U, false},
+		{UpstreamRefreshFailuresTotal, Counter, BoundsNone, "{failures}", []string{"upstream", "reason=secret|connect|timeout|denied|unavailable|invalid"}, U, false},
 		{UpstreamMirrorsTotal, Counter, BoundsNone, "{mirrors}", []string{"route", "upstream", "result=sent|dropped|failed"}, R, false},
 		{StateCallDurationSeconds, Histogram, BoundsFast, "s", []string{"op=" + ops, "zone=same|cross|unknown"}, L, true},
 		{StateCallsTotal, Counter, BoundsNone, "{calls}", []string{"op=" + ops, "result=ok|error|timeout|skipped"}, L, true},
@@ -118,6 +125,12 @@ func m1Families() []family {
 		{SSEBufferedTotal, Counter, BoundsNone, "{responses}", []string{"route"}, R, false},
 		{GraphQLSessionOperationsTotal, Counter, BoundsNone, "{operations}", []string{"route", "result=completed|refused|failed|canceled"}, R, false},
 		{GraphQLSessionOperationSeconds, Histogram, BoundsControl, "s", []string{"route", "type=query|mutation|subscription"}, R, false},
+		{IngressMessagesTotal, Counter, BoundsNone, "{messages}", []string{"listener", "protocol=kafka|nats|mqtt", "result=accepted|refused|dropped|done|dead_letter|skip"}, L, false},
+		{IngressLagMessages, Gauge, BoundsNone, "{messages}", []string{"listener", "protocol=kafka|nats"}, L, false},
+		{IngressHoldsTotal, Counter, BoundsNone, "{holds}", []string{"listener", "protocol=kafka|nats|mqtt"}, L, false},
+		{IngressHeldMessages, Gauge, BoundsNone, "{messages}", []string{"listener", "protocol=kafka|nats|mqtt"}, L, false},
+		{IngressPausedPartitions, Gauge, BoundsNone, "{partitions}", []string{"listener", "protocol=kafka|nats|mqtt"}, L, false},
+		{IngressHoldExpiriesTotal, Counter, BoundsNone, "{holds}", []string{"listener", "protocol=nats"}, L, false},
 		{ConfigRevisionInfo, Gauge, BoundsNone, "1", []string{"revision", "role=active|lkg"}, L, false},
 		{ConfigActivationsTotal, Counter, BoundsNone, "{activations}", []string{"result=activated|rejected", "code!"}, L, false},
 		{ConfigActivationDurationSeconds, Histogram, BoundsControl, "s", []string{"stage=verify|plugin_compile|compile|swap|total", "size_class=le1000|le10000|gt10000"}, L, false},
@@ -363,7 +376,8 @@ func TestReasons(t *testing.T) {
 	// The M1 degraded reasons plus semantic_cache_unsupported, crl_stale
 	// and cache_revalidation_saturated, then the authz.geoip database's
 	// geoip_database_stale, the Plugin host's reasons, the artifact
-	// signing reasons, the revocation list's and those of Control mode.
+	// signing reasons, the revocation list's, those of Control mode, that of a
+	// message broker and that of an event source.
 	want := []string{
 		"lkg_boot", "lkg_write_failed", "state_store_memory_fallback", "state_store_unauthenticated",
 		"state_store_breaker_open", "state_store_eviction_policy", "semantic_cache_unsupported",
@@ -374,6 +388,7 @@ func TestReasons(t *testing.T) {
 		"plugin_parked_bound_low", "plugin_memlimit", "plugin_compiler_missing", "revision_signature_off", "plugin_signature_off",
 		"oci_sequence_mark_invalid", "revocation_sequence_gap", "revocation_write_failed",
 		"revocation_file_stale", "detached", "state_store_memory_multi_node", "node_count_unknown",
+		"broker_unreachable", "event_source_down",
 	}
 	if !slices.Equal(ReasonNames(), want) {
 		t.Fatalf("ReasonNames = %v", ReasonNames())
@@ -397,6 +412,7 @@ func TestReasons(t *testing.T) {
 		ReasonGeoIPDatabaseStale.String() != "geoip_database_stale" || ReasonDetached.String() != "detached" ||
 		ReasonStateStoreMemoryMultiNode.String() != "state_store_memory_multi_node" ||
 		ReasonNodeCountUnknown.String() != "node_count_unknown" ||
+		ReasonBrokerUnreachable.String() != "broker_unreachable" || ReasonEventSourceDown.String() != "event_source_down" ||
 		ReasonSemanticCacheUnsupported.String() != "semantic_cache_unsupported" {
 		t.Error("named reasons do not match their constants")
 	}
@@ -525,7 +541,7 @@ func TestSpansAndKeys(t *testing.T) {
 	attrs := []string{
 		AttrRoute, AttrListener, AttrRevision, AttrConsumer, AttrTier, AttrCode, AttrPolicyType, AttrPhase,
 		AttrSemanticCacheResult, AttrSemanticCacheReason,
-		AttrOutcome, AttrFailureMode, AttrStateOp, AttrStateDuration, AttrStateBatch, AttrAttempt, AttrCompStep,
+		AttrOutcome, AttrFailureMode, AttrStateOp, AttrStateDuration, AttrStateBatch, AttrAttempt, AttrHedge, AttrCompStep,
 		AttrCluster, AttrEnvironment, AttrRollout, AttrRolloutBatch, AttrRolloutNodes, AttrNode, AttrOperation,
 		AttrChunkCount, AttrChunkDuration, EventStreamEnded, AttrAICandidate, AttrAIProvider, AttrAICandidates,
 		AttrGuardrailAction, AttrGuardrailDetectors, AttrGuardrailUninspected,
@@ -542,8 +558,9 @@ func TestSpansAndKeys(t *testing.T) {
 		KeyComponent, KeyNodeID, KeyRevision, KeyTraceID, KeySpanID, KeyCode, KeyError, KeyFile, KeyLine,
 		KeyResult,
 		KeyColumn, KeyResourceKind, KeyResourceName, KeyPath, KeyProvider, KeyReference, KeyShard, KeyPolicy,
-		KeyUpstream, KeyListener, KeyReason, KeyPhase, KeyPanicType, KeyStack, KeyErrorType, KeyMetric, KeyCluster,
-		KeyAction, KeyDetectors, KeyUninspected,
+		KeyUpstream, KeyListener, KeyReason, KeyPhase, KeyPanicType, KeyPanicText, KeyStack, KeyErrorType, KeyMetric, KeyCluster,
+		KeyAction, KeyDetectors, KeyUninspected, KeyFunctions, KeyEventSource, KeyTopic, KeyPosition, KeyStatus, KeyAttempts,
+		KeyPartition, KeyOffset, KeyNextOffset,
 	}
 	snake := regexp.MustCompile(`^[a-z]+(_[a-z]+)*$`)
 	seen := map[string]bool{}
@@ -570,6 +587,21 @@ func TestControlFamilies(t *testing.T) {
 		}
 		if got, ok := Lookup(f.Name); !ok || got.Name != f.Name {
 			t.Errorf("Lookup(%s) = %v", f.Name, ok)
+		}
+	}
+	// A replica and a regional relay have all of them between them.
+	has := map[string]bool{}
+	for _, relay := range []bool{false, true} {
+		for _, f := range ControlFamiliesOf(relay) {
+			has[f.Name] = true
+			if relay && f.Name == ControlLeaderInfo || !relay && f.Name == ControlFeedStatesTotal {
+				t.Errorf("relay %t: a process has %s, which says nothing about it", relay, f.Name)
+			}
+		}
+	}
+	for _, f := range ControlFamilies() {
+		if !has[f.Name] {
+			t.Errorf("no process of Ruralz Control has %s", f.Name)
 		}
 	}
 	shared := ProcessFamilies()

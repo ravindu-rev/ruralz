@@ -12,26 +12,22 @@ import (
 	"time"
 )
 
-// BackoffCeiling returns the backoff ceiling of retry n (1-based):
-// min(250 ms, 25 ms × 2^(n−1)). n below 1 counts as 1.
-func BackoffCeiling(n int) time.Duration {
-	switch {
-	case n <= 1:
-		return BackoffBase
-	case n > 5:
-		// 25 ms × 2^5 = 800 ms is past the cap already.
-		return BackoffCap
-	default:
-		return min(BackoffCap, BackoffBase<<(n-1))
+// Ceiling returns the longest sleep before retry n (1-based):
+// min(Max, Base × 2^(n−1)). n below 1 counts as 1.
+func (c *BackoffConfig) Ceiling(n int) time.Duration {
+	// A Duration has 63 bits for its value, so no Max outlives more doublings.
+	doubled := min(max(n, 1)-1, 62)
+	if c.Base > c.Max>>doubled {
+		return c.Max
 	}
+	return c.Base << doubled
 }
 
-// Backoff returns the full-jitter sleep of retry n (1-based) for one
-// uniform 64-bit draw: uniform(0, BackoffCeiling(n)), both ends
-// included. A zero draw sleeps 0 and the largest draw sleeps the
-// ceiling; the mapping is monotonic in draw.
-func Backoff(n int, draw uint64) time.Duration {
-	return uniform(draw, BackoffCeiling(n))
+// Delay returns the full-jitter sleep before retry n (1-based) for one uniform
+// 64-bit draw: uniform(0, Ceiling(n)), both ends included. A zero draw sleeps 0
+// and the largest draw sleeps the ceiling; the mapping is monotonic in draw.
+func (c *BackoffConfig) Delay(n int, draw uint64) time.Duration {
+	return uniform(draw, c.Ceiling(n))
 }
 
 // uniform maps a uniform 64-bit draw onto [0, span] without modulo bias:

@@ -47,9 +47,10 @@ type Row struct {
 
 // Rows returns the effective table of c: Phases in execution order; within
 // a Phase the client leg, then the legs in leg order, each in execution
-// order; then the removed Gateway Policies with Phase and Leg "none",
+// order; then the removed Policies with Phase and Leg "none",
 // replaced, then excluded, then those of a protocol the Route does not
-// serve, each in Gateway list order. b supplies the type of removed
+// serve, each in Gateway list order, and last the Policy by which the devices of
+// the Route sign in, as the Gateway and the Route itself attach it. b supplies the type of removed
 // Policies, and r's registry their Filter class exactly as Resolve derives
 // it for a live entry (registry.Entry.EffectiveClass), so a Policy prints
 // one class whether it runs or was removed. With a nil b, or a Policy b
@@ -85,6 +86,9 @@ func (r *Resolver) Rows(c *hub.Chain, b *hub.Bundle) []Row {
 	slices.SortStableFunc(removed, func(a, b hub.Removed) int { return cmp.Compare(a.Reason, b.Reason) })
 	for _, rm := range removed {
 		row := Row{Phase: None, Leg: None, Policy: rm.Policy, Slot: rm.Slot, From: phase.ScopeGateway.String()}
+		if rm.Own {
+			row.From = phase.ScopeRoute.String()
+		}
 		if b != nil {
 			res, _ := b.Get(hub.ID{Kind: v1alpha1.KindPolicy, Name: rm.Policy})
 			if p, ok := object[v1alpha1.Policy](res); ok {
@@ -101,6 +105,8 @@ func (r *Resolver) Rows(c *hub.Chain, b *hub.Bundle) []Row {
 			row.Reason = "excluded by Route"
 		case hub.NotServed:
 			row.Reason = "reads " + string(rm.Protocol) + " requests, which Route does not serve"
+		case hub.SignedIn:
+			row.Reason = "signs in the devices of Route when they connect"
 		default:
 		}
 		rows = append(rows, row.printable())

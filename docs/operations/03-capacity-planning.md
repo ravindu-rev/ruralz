@@ -6,7 +6,7 @@ This document turns workload figures into Node counts, container sizes, State St
 
 ## Scope and non-goals
 
-In scope: sizing Ruralz Gateway Nodes, each Cell's State Store, Ruralz Control replicas and the Control Store in one Region; Planned (M4) multi-region pre-provisioning applies it per Region. "Pack 8.x" cites the [foundation pack](../_meta/foundation-pack.md).
+In scope: sizing Ruralz Gateway Nodes, each Cell's State Store, Ruralz Control replicas and the Control Store in one Region; Planned (M4: Multi-region) multi-region pre-provisioning applies it per Region. "Pack 8.x" cites the [foundation pack](../_meta/foundation-pack.md).
 
 Non-goals, with owners:
 
@@ -414,7 +414,7 @@ Capacity covers peak plus h on the survivors of the largest single failure. Fail
 | Composite zone loss | Plus a State Store primary and a Ruralz Control replica | Survivor CPU plus storm ≤ 80% (target); `failureMode` for about 15 s; N_all / (replicas − ceil(replicas / Z)) streams per replica (hypothesis) | This document |
 | Header or stream flood | Memory holds every ceiling at once | `GOMEMLIMIT` ≥ M_flood (hypothesis), and the container the [kernel's part](#kernel-memory) besides | [Data plane](../architecture/03-data-plane.md#bounded-resources) |
 | Ruralz Control outage or quorum loss | No Enrollment, so autoscaling adds nothing | h = 30% (target) | [Ruralz Control availability](../architecture/11-scalability-and-distributed-state.md#ruralz-control-availability) |
-| Home Region loss, Planned (M4) | Active-active Cells across Regions, one per Region | Pre-provision R_g / (R_g − 1) × each Region's peak share (target) | [Topologies](../architecture/11-scalability-and-distributed-state.md#topologies) |
+| Home Region loss, Planned (M4: Multi-region) | Active-active Cells across Regions, one per Region | Pre-provision R_g / (R_g − 1) × each Region's peak share (target) | [Topologies](../architecture/11-scalability-and-distributed-state.md#topologies) |
 | State Store primary failover | A replica per shard across zones | Rate Limits fail open within N_serving × ceiling for about 15 s (hypothesis), pack 8.8 | [State Store availability](../architecture/11-scalability-and-distributed-state.md#state-store-availability) |
 | Hot key | Above 25% of a shard: `config.localOnly`, a declared per-Node ceiling, a split `config.key` or its own Cell | λ_key × (1 + h) ≤ about 25,000; λ_slot × (1 + h) ≤ 50,000 per second (hypothesis) | [Rate limits](../architecture/11-scalability-and-distributed-state.md#distributed-rate-limits) |
 | Reconnect storm (zone loss, Drain, snapshot retirement) | Handshakes and upgrade GCRA calls fit | λ_storm × (c_hs + c_up) ≤ 10% of survivor CPU (target); W_rc ≥ W_rc,min (hypothesis) | This document |
@@ -493,7 +493,7 @@ Sizing rules:
 
 ## Ruralz Control sizing
 
-Ruralz Control is off the request path, so its size follows Node count, Revision size and retention ([Formulas](#formulas)). Relay-served Nodes, Planned (M4), count toward N_all as in Sizing defaults, safely overstating replica streams.
+Ruralz Control is off the request path, so its size follows Node count, Revision size and retention ([Formulas](#formulas)). Relay-served Nodes, Planned (M4: Multi-region), count toward N_all as in Sizing defaults: the replicas have the room for their streams when they lose their relays and come to the home Region as their [second address](../architecture/04-control-plane-and-gitops.md#a-second-address).
 
 | Item, for 3 Environments, 1,200 Nodes and 5,000 Routes (target) | Value |
 |---|---|
@@ -508,11 +508,22 @@ Ruralz Control is off the request path, so its size follows Node count, Revision
 | Tracked Git branches s_git | 0.5 GiB for one branch while it is fetched (target) |
 | Volume per replica | (D_store 7.5 GiB + s_git) / 0.7, so 20 GiB (target) [H] |
 | Audit at the 365-day default retention (target) | Bounded at the 3.6 GiB above; while backups fail, pruning stops and 10 MiB per day fills 70% of the volume after about 614 days (target) [H] |
-| Replica container | 2 vCPU, 4 GiB (target) [H]; the leader renders one Bundle for the Git source and two for requests at a time, and holds at most 192 MiB of pushed and edited files (target) |
+| Replica container | 2 vCPU, 4 GiB (target) [H]; the leader renders one Bundle for the Git source and two for requests at a time, and holds at most 192 MiB of pushed and edited files; each replica holds at most 64 MiB of the other request bodies that it forwards or that need no credential (target) ([Port limits](../architecture/04-control-plane-and-gitops.md#port-limits)) |
 | Enrollment of a 90-Node step | 4.5 s (target) [H] |
 | `${RURALZ_DATA_DIR}` per Node | 2 × (s_rev + s_src) = 34 MiB, and the artifact cache, within 1 GiB (target) [H] |
 
 Every replica becomes a voter once it catches up after `ruralz control join` ([Control plane](../architecture/04-control-plane-and-gitops.md#certificates-and-replica-join)); a deployment serves at most 10,000 Nodes (target). In three zones, three voters keep zone-loss survivors at or below 4,000 streams, 80% of the shedding onset, up to 8,000 Nodes (hypothesis); five voters (target) keep 3,333 at 10,000 Nodes and quorum when the zone holding two fails, stricter than Scalability's ceil(N / 5,000) + 1, which leaves survivors at the onset. Each `ruralz control backup` of the Control Store ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)) is about D_store; [HA and DR](04-high-availability-and-disaster-recovery.md) owns restores.
+
+A [regional relay](../architecture/04-control-plane-and-gitops.md#the-regional-relay), Planned (M4: Multi-region), is sized for the streams of its Region, with r_min for N_region in place of N_all, and for two relays at least, so that one may be lost or replaced (hypothesis). Three parts differ from a replica:
+
+- **Memory.** It holds the records of its Clusters, less than 1 KiB for each Node (hypothesis), and while a new state arrives the old one beside it.
+- **Volume.** It holds s_relay, s_pin and one s_rev for each Revision that an Environment of its Clusters retains, without sources, diffs, audit log, Raft log and snapshots.
+- **Between the Regions.** Each relay takes every Revision once, and sends the leader what its Nodes report. A revocation adds about 1.3 KB for each Node of its Cluster (hypothesis), since the Node's signed `Ack` and its certificate go along.
+
+With the [Control Store in PostgreSQL](04-high-availability-and-disaster-recovery.md#a-control-store-in-postgresql), Planned (M4: Multi-region), two parts of this differ:
+
+- **Database.** It holds D_store without s_relay, its log and snapshots included: the log is trimmed to 128 MiB (target), which stands for L_raft. The rows that autovacuum has yet to remove, the write-ahead log and the standbys come on top, as for any database that is written this much. The replicas open at most five connections each (target).
+- **Replicas.** One of any number takes writes, so two survive the loss of one, and r_min alone asks for more. A replica's volume holds all content, as over Raft, but neither log nor snapshots.
 
 ## Cost template
 

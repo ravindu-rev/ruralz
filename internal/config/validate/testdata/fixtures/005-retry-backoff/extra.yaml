@@ -1,0 +1,80 @@
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: base-above-max}
+spec:
+  protocol: http
+  endpoints: [{address: "a.shop.svc:8080"}]
+  retries: {backoff: {base: 500ms, max: 400ms}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: base-above-default-max}
+spec:
+  protocol: http
+  endpoints: [{address: "a.shop.svc:8080"}]
+  retries: {backoff: {base: 251ms}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: max-below-default-base}
+spec:
+  protocol: websocket
+  endpoints: [{address: "a.shop.svc:8080"}]
+  retries: {backoff: {max: 24ms}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: no-base}
+spec:
+  protocol: graphql
+  endpoints: [{address: "a.shop.svc:8080"}]
+  retries: {backoff: {base: 0s}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: no-max}
+spec:
+  protocol: http
+  endpoints: [{address: "a.shop.svc:8080"}]
+  retries: {attempts: 0, backoff: {max: 0s}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: neither}
+spec:
+  protocol: nats
+  endpoints: [{address: "a.shop.svc:8080"}]
+  messaging: {topic: orders}
+  retries: {backoff: {base: 0s, max: 0s}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: equal}
+spec:
+  protocol: http
+  endpoints: [{address: "a.shop.svc:8080"}]
+  retries: {backoff: {base: 1s, max: 1s}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: largest-base}
+spec:
+  protocol: http
+  endpoints: [{address: "a.shop.svc:8080"}]
+  retries: {backoff: {base: 250ms}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: smallest-max}
+spec:
+  protocol: http
+  endpoints: [{address: "a.shop.svc:8080"}]
+  retries: {backoff: {max: 25ms}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: defaults}
+spec:
+  protocol: http
+  endpoints: [{address: "a.shop.svc:8080"}]
+  retries: {backoff: {}}

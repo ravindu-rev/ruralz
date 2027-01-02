@@ -1,0 +1,13 @@
+format: ruralz.test.v1
+name: divided-quota-us
+cases:
+  - name: counts an order against the share of prod-us
+    request:
+      method: GET
+      path: /partner/v1/orders/4711
+      headers:
+        host: api.shop.example
+        x-api-key: {file: ./partner-acme.key}
+    expect:
+      status: 200
+      headers: {ratelimit-policy: '"quota-partner-daily";q=400000;w=86400'}

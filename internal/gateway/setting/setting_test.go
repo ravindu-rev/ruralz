@@ -21,7 +21,9 @@ import (
 
 	"github.com/ravindu-rev/ruralz/api/schema"
 	"github.com/ravindu-rev/ruralz/internal/egress"
+	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
+	"github.com/ravindu-rev/ruralz/internal/secret/vault"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 )
 
@@ -114,6 +116,7 @@ func TestLoadValid(t *testing.T) {
 		EnvZone, "eu-west-1a",
 		EnvRegion, "eu-west-1",
 		EnvBindLoopback, "true",
+		EnvTestMessages, "true",
 		EnvGeoIPDatabaseFile, filepath.Join(f.base, "geoip", ".", "GeoLite2-Country.mmdb"),
 		EnvRevocationFile, filepath.Join(f.base, "revoked")+"//entries.json",
 	).lookup)
@@ -134,6 +137,7 @@ func TestLoadValid(t *testing.T) {
 		Zone:                  "eu-west-1a",
 		Region:                "eu-west-1",
 		BindLoopback:          true,
+		TestMessages:          true,
 		GeoIPDatabaseFile:     filepath.Join(f.base, "geoip", "GeoLite2-Country.mmdb"),
 		RevocationFile:        filepath.Join(f.base, "revoked", "entries.json"),
 	}
@@ -156,7 +160,7 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if s.Mode != ModeFile || s.Config != "/srv/bundle" || s.DataDir != DefaultDataDir ||
 		s.LogLevel != LogInfo || s.SecretRoot != DefaultSecretRoot || s.MACKey.IsSet() ||
-		s.FetchAllow != "" || s.Unused != nil || s.AdminTokenFile != "" || s.Zone != "" || s.Region != "" || s.BindLoopback ||
+		s.FetchAllow != "" || s.Unused != nil || s.AdminTokenFile != "" || s.Zone != "" || s.Region != "" || s.BindLoopback || s.TestMessages ||
 		s.GeoIPDatabaseFile != "" || s.RevocationFile != "" {
 		t.Fatalf("Load = %+v", s)
 	}
@@ -295,6 +299,14 @@ func TestLoadExit2(t *testing.T) {
 		{name: "config control with a user", env: good.with(EnvConfig, "ruralz-control://user@control.example:8091"), setting: EnvConfig, want: ErrControlAddress, msg: "its host"},
 		{name: "config control port 0", env: good.with(EnvConfig, "ruralz-control://control.example:0"), setting: EnvConfig, want: ErrControlAddress, msg: "from 1 to 65535"},
 		{name: "config control port above 65535", env: good.with(EnvConfig, "ruralz-control://control.example:65536"), setting: EnvConfig, want: ErrControlAddress, msg: "from 1 to 65535"},
+		{name: "config control with a second address", env: good.with(EnvConfig, "ruralz-control://relay.example:8091,control.example:8091"), want: nil},
+		{name: "config control with a second port", env: good.with(EnvConfig, "ruralz-control://control.example:8091,control.example:9091"), want: nil},
+		{name: "config control with three addresses", env: good.with(EnvConfig, "ruralz-control://a.example:8091,b.example:8091,c.example:8091"), setting: EnvConfig, want: ErrControlAddress, msg: "names 3 addresses, and a Node takes two at most"},
+		{name: "config control with one address twice", env: good.with(EnvConfig, "ruralz-control://control.example:8091,CONTROL.example:08091"), setting: EnvConfig, want: ErrControlAddress, msg: "its two addresses are the same"},
+		{name: "config control with an empty second address", env: good.with(EnvConfig, "ruralz-control://control.example:8091,"), setting: EnvConfig, want: ErrControlAddress, msg: "its second address: it needs a host and a port"},
+		{name: "config control with a scheme at the second address", env: good.with(EnvConfig, "ruralz-control://relay.example:8091,ruralz-control://control.example:8091"), setting: EnvConfig, want: ErrControlAddress, msg: "its second address"},
+		{name: "config control with a space before the second address", env: good.with(EnvConfig, "ruralz-control://relay.example:8091, control.example:8091"), setting: EnvConfig, want: ErrControlAddress, msg: "its second address: its host"},
+		{name: "config control with a bad first address of two", env: good.with(EnvConfig, "ruralz-control://relay.example,control.example:8091"), setting: EnvConfig, want: ErrControlAddress, msg: "address, or two with a comma between them: it needs a host and a port"},
 		{name: "enrollment token relative in Control mode", env: good.with(EnvConfig, "ruralz-control://control.example:8091", EnvEnrollmentTokenFile, "enroll.token"), setting: EnvEnrollmentTokenFile, want: ErrNotAbsolute},
 		{name: "enrollment token inside root in Control mode", env: good.with(EnvConfig, "ruralz-control://control.example:8091", EnvEnrollmentTokenFile, filepath.Join(f.root, "enroll")), setting: EnvEnrollmentTokenFile, want: ErrInsideSecretRoot},
 		// RURALZ_OCI_POLL_INTERVAL: a duration from 10s to 1h.
@@ -388,14 +400,15 @@ func TestLoadExit2(t *testing.T) {
 		{name: "zone non-ASCII", env: good.with(EnvZone, "zoné"), setting: EnvZone, want: ErrZone},
 		{name: "zone long echo bounded", env: good.with(EnvZone, strings.Repeat("Z", 200)), setting: EnvZone, want: ErrZone, msg: `..."`},
 		// RURALZ_REGION: 1 to 63 characters from [a-z0-9-], as an entry of
-		// an AIModel's allowedRegions.
+		// an AIModel's allowedRegions. The longest one is the bound under which
+		// the cost of an expression takes the variable region.
 		{name: "region", env: good.with(EnvRegion, "eu-west-1"), want: nil},
 		{name: "region one character", env: good.with(EnvRegion, "a"), want: nil},
 		{name: "region digits and hyphens", env: good.with(EnvRegion, "-0-"), want: nil},
-		{name: "region 63 characters", env: good.with(EnvRegion, strings.Repeat("r", 63)), want: nil},
+		{name: "region 63 characters", env: good.with(EnvRegion, strings.Repeat("r", expr.MaxRegionBytes)), want: nil},
 		{name: "region empty is unset", env: good.with(EnvRegion, ""), want: nil},
 		{name: "region beside a zone", env: good.with(EnvRegion, "eu", EnvZone, "eu-a"), want: nil},
-		{name: "region 64 characters", env: good.with(EnvRegion, strings.Repeat("r", 64)), setting: EnvRegion, want: ErrRegion, msg: "region must be 1 to 63 characters"},
+		{name: "region 64 characters", env: good.with(EnvRegion, strings.Repeat("r", expr.MaxRegionBytes+1)), setting: EnvRegion, want: ErrRegion, msg: "region must be 1 to 63 characters"},
 		{name: "region uppercase", env: good.with(EnvRegion, "EU"), setting: EnvRegion, want: ErrRegion, msg: `got "EU"`},
 		{name: "region underscore", env: good.with(EnvRegion, "eu_west"), setting: EnvRegion, want: ErrRegion},
 		{name: "region dot", env: good.with(EnvRegion, "eu.west"), setting: EnvRegion, want: ErrRegion},
@@ -409,12 +422,26 @@ func TestLoadExit2(t *testing.T) {
 		{name: "bind loopback true", env: good.with(EnvBindLoopback, "true"), want: nil},
 		{name: "bind loopback false", env: good.with(EnvBindLoopback, "false"), want: nil},
 		{name: "bind loopback empty is unset", env: good.with(EnvBindLoopback, ""), want: nil},
-		{name: "bind loopback 1", env: good.with(EnvBindLoopback, "1"), setting: EnvBindLoopback, want: ErrBindLoopback, msg: `true or false, got "1"`},
-		{name: "bind loopback uppercase", env: good.with(EnvBindLoopback, "TRUE"), setting: EnvBindLoopback, want: ErrBindLoopback},
-		{name: "bind loopback capitalized", env: good.with(EnvBindLoopback, "False"), setting: EnvBindLoopback, want: ErrBindLoopback},
-		{name: "bind loopback yes", env: good.with(EnvBindLoopback, "yes"), setting: EnvBindLoopback, want: ErrBindLoopback},
-		{name: "bind loopback padded", env: good.with(EnvBindLoopback, " true"), setting: EnvBindLoopback, want: ErrBindLoopback},
-		{name: "bind loopback long echo bounded", env: good.with(EnvBindLoopback, strings.Repeat("t", 200)), setting: EnvBindLoopback, want: ErrBindLoopback, msg: `..."`},
+		{name: "bind loopback 1", env: good.with(EnvBindLoopback, "1"), setting: EnvBindLoopback, want: ErrBool, msg: `true or false, got "1"`},
+		{name: "bind loopback uppercase", env: good.with(EnvBindLoopback, "TRUE"), setting: EnvBindLoopback, want: ErrBool},
+		{name: "bind loopback capitalized", env: good.with(EnvBindLoopback, "False"), setting: EnvBindLoopback, want: ErrBool},
+		{name: "bind loopback yes", env: good.with(EnvBindLoopback, "yes"), setting: EnvBindLoopback, want: ErrBool},
+		{name: "bind loopback padded", env: good.with(EnvBindLoopback, " true"), setting: EnvBindLoopback, want: ErrBool},
+		{name: "bind loopback long echo bounded", env: good.with(EnvBindLoopback, strings.Repeat("t", 200)), setting: EnvBindLoopback, want: ErrBool, msg: `..."`},
+		// RURALZ_TEST_MESSAGES: true or false, and true only for a Node that
+		// binds loopback and reads a directory.
+		{name: "test messages true", env: good.with(EnvTestMessages, "true", EnvBindLoopback, "true"), want: nil},
+		{name: "test messages false", env: good.with(EnvTestMessages, "false"), want: nil},
+		{name: "test messages false in Control mode", env: good.with(EnvTestMessages, "false", EnvConfig, "ruralz-control://control.example:8091"), want: nil},
+		{name: "test messages empty is unset", env: good.with(EnvTestMessages, ""), want: nil},
+		{name: "test messages 1", env: good.with(EnvTestMessages, "1", EnvBindLoopback, "true"), setting: EnvTestMessages, want: ErrBool, msg: `true or false, got "1"`},
+		{name: "test messages uppercase", env: good.with(EnvTestMessages, "TRUE", EnvBindLoopback, "true"), setting: EnvTestMessages, want: ErrBool},
+		{name: "test messages padded", env: good.with(EnvTestMessages, "true ", EnvBindLoopback, "true"), setting: EnvTestMessages, want: ErrBool},
+		{name: "test messages on every interface", env: good.with(EnvTestMessages, "true"), setting: EnvTestMessages, want: ErrTestMessagesLoopback, msg: EnvTestMessages + ": true needs RURALZ_BIND_LOOPBACK=true"},
+		{name: "test messages with loopback switched off", env: good.with(EnvTestMessages, "true", EnvBindLoopback, "false"), setting: EnvTestMessages, want: ErrTestMessagesLoopback},
+		{name: "test messages with an oci source", env: good.with(EnvTestMessages, "true", EnvBindLoopback, "true", EnvConfig, "oci://registry.example/acme/config:prod"), setting: EnvTestMessages, want: ErrTestMessagesSource, msg: EnvTestMessages + ": true needs a rendered Bundle directory in RURALZ_CONFIG"},
+		{name: "test messages in Control mode", env: good.with(EnvTestMessages, "true", EnvBindLoopback, "true", EnvConfig, "ruralz-control://control.example:8091"), setting: EnvTestMessages, want: ErrTestMessagesSource},
+		{name: "test messages with neither", env: good.with(EnvTestMessages, "true", EnvConfig, "ruralz-control://control.example:8091"), setting: EnvTestMessages, want: ErrTestMessagesSource, msg: ErrTestMessagesLoopback.Error()},
 		// Settings of another mode only warn.
 		{name: "settings of another mode set", env: good.with(EnvTrustPolicyFile, trustPolicy, EnvEnrollmentTokenFile, "/run/enroll", EnvRegistryAuthFile, registryAuth), want: nil},
 		// RURALZ_GEOIP_DATABASE_FILE: an absolute path, which need not
@@ -584,6 +611,7 @@ func TestLoadReportsEverySetting(t *testing.T) {
 		EnvZone:                 "Zone A",
 		EnvRegion:               "Region A",
 		EnvBindLoopback:         "on",
+		EnvTestMessages:         "off",
 	}.lookup)
 	var got []string
 	for _, e := range err.(interface{ Unwrap() []error }).Unwrap() {
@@ -593,7 +621,7 @@ func TestLoadReportsEverySetting(t *testing.T) {
 		}
 		got = append(got, se.Setting)
 	}
-	want := []string{EnvConfig, EnvLogLevel, EnvFetchAllow, EnvZone, EnvRegion, EnvBindLoopback, EnvAdminTLSDir, EnvStateStoreMACKeyFile, EnvDataDir}
+	want := []string{EnvConfig, EnvLogLevel, EnvFetchAllow, EnvZone, EnvRegion, EnvBindLoopback, EnvTestMessages, EnvAdminTLSDir, EnvStateStoreMACKeyFile, EnvDataDir}
 	if !slices.Equal(got, want) {
 		t.Fatalf("settings reported %v, want %v", got, want)
 	}
@@ -668,9 +696,9 @@ func TestOCIMode(t *testing.T) {
 	}
 }
 
-// TestControlMode covers Control mode: the address to dial and the
-// Enrollment token file, the registry credentials neither read nor used,
-// and the file-mode settings reported unused.
+// TestControlMode covers Control mode: the address to dial, or both in their
+// order, and the Enrollment token file, the registry credentials neither read
+// nor used, and the file-mode settings reported unused.
 func TestControlMode(t *testing.T) {
 	dir := t.TempDir()
 	token := filepath.Join(dir, "enroll-token")
@@ -684,8 +712,8 @@ func TestControlMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.Mode != ModeControl || s.Config != "" || s.ControlAddress != "control.shop.example:8091" || s.EnrollmentTokenFile != token {
-		t.Fatalf("Settings = mode %v, config %q, address %q, token file %q", s.Mode, s.Config, s.ControlAddress, s.EnrollmentTokenFile)
+	if s.Mode != ModeControl || s.Config != "" || !slices.Equal(s.ControlAddresses, []string{"control.shop.example:8091"}) || s.EnrollmentTokenFile != token {
+		t.Fatalf("Settings = mode %v, config %q, addresses %q, token file %q", s.Mode, s.Config, s.ControlAddresses, s.EnrollmentTokenFile)
 	}
 	if s.RegistryCredentials != nil {
 		t.Error("a Control-mode Node read registry credentials; it pulls through Ruralz Control")
@@ -699,6 +727,10 @@ func TestControlMode(t *testing.T) {
 	delete(e, EnvEnrollmentTokenFile)
 	if s, err = Load(t.Context(), nil, e.lookup); err != nil || s.EnrollmentTokenFile != "" {
 		t.Errorf("Load without a token file = %q, %v; identity/ may hold a valid identity", s.EnrollmentTokenFile, err)
+	}
+	e[EnvConfig] = "ruralz-control://relay.shop.example:8091,[2001:db8::1]:08091"
+	if s, err = Load(t.Context(), nil, e.lookup); err != nil || !slices.Equal(s.ControlAddresses, []string{"relay.shop.example:8091", "[2001:db8::1]:8091"}) {
+		t.Errorf("Load of two addresses = %q, %v", s.ControlAddresses, err)
 	}
 }
 
@@ -794,8 +826,35 @@ func TestExitCode(t *testing.T) {
 		t.Error("usage error text")
 	}
 	if !strings.HasPrefix(Usage, "usage: ruralzd\n") || !strings.Contains(Usage, EnvStateStoreMACKeyFile) || !strings.Contains(Usage, EnvZone) ||
-		!strings.Contains(Usage, EnvBindLoopback) || !strings.Contains(Usage, EnvGeoIPDatabaseFile) || !strings.Contains(Usage, EnvRevocationFile) {
+		!strings.Contains(Usage, EnvBindLoopback) || !strings.Contains(Usage, EnvTestMessages) || !strings.Contains(Usage, EnvGeoIPDatabaseFile) || !strings.Contains(Usage, EnvRevocationFile) {
 		t.Error("Usage text")
+	}
+}
+
+// TestUsageNamesEachSetting: each setting that Load asks for, and the one that the env provider
+// reads, starts a line of the usage text, by which ruralz test run tells a ruralzd that knows
+// RURALZ_TEST_MESSAGES from one that would ignore it.
+func TestUsageNamesEachSetting(t *testing.T) {
+	asked := map[string]bool{EnvStateStoreURL: true}
+	_, _ = Load(t.Context(), nil, func(name string) (string, bool) {
+		asked[name] = true
+		return "", false
+	})
+	for _, name := range []string{EnvConfig, EnvTestMessages, EnvOCIPollInterval, EnvEnrollmentTokenFile, vault.EnvAddr, vault.EnvTokenFile} {
+		if !asked[name] {
+			t.Fatalf("Load does not ask for %s, so this test misses settings", name)
+		}
+	}
+	named := map[string]bool{}
+	for line := range strings.Lines(Usage) {
+		if f := strings.Fields(line); len(f) > 0 && strings.HasPrefix(line, "  "+f[0]+" ") {
+			named[f[0]] = true
+		}
+	}
+	for name := range asked {
+		if !named[name] {
+			t.Errorf("no line of the usage text starts with %s", name)
+		}
 	}
 }
 
@@ -818,7 +877,7 @@ func TestLoadOSEnvironment(t *testing.T) {
 	for _, name := range []string{
 		EnvConfig, EnvDataDir, EnvLogLevel, EnvSecretRoot, EnvFetchAllow,
 		EnvAdminTokenFile, EnvAdminMetricsTokenFile, EnvAdminTLSDir, EnvStateStoreMACKeyFile, EnvZone,
-		EnvRegion, EnvBindLoopback, EnvTrustPolicyFile, EnvEnrollmentTokenFile, EnvRegistryAuthFile, EnvRevocationFile,
+		EnvRegion, EnvBindLoopback, EnvTestMessages, EnvTrustPolicyFile, EnvEnrollmentTokenFile, EnvRegistryAuthFile, EnvRevocationFile,
 	} {
 		t.Setenv(name, "")
 	}

@@ -101,8 +101,8 @@ func (v *Verifier) issuer(entries []config.ServiceAccount, s source) *issuer {
 // lived half its life, which a known key outlasts if the fetch fails.
 func (v *Verifier) key(ctx context.Context, i *issuer, kid string) (key, error) {
 	for {
-		i.mu.Lock()
 		now := v.clock.Now()
+		i.mu.Lock()
 		set := i.keys
 		if set != nil && !now.Before(set.expires) {
 			set = nil
@@ -148,6 +148,8 @@ func (v *Verifier) refresh(ctx context.Context, i *issuer) {
 	defer func() {
 		i.mu.Lock()
 		defer i.mu.Unlock()
+		close(i.flight)
+		i.flight = nil
 		now := v.clock.Now()
 		if err != nil {
 			err = fmt.Errorf("the keys of the issuer %s: %w", i.source.issuer, err)
@@ -162,8 +164,6 @@ func (v *Verifier) refresh(ctx context.Context, i *issuer) {
 			i.keys, i.next = set, now.Add(RefreshInterval)
 		}
 		i.err = err
-		close(i.flight)
-		i.flight = nil
 	}()
 	set, after, err = v.fetch(ctx, i.source)
 }

@@ -518,8 +518,8 @@ func TestNackSeries(t *testing.T) {
 func TestLeadershipIsNeeded(t *testing.T) {
 	d := deploy(t, options{})
 	d.lead(nil)
-	for kind, h := range d.replicas[0].s.Status() {
-		raw, err := h(t.Context(), controlstore.PeerIdentity{Role: controlstore.RoleReplica}, []byte("{}"))
+	for kind, k := range d.replicas[0].s.Status() {
+		raw, err := k.Answer(t.Context(), controlstore.PeerIdentity{Role: controlstore.RoleReplica}, []byte("{}"))
 		if err != nil || !strings.Contains(string(raw), controlstream.CodeNoLeader) {
 			t.Errorf("%s answers %s, %v", kind, raw, err)
 		}

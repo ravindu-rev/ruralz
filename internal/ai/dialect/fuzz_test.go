@@ -45,6 +45,10 @@ func nested() map[string][]string {
 			`{"additionalModelRequestFields":{"cache_control":{},"anthropic_beta":["a b"],"max_tokens":3,"tools":[{"name":"f","cache_control":{"a":"b c"}}],"inferenceConfig":{"max_tokens":4}}}`,
 			`{"additionalModelRequestFields":{"anthropic_beta":[],"max_tokens":3},"inferenceConfig":{}}`,
 		},
+		"bedrock-invoke": {
+			`{"anthropic_version":"bedrock-2023-05-31","anthropic_beta":["a","b-2"],"max_tokens":3,"cache_control":{"type":"a b"},"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","cache_control":{"type":"ephemeral"},"content":[{"type":"text","text":"x","cache_control":{"type":"ephemeral"}}]}]}]}`,
+			`{"anthropic_version":"a b","anthropic_beta":[ "a b" ],"tools":[{"name":"f","cache_control":{"note":["a b","c d"]}}],"system":[{"cache_control":{},"type":"text","text":""}],"amazon-bedrock-guardrailConfig":{"tagSuffix":"a b","streamProcessingMode":"ASYNCHRONOUS","new":"c d"}}`,
+		},
 		"mistral-chat": {
 			`{"model":"m","prompt_cache_key":7,"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":[{"type":"text","text":"x"}],"signature":"a b"}]}]}`,
 		},
@@ -234,7 +238,12 @@ func unedited(t *testing.T, r *Request) {
 	if r.API == APIChat && r.Stream && !r.IncludeUsage && r.Dialect == v1alpha1.AIDialectOpenAI || slices.Contains(betaNames(r), "") {
 		return
 	}
-	c, err := r.Call(nil, Attempt{Provider: &v1alpha1.AIProviderSpec{AllowedBetas: betaNames(r)}, Model: r.Model})
+	a := Attempt{Provider: &v1alpha1.AIProviderSpec{AllowedBetas: betaNames(r)}, Model: r.Model}
+	if r.API == APIInvoke {
+		// It goes with a Claude model alone, and has that in its path.
+		a.Model = claudeModel
+	}
+	c, err := r.Call(nil, a)
 	if err != nil {
 		t.Fatal(err)
 	}

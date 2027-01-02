@@ -280,7 +280,11 @@ func (t *Term) ask(ctx context.Context, q *gateProbe, g v1alpha1.RolloutGate) {
 	q.busy, q.started = true, t.now
 	t.querying++
 	t.jobs.start(ctx, func(ctx context.Context) func() {
-		v, err := t.e.query.query(ctx, g.Prometheus.Query)
+		var v float64
+		err := t.e.attempt(ctx, func() (err error) {
+			v, err = t.e.query.query(ctx, g.Prometheus.Query)
+			return err
+		})
 		at := t.e.o.Clock.Now().UTC()
 		return func() {
 			t.querying--

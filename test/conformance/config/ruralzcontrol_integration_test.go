@@ -287,7 +287,9 @@ func (s *suite) gatedEnvironments(t testing.TB) ([]string, error) {
 			files[e.Name] = e.Environments
 		}
 	}
-	files[examplesDir] = readTree(t, s.path(examplesDir+"/"+controlDir))[environmentsName]
+	for _, control := range exampleControls(t, s) {
+		files[examplesDir+"/"+control] = readTree(t, s.path(examplesDir+"/"+control))[environmentsName]
+	}
 	var out []string
 	for _, name := range sortedKeys(files) {
 		f, err := newDefinitionFile(t.Context(), files[name])

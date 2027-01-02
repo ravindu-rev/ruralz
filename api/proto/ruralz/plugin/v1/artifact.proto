@@ -16,22 +16,29 @@ option go_package = "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/plu
 // inline Plugin.spec stays authoritative over it: the online stage checks
 // the artifact against Plugin.spec.
 message ArtifactConfig {
-  // The Plugin ABI the guest targets, ruralz.plugin.v1, the value
-  // Plugin.spec.abi takes.
+  // The Plugin ABI the guest targets, ruralz.plugin.v1 or proxy-wasm, the
+  // value Plugin.spec.abi takes.
   string abi = 1;
 
-  // The Phases the guest exports, by name, such as onRequestHeaders, the
-  // values Plugin.spec.phases takes.
+  // The Phases the guest exports, or has a callback for as a filter of the
+  // proxy-wasm ABI, by name, such as onRequestHeaders, the values
+  // Plugin.spec.phases takes.
   repeated string phases = 2;
 
-  // The Capabilities the guest's imports need, by identifier, such as
-  // request.headers.read, the values Plugin.spec.capabilities takes.
+  // The Capabilities the guest's imports need, or could use in a filter of the
+  // proxy-wasm ABI, by identifier, such as request.headers.read, the values
+  // Plugin.spec.capabilities takes.
   repeated string capabilities = 3;
 
   // The JSON Schema of the config of plugin Policies using the Plugin, as
   // Plugin.spec.configSchema holds it.
   google.protobuf.Struct config_schema = 4;
 
-  // The version of the PDK that built the guest.
+  // The version of the PDK that built the guest, empty for a filter of the
+  // proxy-wasm ABI.
   string pdk_version = 5;
+
+  // The root ID that the project gives its filter of the proxy-wasm ABI, the
+  // value Plugin.spec.rootId takes; empty without one.
+  string root_id = 6;
 }

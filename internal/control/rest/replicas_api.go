@@ -7,31 +7,35 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/backup"
+	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/control/join"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 )
 
-// replicasResource is the replicas of the Control Store.
+// replicasResource is the replicas of the Control Store and the regional relays
+// that they feed.
 func replicasResource() resource {
 	return resource{
 		operations: []Operation{
 			{Name: "replicas.list", Method: http.MethodGet, Path: "/api/v1/replicas", Role: access.RoleAdmin, Placing: Leader},
-			{Name: "replicas.create", Method: http.MethodPost, Path: "/api/v1/replicas", Role: access.RoleAdmin, Placing: Leader, Bootstrap: true},
+			{Name: "replicas.create", Method: http.MethodPost, Path: "/api/v1/replicas", Role: access.RoleAdmin, Placing: Leader, Bootstrap: true, MaxBody: MaxBody},
 			{Name: "replicas.delete", Method: http.MethodDelete, Path: "/api/v1/replicas/{serverId}", Role: access.RoleAdmin, StepUp: true, Placing: Leader, TokenStepUp: true},
+			{Name: "replicas.allow", Method: http.MethodPost, Path: "/api/v1/replicas/{serverId}/allow", Role: access.RoleAdmin, Placing: Leader, MaxBody: MaxBody},
 			{Name: "replicas.transfer", Method: http.MethodPost, Path: "/api/v1/replicas/{serverId}/transfer", Role: access.RoleAdmin, Placing: Leader},
 			{Name: "replicas.health", Method: http.MethodGet, Path: "/api/v1/replicas/health", Role: access.RoleViewer, Placing: Leader},
 		},
 		handlers: func(s *Server) map[string]handler {
 			return map[string]handler{
 				"replicas.list": s.listReplicas, "replicas.create": s.createJoinToken, "replicas.delete": s.removeReplica,
-				"replicas.transfer": s.transferLeadership, "replicas.health": s.replicaHealth,
+				"replicas.allow": s.allowClusters, "replicas.transfer": s.transferLeadership, "replicas.health": s.replicaHealth,
 			}
 		},
 	}
@@ -54,30 +58,37 @@ func controlStoreResource() resource {
 	}
 }
 
-// Membership states of a replica.
+// Membership states of a replica, and of a regional relay, which is no member.
 const (
 	membershipVoter    = "voter"
 	membershipNonVoter = "non-voter"
 	membershipPending  = "pending"
+	membershipRelay    = "relay"
 )
 
-// replicaView is one replica's health: its membership and the leader's
-// newest report of it.
+// replicaView is the health of one replica or relay: its membership and the
+// leader's newest report of it.
 type replicaView struct {
-	ServerID      string     `json:"serverId"`
-	Address       string     `json:"address"`
-	Membership    string     `json:"membership"`
-	Leader        bool       `json:"leader"`
-	BinaryVersion string     `json:"binaryVersion,omitempty"`
-	AppliedIndex  uint64     `json:"appliedIndex,omitempty"`
-	SnapshotIndex uint64     `json:"snapshotIndex,omitempty"`
-	ConfigDigest  string     `json:"configDigest,omitempty"`
-	ConfigMatches bool       `json:"configMatches"`
+	ServerID string `json:"serverId"`
+	// Address is that of the replica's 8092, or the one that the relay's Nodes
+	// dial.
+	Address    string `json:"address"`
+	Membership string `json:"membership"`
+	// Clusters are those that a relay may serve; a replica serves every one.
+	Clusters      []string `json:"clusters,omitempty"`
+	Leader        bool     `json:"leader"`
+	BinaryVersion string   `json:"binaryVersion,omitempty"`
+	AppliedIndex  uint64   `json:"appliedIndex,omitempty"`
+	SnapshotIndex uint64   `json:"snapshotIndex,omitempty"`
+	ConfigDigest  string   `json:"configDigest,omitempty"`
+	// ConfigMatches is whether the process configuration is the leader's. It is
+	// nil for a relay, whose configuration is its own.
+	ConfigMatches *bool      `json:"configMatches,omitempty"`
 	LastReport    *time.Time `json:"lastReport,omitempty"`
 }
 
-// listReplicas lists the members and pending members with their reports;
-// it runs on the leader, which holds the reports.
+// listReplicas lists the members, the pending members and the relays with their
+// reports; it runs on the leader, which holds the reports.
 func (s *Server) listReplicas(w http.ResponseWriter, _ *request) error {
 	replicas, err := s.replicaViews()
 	if err != nil {
@@ -88,18 +99,18 @@ func (s *Server) listReplicas(w http.ResponseWriter, _ *request) error {
 	}{replicas})
 }
 
-// replicaViews returns the members and pending members by server ID, each
-// with the leader's newest report of it.
+// replicaViews returns the members and pending members by server ID, and after
+// them the relays, each with the leader's newest report of it.
 func (s *Server) replicaViews() ([]replicaView, error) {
 	leaderID, _ := s.o.Store.Leader()
 	byID := map[string]*replicaView{}
-	var order []string
+	var order, relays []string
 	add := func(v replicaView) {
 		if _, ok := byID[v.ServerID]; !ok {
 			order = append(order, v.ServerID)
 		}
-		cp := v
-		byID[v.ServerID] = &cp
+		v.ConfigMatches = new(bool)
+		byID[v.ServerID] = &v
 	}
 	if err := s.o.Store.View(func(v controlstore.View) {
 		for _, m := range v.Members() {
@@ -111,6 +122,10 @@ func (s *Server) replicaViews() ([]replicaView, error) {
 		}
 		for _, p := range v.Pending() {
 			add(replicaView{ServerID: string(p.ServerID), Address: p.Address, Membership: membershipPending})
+		}
+		for _, r := range v.Relays() {
+			relays = append(relays, string(r.ServerID))
+			byID[string(r.ServerID)] = &replicaView{ServerID: string(r.ServerID), Address: r.Address, Membership: membershipRelay, Clusters: r.Clusters}
 		}
 	}); err != nil {
 		return nil, err
@@ -129,30 +144,51 @@ func (s *Server) replicaViews() ([]replicaView, error) {
 		}
 		at := r.At.UTC()
 		v.BinaryVersion, v.AppliedIndex, v.SnapshotIndex, v.ConfigDigest, v.LastReport = r.BinaryVersion, r.AppliedIndex, r.SnapshotIndex, r.ConfigDigest, &at
-		v.ConfigMatches = r.ConfigDigest != "" && r.ConfigDigest == leaderDigest
+		if v.ConfigMatches != nil {
+			*v.ConfigMatches = r.ConfigDigest != "" && r.ConfigDigest == leaderDigest
+		}
 	}
 	sort.Strings(order)
-	out := make([]replicaView, 0, len(order))
-	for _, id := range order {
+	out := make([]replicaView, 0, len(byID))
+	for _, id := range slices.Concat(order, relays) {
 		out = append(out, *byID[id])
 	}
 	return out, nil
 }
 
-// joinTokenAnswer is a minted join token, shown once.
+// joinTokenRequest says whom a join token is for: a replica, also without a body,
+// or a regional relay with the Clusters that it may serve.
+type joinTokenRequest struct {
+	Role     controlstore.Role `json:"role"`
+	Clusters []string          `json:"clusters"`
+}
+
+// joinTokenAnswer is a minted join token, shown once. It says whom the token is
+// for, so that a client knows a leader that read no role.
 type joinTokenAnswer struct {
-	Token   string    `json:"token"`
-	Peer    string    `json:"peer"`
-	Expires time.Time `json:"expires"`
+	Token    string            `json:"token"`
+	Peer     string            `json:"peer"`
+	Expires  time.Time         `json:"expires"`
+	Role     controlstore.Role `json:"role"`
+	Clusters []string          `json:"clusters,omitempty"`
 }
 
 // createJoinToken mints a join token naming the leader's peer address;
-// one the bootstrap credential mints keeps it valid until redeemed.
+// one the bootstrap credential mints keeps it valid until redeemed. Where no
+// replica joins, it says what a new one needs instead.
 func (s *Server) createJoinToken(w http.ResponseWriter, req *request) error {
+	var in joinTokenRequest
+	if err := decodeIfAny(req.r, &in); err != nil {
+		return err
+	}
 	opts := join.MintOptions{
-		Peer: s.o.Advertise,
+		Peer: s.o.Advertise, Role: in.Role, Clusters: in.Clusters, Defined: definedCluster,
 		Audit: func(id string) ([]byte, error) {
-			return s.entry(req, audit.ActionJoinTokenIssued, "join token "+id, audit.ResultSuccess)
+			target := "join token " + id
+			if in.Role == controlstore.RoleRelay {
+				target += " of a relay for " + controlstore.ClusterNames(slices.Sorted(slices.Values(in.Clusters)))
+			}
+			return s.entry(req, audit.ActionJoinTokenIssued, target, audit.ResultSuccess)
 		},
 	}
 	if req.principal.Kind == access.KindBootstrap {
@@ -162,7 +198,52 @@ func (s *Server) createJoinToken(w http.ResponseWriter, req *request) error {
 	if err != nil {
 		return err
 	}
-	return writeJSON(w, http.StatusCreated, joinTokenAnswer{Token: t.String(), Peer: t.Peer, Expires: t.Expires})
+	return writeJSON(w, http.StatusCreated, joinTokenAnswer{Token: t.String(), Peer: t.Peer, Expires: t.Expires, Role: t.Joins(), Clusters: t.Clusters})
+}
+
+// definedCluster refuses a Cluster that has no definition.
+func definedCluster(v controlstore.View, cluster string) error {
+	if _, ok := v.Record(fleet.BucketClusters, cluster); !ok {
+		return fmt.Errorf("%w: Cluster %s", access.ErrNotFound, cluster)
+	}
+	return nil
+}
+
+// relayClustersRequest names all Clusters that a relay may serve from now on.
+type relayClustersRequest struct {
+	Clusters []string `json:"clusters"`
+}
+
+// relayClustersAnswer is which Clusters a relay may serve, and which it could before
+// the request.
+type relayClustersAnswer struct {
+	ServerID controlstore.ServerID `json:"serverId"`
+	Clusters []string              `json:"clusters"`
+	Before   []string              `json:"before"`
+}
+
+// allowClusters has a relay serve the Clusters of the request in the place of those of
+// its record, and commits the audit entry of both with it.
+func (s *Server) allowClusters(w http.ResponseWriter, req *request) error {
+	id := controlstore.ServerID(req.r.PathValue("serverId"))
+	var in relayClustersRequest
+	if err := decode(req.r, &in); err != nil {
+		return err
+	}
+	before, after, err := s.o.Joiner.Allow(req.r.Context(), join.AllowOptions{
+		ID: id, Clusters: in.Clusters, Defined: definedCluster,
+		Audit: func(before, after []string) ([]byte, error) {
+			target := fmt.Sprintf("relay %s from %s to %s", id, controlstore.ClusterNames(before), controlstore.ClusterNames(after))
+			return s.entry(req, audit.ActionReplicaChanged, target, audit.ResultSuccess)
+		},
+	})
+	if errors.Is(err, controlstore.ErrNotFound) {
+		return fmt.Errorf("%w: regional relay %s", access.ErrNotFound, id)
+	}
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, http.StatusOK, relayClustersAnswer{ServerID: id, Clusters: after, Before: before})
 }
 
 // entry builds an audit entry of the request.
@@ -173,15 +254,24 @@ func (s *Server) entry(req *request, action, target, result string) ([]byte, err
 	}.Encode()
 }
 
-// removeReplica removes a voter or pending member and revokes its peer
-// certificates, with its audit entry in the same entry.
+// removeReplica removes a voter or pending member, or takes a relay off the
+// record, on which no majority depends, and revokes its peer certificates, with
+// its audit entry in the same entry.
 func (s *Server) removeReplica(w http.ResponseWriter, req *request) error {
 	id := req.r.PathValue("serverId")
-	e, err := s.entry(req, audit.ActionReplicaRemoved, "replica "+id, audit.ResultSuccess)
+	kind, remove := "replica ", s.o.Store.RemoveVoter
+	if err := s.o.Store.View(func(v controlstore.View) {
+		if _, ok := v.Record(controlstore.BucketRelays, id); ok {
+			kind, remove = "relay ", s.o.Store.RemoveRelay
+		}
+	}); err != nil {
+		return err
+	}
+	e, err := s.entry(req, audit.ActionReplicaRemoved, kind+id, audit.ResultSuccess)
 	if err != nil {
 		return err
 	}
-	if err := s.o.Store.RemoveVoter(req.r.Context(), controlstore.ServerID(id), e); err != nil {
+	if err := remove(req.r.Context(), controlstore.ServerID(id), e); err != nil {
 		if errors.Is(err, controlstore.ErrNotFound) {
 			return fmt.Errorf("%w: replica %s", access.ErrNotFound, id)
 		}

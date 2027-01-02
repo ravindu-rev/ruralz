@@ -1,0 +1,90 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 16,
+    "column": 49,
+    "resource": {
+      "kind": "Gateway",
+      "name": "edge"
+    },
+    "path": [
+      "spec",
+      "eventSources",
+      {
+        "name": "orders"
+      },
+      "onPoison",
+      "upstream"
+    ],
+    "message": "event source \"orders\" would read its own dead letters: they go to \"orders-rejected\" at a broker where it reads \"orders-rejected\"",
+    "hint": "send them to a topic that the source does not read",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 68,
+        "column": 12,
+        "message": "topic set in"
+      },
+      {
+        "file": "ruralz.yaml",
+        "line": 13,
+        "column": 24,
+        "message": "read by"
+      }
+    ]
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 22,
+    "column": 43,
+    "resource": {
+      "kind": "Gateway",
+      "name": "edge"
+    },
+    "path": [
+      "spec",
+      "eventSources",
+      {
+        "name": "returns"
+      },
+      "onPoison",
+      "upstream"
+    ],
+    "message": "onPoison.upstream of event source \"returns\" takes dead letters, and its action is pause",
+    "hint": "remove upstream, or use action dead-letter"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 28,
+    "column": 49,
+    "resource": {
+      "kind": "Gateway",
+      "name": "edge"
+    },
+    "path": [
+      "spec",
+      "eventSources",
+      {
+        "name": "stock"
+      },
+      "onPoison",
+      "upstream"
+    ],
+    "message": "event source \"stock\" sends its dead letters to Upstream \"events\", which says no topic for its messages",
+    "hint": "set messaging.topic or messaging.topicExpression there",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 35,
+        "column": 3,
+        "message": "Upstream declared in"
+      }
+    ]
+  }
+]

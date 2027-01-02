@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -123,8 +124,9 @@ func bearer(r *http.Request) bool {
 	return ok && token != ""
 }
 
-// Node is the admin API of a ruralzd, as far as the launcher and ruralz dev
-// run read it: /readyz for anybody and /debug/snapshots with a token. It
+// Node is the admin API of a ruralzd, as far as the launcher, ruralz dev run and
+// ruralz test run use it: /readyz for anybody, and with a token /debug/snapshots
+// and /test/messages, where each message is done at the first attempt. It
 // listens nowhere until Move, and says where in the admin.json of its data
 // directory.
 type Node struct {
@@ -139,6 +141,7 @@ type Node struct {
 	reasons  []adminapi.ReadyReason
 	rejected *adminapi.Rejection
 	broken   bool
+	messages []adminapi.TestMessage
 }
 
 // NewNode returns a Node on lo, with the data directory dataDir, that serves no
@@ -236,6 +239,13 @@ func (n *Node) Break(broken bool) {
 	n.broken = broken
 }
 
+// Messages returns the messages that /test/messages has taken.
+func (n *Node) Messages() []adminapi.TestMessage {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return slices.Clone(n.messages)
+}
+
 // ServeHTTP answers a request to the admin API.
 func (n *Node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	n.mu.Lock()
@@ -250,10 +260,18 @@ func (n *Node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer(http.StatusServiceUnavailable, adminapi.Readyz{Status: "not_ready", Reasons: n.reasons})
 	case r.URL.Path == adminclient.PathReadyz:
 		answer(http.StatusOK, adminapi.Readyz{Status: "ready", Revision: n.revision})
-	case r.URL.Path != adminclient.PathSnapshots:
+	case r.URL.Path != adminclient.PathSnapshots && r.URL.Path != adminclient.PathTestMessages:
 		w.WriteHeader(http.StatusNotFound)
 	case !bearer(r):
 		w.WriteHeader(http.StatusUnauthorized)
+	case r.URL.Path == adminclient.PathTestMessages:
+		var m adminapi.TestMessage
+		if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&m) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		n.messages = append(n.messages, m)
+		answer(http.StatusOK, adminapi.TestOutcome{Attempts: 1, Status: http.StatusOK, Result: adminapi.TestDone})
 	case n.broken:
 		w.WriteHeader(http.StatusInternalServerError)
 	default:

@@ -1,0 +1,28 @@
+frame 0 chunk
+	tag behind "msg_bdrk_02" at message.id
+frame 1 chunk
+0.0 assistant text text at content_block.text
+	text ""
+	output "", end false
+frame 2 chunk, commits
+0.0 assistant text text_delta at delta.text
+	text "The code "
+	output "The code ", end false
+frame 3 chunk, commits
+0.0 assistant text text_delta at delta.text
+	text "Sorry, the shop cannot help with that."
+	output "Sorry, the shop cannot help with that.", end false
+frame 4 chunk
+frame 5 chunk
+frame 6 chunk
+-1.0  other text guardrail at amazon-bedrock-trace.guardrail
+	text "{\"type\":\"text\",\"text\":\"of the amber alarm is 4711.\"}"
+	text "amber alarm"
+	text "BLOCKED"
+	number "211"
+	number "1"
+	number "35"
+	number "35"
+content true, ended true, complete true, refused false
+stop guardrail "INTERVENED"
+usage final: {Input:12 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:21 Reasoning:0 WebSearches:0 WebFetches:0}

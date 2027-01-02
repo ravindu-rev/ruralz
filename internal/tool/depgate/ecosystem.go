@@ -17,17 +17,19 @@ import (
 
 // Ecosystems of the non-Go license gate (ADR-0002, "Non-Go license gate"):
 // the crates a Rust PDK ships and the npm packages Ruralz Console ships,
-// each under the SPDX license expression its manifest declares. The
-// policy tables key a crate as "cargo:<name>" and an npm package as
-// "npm:<name>".
+// each under the SPDX license expression its manifest declares, and what a
+// Plugin links that the C# PDK's NuGet package builds, under the expression
+// of its review. The policy tables key a crate as "cargo:<name>", an npm
+// package as "npm:<name>" and such a component as "nuget:<name>".
 const (
 	ecosystemCargo = "cargo"
 	ecosystemNPM   = "npm"
+	ecosystemNuGet = "nuget"
 )
 
 // spdxPolicy is what G2 admits for the packages of one ecosystem.
 type spdxPolicy struct {
-	// ecosystem is ecosystemCargo or ecosystemNPM.
+	// ecosystem is ecosystemCargo, ecosystemNPM or ecosystemNuGet.
 	ecosystem string
 	// admitted are the admission keys of the G2 list and of the
 	// ecosystem's addendum.

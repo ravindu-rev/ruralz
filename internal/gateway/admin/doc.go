@@ -8,13 +8,17 @@
 //
 // # Endpoints
 //
-// Every endpoint answers GET only: /healthz ({"status":"ok"} while the
+// These endpoints answer GET only: /healthz ({"status":"ok"} while the
 // process responds), /readyz (internal/gateway/readiness), /metrics,
 // /debug/pprof/ (Go runtime profiles), /debug/snapshots, /debug/upstreams,
-// /config/dump and /tap (internal/gateway/tap). Paths compare exactly and
-// are never rewritten. Any other path is a 404 problem document with
-// RZ-RT-020, and another method on a known path a 405 with RZ-RT-021 and
-// Allow: GET. No endpoint changes configuration or Node state.
+// /debug/event-sources, /config/dump and /tap (internal/gateway/tap). None
+// of them changes configuration or Node state. A Node with
+// RURALZ_TEST_MESSAGES, which ruralz test run launches, also has
+// /test/messages (internal/gateway/testmessage), which answers POST only: it
+// gives a message to an event source, and changes no configuration either.
+// Paths compare exactly and are never rewritten. Any other path is a 404
+// problem document with RZ-RT-020, and another method on a known path a 405
+// with RZ-RT-021 and the endpoint's method in Allow.
 //
 // Every admin problem document, adminauth's 401s and the tap Hub's
 // included, carries as requestId the trace ID of the request's valid
@@ -24,8 +28,9 @@
 // The wiring injects what this package would have to import upward
 // (docs/engineering/02-repository-layout-and-conventions.md "Package
 // layers"): the /metrics handler (internal/telemetry), the /config/dump
-// and /debug/upstreams handlers, and the /debug/snapshots view. An
-// endpoint whose handler is not injected is not served (404).
+// and /debug/upstreams handlers, and the /debug/snapshots and
+// /debug/event-sources views. An endpoint whose handler is not injected is
+// not served (404).
 //
 // # Authentication
 //
@@ -55,7 +60,12 @@
 // bounds of "Bounded resources" (ReadHeaderTimeout 10 s, IdleTimeout
 // 120 s, a 256 KiB header block, the HTTP/2 stream and buffer bounds, no
 // ReadTimeout or WriteTimeout, so /tap and profiles can stream) and at
-// most 256 connections across its listeners (admission.AdminConnections).
+// most 256 connections across its listeners (admission.AdminConnections),
+// which wait for a place there. internal/portlimit keeps a slow client from
+// holding one: a request body has 10 s before the connection closes, whether
+// its endpoint reads it, which only /test/messages does, or it is read past,
+// 30 s that a client takes nothing of an answer end it, and pings end an
+// HTTP/2 connection whose client is silent.
 // It serves HTTP/1.1, and HTTP/2 over TLS when RURALZ_ADMIN_TLS_DIR is
 // set; without TLS the admin hop is a reported cleartext hop
 // (ruralz_security_cleartext_hops{hop="admin"}). The wiring binds the

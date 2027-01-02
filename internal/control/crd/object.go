@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"maps"
-	"strings"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/config/convert"
@@ -68,15 +67,10 @@ func Resources() (namespaced, cluster []kube.Resource) {
 	return namespaced, cluster
 }
 
-// resource returns the kind as the API server serves it, in the version it
-// stores: the Bundle's version of the kind in the group of the
-// CustomResourceDefinitions. Objects are read in no other version, so that a
-// source does not depend on the conversion webhook, which the same replicas
-// serve, and every release reads the same through an upgrade and back
-// (docs/architecture/04-control-plane-and-gitops.md "CRD sources").
+// resource returns the kind as the API server serves it: the Bundle's kind in
+// the group of the CustomResourceDefinitions.
 func (k kind) resource() kube.Resource {
-	_, version, _ := strings.Cut(v1alpha1.APIVersion, "/")
-	return kube.Resource{Group: Group, Version: version, Kind: string(k.name), Plural: k.plural}
+	return kube.Resource{Group: Group, Kind: string(k.name), Plural: k.plural}
 }
 
 // entry is an object of a set, translated to the Bundle form: only the
@@ -96,7 +90,11 @@ type entry struct {
 	after int
 }
 
-// newEntry translates o, an object of kind k.
+// newEntry translates o, an object of kind k. An object says the same in every
+// version it may be read in, so the text names the hub's, whichever that was:
+// the API server may come to store another one, and a reference of the set that
+// moved with it would be a change nobody made
+// (docs/architecture/04-control-plane-and-gitops.md "CRD sources").
 func newEntry(k v1alpha1.Kind, o kube.Object) *entry {
 	meta := map[string]any{"name": o.Name}
 	if len(o.Labels) > 0 {
@@ -105,7 +103,7 @@ func newEntry(k v1alpha1.Kind, o kube.Object) *entry {
 	if len(o.Annotations) > 0 {
 		meta["annotations"] = o.Annotations
 	}
-	res := map[string]any{"apiVersion": v1alpha1.APIVersion, "kind": k, "metadata": meta}
+	res := map[string]any{"apiVersion": convert.HubAPIVersion, "kind": k, "metadata": meta}
 	if o.Spec != nil {
 		res["spec"] = json.RawMessage(authored(k, o.Spec))
 	}
@@ -223,17 +221,16 @@ func (e *entry) path() string {
 // root file is there without a Gateway too, and holds each one when there
 // are more, so the pipeline counts them (RZ-CFG-016).
 //
-// The objects are read in the version the API server stores, whichever one
-// their authors wrote them in, and the API server warns an author of a
-// deprecated one. They are assembled in the newest one that conv serves, so
-// that no build warns of what no author can change.
+// No object says which version its author wrote it in, and the API server warns
+// an author of a deprecated one. They are assembled in the newest one that conv
+// serves, so that no build warns of a version that nobody chose.
 func assemble(ctx context.Context, entries []*entry, conv *convert.Registry) (Files, error) {
 	files := make(Files, len(entries)+1)
 	newest := conv.Newest()
 	var root bytes.Buffer
 	for _, e := range entries {
 		text, p := e.text, e.path()
-		if newest != v1alpha1.APIVersion {
+		if newest != convert.HubAPIVersion {
 			out, _, err := render.ConvertObject(ctx, text, newest, conv)
 			if err != nil {
 				return nil, err

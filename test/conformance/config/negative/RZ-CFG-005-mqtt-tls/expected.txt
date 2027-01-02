@@ -1,0 +1,2 @@
+ruralz.yaml:11:9 error RZ-CFG-005 Gateway/edge spec.listeners[name=devices].tls: listener "devices" has protocol mqtt, which ignores tls (remove tls or use protocol mqtts)
+ruralz.yaml:17:7 error RZ-CFG-005 Gateway/edge spec.listeners[name=devices-tls].tls: an mqtts listener needs tls with at least one certificate

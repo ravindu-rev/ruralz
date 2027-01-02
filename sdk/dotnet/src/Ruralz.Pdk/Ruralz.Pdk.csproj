@@ -1,0 +1,27 @@
+<!-- Copyright 2027 Revington -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+<!-- The library a C# Plugin links. -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Abi/Abi.g.cs" />
+    <Compile Include="Body.cs" />
+    <Compile Include="Buffers.cs" />
+    <Compile Include="Call.cs" />
+    <Compile Include="HeaderList.cs" />
+    <Compile Include="Host.cs" />
+    <Compile Include="HostException.cs" />
+    <Compile Include="Imports.cs" />
+    <Compile Include="Key.cs" />
+    <Compile Include="PhaseResult.cs" />
+    <Compile Include="PluginAttribute.cs" />
+    <Compile Include="PluginRuntime.cs" />
+    <Compile Include="Values.cs" />
+  </ItemGroup>
+</Project>

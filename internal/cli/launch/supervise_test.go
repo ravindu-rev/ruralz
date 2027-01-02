@@ -115,7 +115,7 @@ func TestAwaitReadyRefused(t *testing.T) {
 	const timeout = 5 * time.Second
 	const all = int(timeout / ReadyInterval)
 	first, other := given("first", 0).TestDigest.String(), given("other", 0).TestDigest.String()
-	const kafka = `protocol "kafka" is not served by this release (Planned (M4))`
+	const kafka = `protocol "kafka" is not served by this release (Planned (M4: Event publishing))`
 	refused := rejection(first, "RZ-CFG-040", kafka, false)
 	for _, tc := range []struct {
 		name string
@@ -339,7 +339,10 @@ func TestAwaitReadyInterrupted(t *testing.T) {
 		}
 		s.node.ServeHTTP(w, r)
 	}))
-	polls, err := s.await(ctx, t, DefaultReadyTimeout, func(int) {})
+	// The clock can move once more, for the next poll, before the wait sees the request.
+	_, err := s.await(ctx, t, DefaultReadyTimeout, func(int) {})
+	calls := s.lo.Calls()
+	polls := len(slices.DeleteFunc(calls, func(c launchtest.Call) bool { return c.Path != adminclient.PathReadyz }))
 	if code := command.Code(ctx, err); code != command.ExitInterrupted || polls != 1 {
 		t.Errorf("AwaitReady = exit %d (%v) after %d polls, want %d after 1", code, err, polls, command.ExitInterrupted)
 	}

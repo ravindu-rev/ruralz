@@ -58,7 +58,7 @@ type enginePolicy struct {
 // effective chain of chains runs, in canonical order by name, each with
 // its Engine. A type without an Engine is a fault of the binary.
 func (p *Pipeline) enginePolicies(b *hub.Bundle, chains map[string]*hub.Chain) ([]enginePolicy, error) {
-	attached := attachmentsOf(b, chains)
+	attached := attachmentsOf(b, chains, nil)
 	var out []enginePolicy
 	for _, name := range slices.Sorted(maps.Keys(attached)) {
 		r, ok := b.Get(tree.ID{Kind: v1alpha1.KindPolicy, Name: name})

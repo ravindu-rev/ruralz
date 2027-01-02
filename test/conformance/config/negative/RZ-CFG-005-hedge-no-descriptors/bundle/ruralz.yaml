@@ -1,0 +1,21 @@
+apiVersion: ruralz/v1beta1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata:
+  name: orders
+spec:
+  protocol: grpc
+  endpoints:
+    - address: "orders-a.shop.svc:9090"
+    - address: "orders-b.shop.svc:9090"
+  retries:
+    hedgeDelay: 80ms

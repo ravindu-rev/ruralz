@@ -424,7 +424,7 @@ func (l *fakeLive) Nodes(cluster string) []fleet.NodeStatus {
 	defer l.mu.Unlock()
 	return slices.Clone(l.nodes[cluster])
 }
-func (l *fakeLive) Steady() time.Time        { return time.Time{} }
+func (l *fakeLive) Steady(string) time.Time  { return time.Time{} }
 func (l *fakeLive) Changed() <-chan struct{} { return nil }
 
 // refuse makes a Node of a Cluster refuse a Revision.

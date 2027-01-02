@@ -1,0 +1,15 @@
+apiVersion: ruralz/v1beta1
+kind: Environment
+metadata:
+  name: prod-eu
+spec:
+  variables:
+    PARTNER_ACME_DAILY_REQUESTS: "600000"
+---
+apiVersion: ruralz/v1beta1
+kind: Environment
+metadata:
+  name: prod-us
+spec:
+  variables:
+    PARTNER_ACME_DAILY_REQUESTS: "9007199254740992"    # one more than the largest integer of a Bundle

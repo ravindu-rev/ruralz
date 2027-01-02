@@ -218,7 +218,7 @@ type pause struct {
 	// rest is what is left of its cooldown, and stopped where something else has kept
 	// the request from it.
 	rest time.Duration
-	// tried says that it got an attempt, so its dialect can express the request.
+	// tried says that it got an attempt, so it can take the request.
 	tried bool
 }
 

@@ -59,14 +59,18 @@ type release struct {
 	// addresses at which a replica bound its ports when it last started.
 	pods  []*node
 	ports map[*node]map[int]string
+	// cut is whether the API server does not reach the webhook, as behind a
+	// firewall, while the replicas do.
+	cut bool
 }
 
-// definitions is a ruralz-crds.yaml with these versions, of which the first
-// one is stored, as the JSON of its objects.
+// definitions is a ruralz-crds.yaml that stores the objects in the first of
+// these versions and serves all of them, as the JSON of its objects: that of
+// this release names v1beta1 first, and that of the release before v1alpha1.
 func definitions(versions ...string) []string {
 	var list []string
-	for i, v := range versions {
-		list = append(list, fmt.Sprintf(`{"name":%q,"served":true,"storage":%t}`, v, i == 0))
+	for _, v := range slices.Sorted(slices.Values(versions)) {
+		list = append(list, fmt.Sprintf(`{"name":%q,"served":true,"storage":%t}`, v, v == versions[0]))
 	}
 	more := ""
 	if len(versions) == 1 {
@@ -97,9 +101,13 @@ func definitionNames() []string {
 }
 
 // oneVersion and twoVersions are what a release that serves ruralz/v1alpha1
-// alone does, and one that serves ruralz/v1beta1 beside it.
-func oneVersion() milestone.Serving  { return milestone.Serving{Release: 2} }
-func twoVersions() milestone.Serving { return milestone.Serving{Release: 3} }
+// alone does, and one that serves ruralz/v1beta1 beside it, and the postgres
+// driver.
+func oneVersion() milestone.Serving { return milestone.Serving{Release: 2} }
+
+func twoVersions() milestone.Serving {
+	return milestone.Serving{Release: 3, Exited: []milestone.Track{milestone.MultiRegion}}
+}
 
 // install has the replicas made from now on be those of a deployment of the
 // Helm chart whose build serves two apiVersions, in a cluster with the
@@ -108,7 +116,14 @@ func (h *harness) install(versions ...string) *release {
 	h.t.Helper()
 	r := &release{serving: twoVersions(), ports: map[*node]map[int]string{}}
 	r.kubernetes = h.in(kubeapi.Options{Services: func(ctx context.Context, namespace, name string, port int) (net.Conn, error) {
-		return r.dial(ctx, "tcp", fmt.Sprintf("%s.%s.svc:%d", name, namespace, port))
+		address := fmt.Sprintf("%s.%s.svc:%d", name, namespace, port)
+		r.mu.Lock()
+		cut := r.cut
+		r.mu.Unlock()
+		if cut {
+			return nil, fmt.Errorf("dial tcp %s: connect: connection timed out", address)
+		}
+		return r.dial(ctx, "tcp", address)
 	}}, kubeapi.Rule{Resource: kubeapi.Definitions, Verbs: []string{"get", "patch"}, Names: definitionNames()})
 	h.chart = r
 	r.define(versions...)
@@ -121,6 +136,13 @@ func (r *release) define(versions ...string) {
 	if err := r.Define("kubectl", kubeapi.ClientSide, definitions(versions...)...); err != nil {
 		r.h.t.Fatal(err)
 	}
+}
+
+// cutOff has the API server not reach the webhook, or reach it again.
+func (r *release) cutOff(cut bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cut = cut
 }
 
 // host makes n the next Pod of the StatefulSet.
@@ -320,7 +342,6 @@ func (r *release) readable(when string) {
 // spec of the Route orders as it last came.
 type routeReader struct {
 	objects *kube.Objects
-	version string
 
 	mu   sync.Mutex
 	spec string
@@ -362,11 +383,11 @@ func (r *release) reader(version string) *routeReader {
 	if err != nil {
 		t.Fatal(err)
 	}
-	objects, err := c.Objects()
+	objects, err := c.Objects(crd.Group, version)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &routeReader{objects: objects, version: version}
+	return &routeReader{objects: objects}
 }
 
 // follow follows the Routes until the test ends.
@@ -374,7 +395,7 @@ func (f *routeReader) follow(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		res := kube.Resource{Group: crd.Group, Version: f.version, Kind: "Route", Plural: "routes"}
+		res := kube.Resource{Group: crd.Group, Kind: "Route", Plural: "routes"}
 		f.objects.Follow(ctx, res, "shop", kube.ObjectLimit{Objects: 10, Bytes: 1 << 20}, func(int) time.Duration { return time.Second }, f)
 	})
 	t.Cleanup(func() {
@@ -415,13 +436,20 @@ func (b *bootstrapped) stand(t *testing.T, n *node, want conversion.Status) []st
 }
 
 // TestConversionWebhook: in a cluster whose definitions serve two versions, the
-// leader has them name the webhook of its deployment. An object stored in the
-// older version is then read, changed and followed in either, its status with
-// it, and an Environment builds the same Revision whichever version a client
-// applied an object in.
+// leader has them name the webhook of its deployment. An object is then read,
+// changed and followed in either, its status with it, whichever one it is
+// stored in, and an Environment builds the same Revision whichever version a
+// client applied an object in.
 func TestConversionWebhook(t *testing.T) {
+	t.Run("stored in v1beta1", func(t *testing.T) { convertsObjectsStoredIn(t, "v1beta1", "v1alpha1") })
+	t.Run("stored in v1alpha1", func(t *testing.T) { convertsObjectsStoredIn(t, "v1alpha1", "v1beta1") })
+}
+
+// convertsObjectsStoredIn is TestConversionWebhook for definitions that store
+// the objects in one version and serve the other one beside it.
+func convertsObjectsStoredIn(t *testing.T, stored, other string) {
 	h := newHarness(t)
-	k := h.install("v1alpha1", "v1beta1")
+	k := h.install(stored, other)
 	readers := []*routeReader{k.reader("v1alpha1"), k.reader("v1beta1")}
 	k.opened()
 	n := h.trustedServe(crdSettings)
@@ -430,7 +458,7 @@ func TestConversionWebhook(t *testing.T) {
 	h.soon("the first Revision", func() bool { return lastBuild(n, "staging").Succeeded() })
 	first := lastBuild(n, "staging")
 	k.tells("routes", "shop", "orders", "Accepted", "True Accepted")
-	k.readable("stored in v1alpha1")
+	k.readable("as it was applied first")
 
 	for _, f := range readers {
 		f.follow(t)
@@ -450,10 +478,10 @@ func TestConversionWebhook(t *testing.T) {
 		})
 	}
 	seen("3s")
-	k.applyIn(beta, "argocd", "shop", strings.Replace(routeObject, `"timeout":"3s"`, `"timeout":"5s"`, 1))
+	k.applyIn("ruralz.io/"+other, "argocd", "shop", strings.Replace(routeObject, `"timeout":"3s"`, `"timeout":"5s"`, 1))
 	seen("5s")
-	if o, _ := k.Custom("routes", "shop", "orders"); o["apiVersion"] != alpha {
-		t.Errorf("a Route applied in %s is stored in %v, want %s", beta, o["apiVersion"], alpha)
+	if o, _ := k.Custom("routes", "shop", "orders"); o["apiVersion"] != "ruralz.io/"+stored {
+		t.Errorf("a Route applied in %s is stored in %v, want %s", other, o["apiVersion"], stored)
 	}
 	h.soon("the Revision of the change", func() bool { return lastBuild(n, "staging").ID != first.ID })
 	second := lastBuild(n, "staging")
@@ -461,12 +489,11 @@ func TestConversionWebhook(t *testing.T) {
 		t.Errorf("the change gave %+v, want another Revision than %s", second, first.Digest)
 	}
 	k.tells("routes", "shop", "orders", "Accepted", "True Accepted")
-	k.readable("changed in v1beta1")
+	k.readable("changed in " + other)
 
-	// The same object by the other client in the other version, and then the
-	// first one's again.
-	k.apply("argocd", "shop", strings.Replace(routeObject, `"timeout":"3s"`, `"timeout":"5s"`, 1))
-	k.applyIn(beta, "argocd", "shop", routeObject)
+	// The same object in the other version, and then as it was at first.
+	k.applyIn("ruralz.io/"+stored, "argocd", "shop", strings.Replace(routeObject, `"timeout":"3s"`, `"timeout":"5s"`, 1))
+	k.applyIn("ruralz.io/"+other, "argocd", "shop", routeObject)
 	seen("3s")
 	h.soon("the first Revision again", func() bool { return lastBuild(n, "staging").Digest == first.Digest })
 	for _, b := range n.buildsOf("staging") {
@@ -476,7 +503,7 @@ func TestConversionWebhook(t *testing.T) {
 	}
 
 	for _, s := range b.stand(t, n, conversion.Named) {
-		if s.Webhook != "gateways/ruralz-control-webhook" || s.Storage != "v1alpha1" || !slices.Equal(s.Versions, []string{"v1alpha1", "v1beta1"}) || s.Message != "" {
+		if s.Webhook != "gateways/ruralz-control-webhook" || s.Storage != stored || !slices.Equal(s.Versions, []string{"v1alpha1", "v1beta1"}) || s.Message != "" {
 			t.Errorf("the sources show %+v, want one that names the webhook", s)
 		}
 	}
@@ -511,7 +538,7 @@ func TestConversionWebhook(t *testing.T) {
 func TestConversionWebhookOfEveryReplica(t *testing.T) {
 	h := newGroup(t)
 	h.settings = crdSettings
-	k := h.install("v1alpha1", "v1beta1")
+	k := h.install("v1beta1", "v1alpha1")
 	k.opened()
 	first := h.firstServe("")
 	second := h.joined(t, first, "")
@@ -521,7 +548,7 @@ func TestConversionWebhookOfEveryReplica(t *testing.T) {
 	counts := regexp.MustCompile(`(?m)^ruralz_control_crd_conversions_total\{result="converted"\} [1-9]`)
 	for _, n := range []*node{first, second} {
 		waitFor(t, "the certificate of the webhook", func() bool {
-			h.walk(raft.ReportInterval)
+			h.walk(controlstore.ReportInterval)
 			return n.r.creds.webhook.leaf() != nil
 		})
 		leaf, err := k.convert(t.Context(), n, roots)
@@ -540,7 +567,7 @@ func TestConversionWebhookOfEveryReplica(t *testing.T) {
 	h.clk.Advance(pki.LeafLifetime * 2 / 3)
 	for n, before := range issued {
 		waitFor(t, "the renewed certificate", func() bool {
-			h.walk(raft.ReportInterval)
+			h.walk(controlstore.ReportInterval)
 			return n.r.creds.webhook.leaf().NotBefore.After(before)
 		})
 		if leaf, err := k.convert(t.Context(), n, roots); err != nil || !leaf.NotBefore.After(before) {
@@ -550,6 +577,12 @@ func TestConversionWebhookOfEveryReplica(t *testing.T) {
 
 	names := k.changes()
 	first.stop()
+	if h.server != nil {
+		// The last replica leads a deployment in a database, until that goes
+		// too.
+		waitFor(t, "the second replica to lead", second.leads)
+		h.server.Stop()
+	}
 	waitFor(t, "the second replica to have no leader", func() bool { return !second.leads() })
 	if _, err := k.convert(t.Context(), second, roots); err != nil {
 		t.Errorf("without a leader: %v", err)
@@ -559,6 +592,9 @@ func TestConversionWebhookOfEveryReplica(t *testing.T) {
 	if c, err := k.dial(t.Context(), "tcp", webhookHost+":8093"); err == nil {
 		_ = c.Close()
 		t.Error("a stopped replica takes connections on 8093")
+	}
+	if h.server != nil {
+		h.server.Restart()
 	}
 	second.start()
 	first.start()
@@ -623,22 +659,17 @@ func TestConversionWebhookOfAnExistingDeployment(t *testing.T) {
 // certificates as the release before the webhook does, whose request has no
 // member for it.
 func (h *harness) earlierLeader() {
-	h.tweak = func(o *Options) {
-		tune := o.Raft
-		o.Raft = func(c *raft.Config) {
-			tune(c)
-			answer := c.StatusHandler
-			c.StatusHandler = func(ctx context.Context, from controlstore.PeerIdentity, kind string, payload json.RawMessage) (json.RawMessage, error) {
-				var known struct{ Peer, Server, API []byte }
-				if kind == statusCertificates {
-					if err := decodeStrict(payload, &known); err != nil {
-						return nil, errcode.Errorf(join.CodeRefused, "a malformed certificates request: %v", err)
-					}
+	h.onStatus(func(answer controlstore.StatusHandler) controlstore.StatusHandler {
+		return func(ctx context.Context, from controlstore.PeerIdentity, kind string, payload json.RawMessage) (json.RawMessage, error) {
+			var known struct{ Peer, Server, API []byte }
+			if kind == statusCertificates {
+				if err := decodeStrict(payload, &known); err != nil {
+					return nil, errcode.Errorf(join.CodeRefused, "a malformed certificates request: %v", err)
 				}
-				return answer(ctx, from, kind, payload)
 			}
+			return answer(ctx, from, kind, payload)
 		}
-	}
+	})
 }
 
 // TestConversionWebhookUnderAnEarlierLeader: while an upgrade restarts one
@@ -660,7 +691,7 @@ func TestConversionWebhookUnderAnEarlierLeader(t *testing.T) {
 	before := second.r.creds.server.leaf().NotBefore
 	h.clk.Advance(pki.LeafLifetime * 2 / 3)
 	waitFor(t, "the other certificates to be renewed", func() bool {
-		h.walk(raft.ReportInterval)
+		h.walk(controlstore.ReportInterval)
 		return second.r.creds.server.leaf().NotBefore.After(before) && second.r.creds.api.leaf().NotBefore.After(before) && second.r.creds.peer.leaf().NotBefore.After(before)
 	})
 	if leaf := second.r.creds.webhook.leaf(); leaf != nil {
@@ -677,7 +708,7 @@ func TestConversionWebhookUnderAnEarlierLeader(t *testing.T) {
 	first.start()
 	for _, n := range []*node{first, second} {
 		waitFor(t, "the certificate of the webhook", func() bool {
-			h.walk(raft.ReportInterval)
+			h.walk(controlstore.ReportInterval)
 			return n.r.creds.webhook.leaf() != nil
 		})
 		if _, err := k.convert(t.Context(), n, n.serverRoots(t)); err != nil {
@@ -805,7 +836,7 @@ func TestConversionWebhookThatEnds(t *testing.T) {
 	}
 	n := h.newNode("")
 	n.env[EnvAdvertise] = n.advertise()
-	n.start()
+	n.launch()
 	select {
 	case code := <-n.exit:
 		if code != ExitFailure || !strings.Contains(n.out.String(), "too many open files") {
@@ -824,7 +855,7 @@ func TestConversionWebhookThatEnds(t *testing.T) {
 func TestRetiredDeploymentLeavesTheDefinitions(t *testing.T) {
 	h := newHarness(t)
 	h.settings = crdSettings
-	k := h.install("v1alpha1", "v1beta1")
+	k := h.install("v1beta1", "v1alpha1")
 	k.opened()
 	n, b, _, record := h.retirable(t)
 	k.names(n)

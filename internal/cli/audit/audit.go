@@ -32,11 +32,13 @@
 //     runs no Policy of Filter class auth in its client leg
 //     (docs/features/01-feature-catalog.md "Configuration audit", foundation
 //     pack section 9). Gateway Policies a Route inherits count; ones it
-//     excludes do not.
+//     excludes do not. A Route with match.topic is none: its messages have no
+//     client, or come from a device that signed in with its connection
+//     (docs/architecture/07-multi-protocol.md "MQTT listeners").
 //   - cleartext-hop (warning): a cleartext hop, which
 //     docs/architecture/08-security-and-identity.md "Transport security"
 //     makes a degraded state and audit finding: a Gateway listener with
-//     protocol http, an Upstream that is not protocol ai and has no
+//     protocol http or mqtt, an Upstream that is not protocol ai and has no
 //     spec.tls, and a Gateway telemetry.otlp.endpoint with scheme http. An
 //     AIProvider is never one: a Bundle whose baseUrl is not https is
 //     invalid (RZ-CFG-058).
@@ -45,7 +47,8 @@
 //     plugin-credential-exposure for credentials.read, always flagged, and
 //     request.body.read; plugin-payload-exposure for response.body.read and
 //     stream.read; plugin-can-deny-traffic for response.send;
-//     plugin-state-round-trip for state.read and state.write; and
+//     plugin-state-round-trip for state.read and state.write, but not under
+//     abi proxy-wasm, whose shared data is on the Node; and
 //     plugin-exfiltration-path for log.write and metrics.write when the
 //     Plugin also grants credentials.read, request.body.read or
 //     state.write.
@@ -56,8 +59,9 @@
 //   - Pool sizing, by the same document's "Default limits": the plugin
 //     Policies some Route's effective chain runs share a pool when their
 //     Plugin's image digest, canonical config (RFC 8785) and limits are
-//     equal. A pool is a state.* pool when its Plugin grants state.read or
-//     state.write; it holds N = floor(share / limits.memoryBytes)
+//     equal, and each has its own under abi proxy-wasm. A pool is a state.*
+//     pool when its Plugin grants state.read or state.write under abi
+//     ruralz.plugin.v1; it holds N = floor(share / limits.memoryBytes)
 //     instances, the share being half of the Gateway's
 //     limits.maxPluginMemoryBytes, the Node cap, for a state.* pool and a
 //     quarter otherwise. Each Plugin of a state.* pool whose N is below 4
@@ -127,7 +131,8 @@ const (
 	RulePluginPayloadExposure = "plugin-payload-exposure"
 	// RulePluginCanDenyTraffic is a response.send grant.
 	RulePluginCanDenyTraffic = "plugin-can-deny-traffic"
-	// RulePluginStateRoundTrip is a state.read or state.write grant.
+	// RulePluginStateRoundTrip is a state.read or state.write grant of a
+	// Plugin whose state is in the State Store.
 	RulePluginStateRoundTrip = "plugin-state-round-trip"
 	// RulePluginExfiltrationPath is a log.write or metrics.write grant
 	// beside a High-risk read or state.write.

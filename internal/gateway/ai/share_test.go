@@ -156,7 +156,9 @@ func TestSharesOfSteps(t *testing.T) {
 func TestSharesOfOperations(t *testing.T) {
 	const (
 		openai, mistral   = v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectMistral
+		bedrock           = v1alpha1.AIDialectBedrock
 		chatPath, vectors = "/v1/chat/completions", "/v1/embeddings"
+		converse, invoke  = "/model/rock/converse", "/model/rock/invoke"
 		text              = `{"messages":[{"role":"user","content":"Which bees sting?"}],"input":[1,2,3]}`
 	)
 	// To mistral the member image_url of a part may be the URL itself, and to openai that
@@ -164,9 +166,14 @@ func TestSharesOfOperations(t *testing.T) {
 	image := func(n int) string {
 		return `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":"data:image/png;base64,` + strings.Repeat("abcd", n/4) + `"}]}]}`
 	}
+	// The image of Converse is a block that InvokeModel does not know, and no image but text.
+	picture := func(n int) string {
+		return `{"messages":[{"role":"user","content":[{"image":{"format":"png","source":{"bytes":"` + strings.Repeat("abcd", n/4) + `"}}}]}]}`
+	}
 	g := newRig(t)
 	g.provider("acme", openai)
 	g.provider("mist", mistral)
+	g.provider("rock", bedrock)
 	of := func(name string) *modelcall.Model { return g.model(name, capped(), name) }
 	for _, tt := range []struct {
 		name string
@@ -193,6 +200,8 @@ func TestSharesOfOperations(t *testing.T) {
 		{"any path, where embeddings count more", nil, "POST", "", "", `{"messages":[1,2,3],"input":"Which bees sting?"}`, " " + vectors, 40, false},
 		{"models of two APIs, for a small image", []v1alpha1.AIDialect{openai, mistral}, "POST", "", chatPath, image(4), "mistral " + chatPath, 40, false},
 		{"models of two APIs, for a large one", []v1alpha1.AIDialect{openai, mistral}, "POST", "", chatPath, image(40_000), "openai " + chatPath, 40, false},
+		{"any path of Bedrock, where Converse counts more", []v1alpha1.AIDialect{bedrock}, "POST", "", "", picture(4), "bedrock " + converse, 40, false},
+		{"any path of Bedrock, where InvokeModel counts more", []v1alpha1.AIDialect{bedrock}, "POST", "", "", picture(40_000), "bedrock " + invoke, 40, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			step := func(native []v1alpha1.AIDialect, method, path string) *Steps {
@@ -200,7 +209,7 @@ func TestSharesOfOperations(t *testing.T) {
 				if len(native) != 0 {
 					up.Surface, up.Dialect, up.Models = v1alpha1.AISurfaceNative, native[0], nil
 					for _, d := range native {
-						up.Models = append(up.Models, of(map[v1alpha1.AIDialect]string{openai: "acme", mistral: "mist"}[d]))
+						up.Models = append(up.Models, of(map[v1alpha1.AIDialect]string{openai: "acme", mistral: "mist", bedrock: "rock"}[d]))
 					}
 				}
 				s := NewSteps(&g.env, Options{Budgeted: true})

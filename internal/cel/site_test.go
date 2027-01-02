@@ -24,7 +24,7 @@ func TestResolveRefinesBySite(t *testing.T) {
 		vars              expr.Var
 		reqBody, respBody bool
 	}{
-		{"match when", expr.Site{Place: expr.PlaceRouteMatchWhen}, expr.VarRequest | expr.VarSource | expr.VarNow, false, false},
+		{"match when", expr.Site{Place: expr.PlaceRouteMatchWhen}, expr.VarRequest | expr.VarSource | expr.VarNow | expr.VarRegion, false, false},
 		{"when at a request Phase", expr.Site{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnRequestHeaders}, base, false, false},
 		{"when of a body gate", expr.Site{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnRequestBody, GatesBody: true}, base, true, false},
 		{"when at a response Phase", expr.Site{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnResponse, PolicyType: v1alpha1.PolicyTypeHeaders}, base | expr.VarResponse, false, false},
@@ -61,10 +61,15 @@ func TestResolveRefinesBySite(t *testing.T) {
 		{"semantic cache key without ai", expr.Site{Place: expr.PlaceSemanticCacheKey}, base, false, false},
 		{"token budget key", expr.Site{Place: expr.PlaceTokenBudgetKey, AI: true}, base | expr.VarAI, false, false},
 		{"token budget key without ai", expr.Site{Place: expr.PlaceTokenBudgetKey}, base, false, false},
-		{"candidate when", expr.Site{Place: expr.PlaceCandidateWhen}, base | expr.VarAI | expr.VarRegion, false, false},
+		{"candidate when", expr.Site{Place: expr.PlaceCandidateWhen}, base | expr.VarAI, false, false},
 		// A fixed GraphQL operation reads the complete body for its
 		// variables.
 		{"operation variables", expr.Site{Place: expr.PlaceOperationVariables}, base, true, false},
+		// What a message is made of is read once its body is whole.
+		{"messaging key", expr.Site{Place: expr.PlaceMessagingKey}, base, true, false},
+		{"messaging topic", expr.Site{Place: expr.PlaceMessagingTopic}, base, true, false},
+		{"messaging headers", expr.Site{Place: expr.PlaceMessagingHeaders}, base, true, false},
+		{"messaging message ID", expr.Site{Place: expr.PlaceMessagingID}, base, true, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

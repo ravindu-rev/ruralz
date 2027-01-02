@@ -223,6 +223,12 @@ func testServerSideApply(t *testing.T, r apiserver.Release, namespace, version s
 	}
 	// Into the entry of these lists another client writes the change.
 	changed := map[string]struct{ spec, change string }{
+		"Gateway.spec.eventSources": {
+			`{listeners: [{name: a, protocol: http, port: 80}], eventSources: [{name: a, upstream: orders, topics: [orders], group: shop, attempts: 1}]}`, `{attempts: 2}`,
+		},
+		"Gateway.spec.listeners": {
+			`{listeners: [{name: a, protocol: http, port: 80}], eventSources: [{name: a, upstream: orders, topics: [orders], group: shop}]}`, `{port: 81}`,
+		},
 		"Upstream.spec.endpoints": {`{protocol: http, endpoints: [{address: "orders:80", weight: 1}]}`, `{weight: 2}`},
 		"Consumer.spec.quotas":    {`{credentials: {oauthClients: [{clientId: shop}]}, quotas: [{name: a, unit: requests, limit: 1, window: 1m}]}`, `{limit: 2}`},
 		"AIProvider.spec.pricing.models": {
@@ -301,6 +307,28 @@ func testServerSideApply(t *testing.T, r apiserver.Release, namespace, version s
 				equal(t, f.String(), got, step.stored)
 			}
 		})
+	})
+	t.Run("refuses an author who empties a spec that requires one of several fields", func(t *testing.T) {
+		o := shared(t, r)
+		k := o.kinds(t, namespace, version)["Gateway"]
+		object := specOf(t, `{eventSources: [{name: a, upstream: orders, topics: [orders], group: shop}]}`)
+		if _, err := k.author(o.ctx, "emptied", object); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := k.author(o.ctx, "emptied", specOf(t, `{}`)); err == nil {
+			t.Errorf("an apply of an empty spec is stored as %v", got)
+		}
+		// Who shares the object with another author may take back what is theirs.
+		both := specOf(t, `{listeners: [{name: a, protocol: http, port: 80}]}`)
+		both["apiVersion"], both["kind"], both["metadata"] = "ruralz.io/"+version, "Gateway", map[string]any{"name": "emptied"}
+		if _, err := k.Apply(o.ctx, "emptied", &unstructured.Unstructured{Object: both}, metav1.ApplyOptions{FieldManager: "another"}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := k.author(o.ctx, "emptied", specOf(t, `{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		equal(t, "what is left", got, specOf(t, `{listeners: [{name: a, protocol: http, port: 80}]}`))
 	})
 	t.Run("stores null for a list that its author leaves out after another client changed it", func(t *testing.T) {
 		met := 0

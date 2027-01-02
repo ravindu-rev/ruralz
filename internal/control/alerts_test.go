@@ -187,7 +187,7 @@ func TestAlertedSeriesStartAtZero(t *testing.T) {
 	}
 	check(first, "once the first replica leads")
 
-	others := []*node{h.follower(t, first), h.follower(t, first)}
+	others := []*node{h.joined(t, first, ""), h.joined(t, first, "")}
 	for _, n := range others {
 		set := n.metrics(t)
 		for _, a := range all {

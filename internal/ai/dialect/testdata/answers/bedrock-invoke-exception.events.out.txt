@@ -1,0 +1,9 @@
+frame 0 chunk
+	tag behind "msg_bdrk_03" at message.id
+frame 1 modelTimeoutException
+failure pre_content, status 0, code "modelTimeoutException"
+-1.0  other text message at message
+	text "The request took too long to process. Processing time exceeded the model timeout length."
+content false, ended true, complete true, refused false
+stop error "modelTimeoutException"
+usage partial: {Input:25 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:1 Reasoning:0 WebSearches:0 WebFetches:0}

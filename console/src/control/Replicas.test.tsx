@@ -5,7 +5,7 @@ import { render, screen, within } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
 import { ProblemError } from "../api/errors";
 import { inMinutes } from "../test/browser";
-import { healthOf, replicaOf } from "../test/data";
+import { healthOf, relayOf, replicaOf } from "../test/data";
 import { renderWith, rowsOf, textOf } from "../test/render";
 import { localText } from "../ui/timeText";
 import { Led } from "./Findings";
@@ -30,10 +30,26 @@ test("the replicas' health shows each with its role, state, version and last rep
   expect(findings.map(textOf)).toContain("2 replicas not voting yet.");
 });
 
+test("the relays stand apart from the replicas, each with its Clusters", () => {
+  const silent = { reporting: false, lastReport: inMinutes(-120) };
+  const health = healthOf([
+    "a",
+    relayOf("eu", { clusters: ["prod-eu", "shop-eu"] }),
+    relayOf("us", { ...silent, clusters: ["prod-us"] }),
+  ]);
+  renderWith(<Health health={health} />);
+  expect(rowsOf(screen.getByRole("table", { name: "Replicas" }))).toHaveLength(1);
+  expect(rowsOf(screen.getByRole("table", { name: "Regional relays" }))).toEqual([
+    ["relay-eu", "prod-eu, shop-eu", "Reporting", "0.2.0", "just now"],
+    ["relay-us", "prod-us", "Silent", "0.2.0", "2 h ago"],
+  ]);
+});
+
 test("the replicas' health means nothing of now once the leader is lost", () => {
   renderWith(<Health health={healthOf(["a", "b"])} stale />);
   expect(rowsOf(screen.getByRole("table", { name: "Replicas" }))).toHaveLength(2);
   expect(screen.queryByText(/voters report/)).toBeNull();
+  expect(screen.queryByRole("table", { name: "Regional relays" })).toBeNull();
 });
 
 describe("an answer of the leader", () => {
@@ -42,7 +58,7 @@ describe("an answer of the leader", () => {
   const leaderless = new ProblemError({ ...problem, code: "RZ-CP-004" });
   const at = Date.now();
   const lost =
-    "No replica leads, so nobody can sign in and nothing can be changed until a majority of the voters is back. Nodes keep serving their active Revisions.";
+    "No replica leads, so nobody can sign in and nothing can be changed until a majority of the voters is back, or the PostgreSQL database if that holds the Control Store. Nodes keep serving their active Revisions.";
 
   test.each([
     ["is there while one leads", { data: "old", at, error: undefined }, false, "old, false"],

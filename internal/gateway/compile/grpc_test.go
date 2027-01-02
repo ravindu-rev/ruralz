@@ -285,3 +285,52 @@ func TestDescriptorsOf(t *testing.T) {
 		t.Errorf("a compiler without a reader of descriptors has %v", s)
 	}
 }
+
+// TestRepeatableCalls: the descriptors that a grpc Upstream pins say which calls it may
+// get twice, and nobody says it for an Upstream without any, nor for an http one, which
+// gets requests.
+func TestRepeatableCalls(t *testing.T) {
+	set := string(descriptortest.Compile(t, descriptortest.Source{Name: "cart.proto", Text: `
+		syntax = "proto3";
+		package shop.v1;
+		import "google/api/annotations.proto";
+		message Item { string name = 1; }
+		service Cart {
+			rpc Get(Item) returns (Item) { option idempotency_level = NO_SIDE_EFFECTS; option (google.api.http) = {get: "/v1/items/{name}"}; }
+			rpc Put(Item) returns (Item) { option idempotency_level = IDEMPOTENT; }
+			rpc Add(Item) returns (Item);
+			rpc Watch(Item) returns (stream Item) { option idempotency_level = NO_SIDE_EFFECTS; }
+		}
+	`}))
+	h := newGRPCHarness(t)
+	res := runPinning(t, h.tc.pipe, map[string]string{"cart.pb": set},
+		gateway(""), describedUpstream("cart", "grpc", set), describedUpstream("items", "http", set), grpcUpstream("bare"),
+		grpcRoute("calls", "", "{name: cart}"),
+	)
+	b := &build{c: h.comp, b: res.Validated.Bundle}
+	of := func(name string) func(string) bool {
+		t.Helper()
+		u, ok := res.Validated.Bundle.Upstream(name)
+		if !ok {
+			t.Fatalf("no Upstream %s", name)
+		}
+		return b.repeatable(u, name)
+	}
+	says := of("cart")
+	if says == nil {
+		t.Fatal("nobody says which calls the Upstream may get twice")
+	}
+	for path, want := range map[string]bool{
+		"/shop.v1.Cart/Get": true, "/shop.v1.Cart/Put": true, "/shop.v1.Cart/Add": false, "/shop.v1.Cart/Watch": false,
+		"/shop.v1.Cart/Drop": false, "/shop.v1.Other/Get": false, "/v1/items/pen": false, "": false,
+	} {
+		if got := says(path); got != want {
+			t.Errorf("the call of %q may come twice: %t, want %t", path, got, want)
+		}
+	}
+	for _, name := range []string{"bare", "items"} {
+		if of(name) != nil {
+			t.Errorf("somebody says which calls Upstream %s may get twice", name)
+		}
+	}
+}

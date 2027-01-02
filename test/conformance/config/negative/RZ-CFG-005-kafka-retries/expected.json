@@ -1,0 +1,38 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 24,
+    "column": 14,
+    "resource": {
+      "kind": "Upstream",
+      "name": "orders"
+    },
+    "path": [
+      "spec",
+      "retries",
+      "backoff"
+    ],
+    "message": "retries.backoff has no use with protocol kafka, whose client knows itself when to send again",
+    "hint": "retries.attempts bounds how often it does"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 25,
+    "column": 13,
+    "resource": {
+      "kind": "Upstream",
+      "name": "orders"
+    },
+    "path": [
+      "spec",
+      "retries",
+      "budget"
+    ],
+    "message": "retries.budget has no use with protocol kafka, whose client sends again without asking the Node",
+    "hint": "retries.attempts bounds how often it does"
+  }
+]

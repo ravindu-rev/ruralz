@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
@@ -71,7 +72,14 @@ func (f Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter,
 	memBytes, timeout := limitsOf(&pl.Spec)
 	pages := uint32(memBytes / pageBytes) //nolint:gosec // G115: limits.memoryBytes is far below 2^48.
 	caps := parseCapabilities(pl.Spec.Capabilities)
-	state := caps.has(capStateRead) || caps.has(capStateWrite)
+	// A filter of the proxy-wasm ABI keeps its state on the Node, so no call of it
+	// waits for the State Store.
+	filters := pl.Spec.ABI == v1alpha1.PluginABIProxyWasm
+	state := !filters && (caps.has(capStateRead) || caps.has(capStateWrite))
+	var until time.Time
+	if filters {
+		until = e.warmUntil(env.Shared)
+	}
 	e.mu.Lock()
 	nodeCap := e.nodeCap
 	e.mu.Unlock()
@@ -81,11 +89,14 @@ func (f Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter,
 	}
 
 	cfg := pluginConfig(env.Config)
-	fields, err := configschema.Fields(pl.Spec.ConfigSchema)
+	layout, err := configschema.Read(pl.Spec.ConfigSchema)
+	if err == nil {
+		err = layout.Fits(pl.Spec.ABI)
+	}
 	if err != nil {
 		return nil, errcode.Wrap(codeSchema, fmt.Errorf("plugin %q configSchema: %w", pl.Metadata.Name, err))
 	}
-	conf, err := configureInput(fields, cfg, env.Secrets)
+	conf, err := configureInput(layout, cfg, env.Secrets)
 	if err != nil {
 		return nil, errcode.Wrap(codeSecret, fmt.Errorf("plugin Policy %q: %w", pol.Metadata.Name, err))
 	}
@@ -120,7 +131,7 @@ func (f Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter,
 		clk = e.clk
 	}
 	b := &binding{
-		policy: pol.Metadata.Name, plugin: pl.Metadata.Name, class: class, caps: caps,
+		policy: pol.Metadata.Name, plugin: pl.Metadata.Name, rootID: pl.Spec.RootID, class: class, caps: caps,
 		creds: creds, hideAuthorization: hideAuth, limits: env.Limits,
 		events: &eventNames{}, logs: &logLimiter{clk: clk}, logger: logger, tel: metricsOf(env.Metrics),
 	}
@@ -130,12 +141,19 @@ func (f Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter,
 			timeout: env.StateStoreTimeout, keys: newKeyRate(clk),
 		}
 	}
+	if filters {
+		b.serves = &atomic.Bool{}
+	}
 	p, err := e.pool(ctx, poolSpec{
 		digest: d, art: art, pages: pages, memBytes: memBytes, timeout: timeout, state: state, n: n,
-		conf: conf, binding: b, previous: previousPool(env.Previous), policy: pol.Metadata.Name,
+		conf: conf, binding: b, policy: pol.Metadata.Name, plugin: pl.Metadata.Name,
+		until: until,
 	})
 	if err != nil {
 		return nil, err
+	}
+	if filters {
+		return &pwFilter{pool: p, b: b, phases: art.phases}, nil
 	}
 	return &Filter{pool: p, b: b, upstream: env.Scope == phase.ScopeUpstream}, nil
 }
@@ -214,14 +232,6 @@ func credentialsOf(b *hub.Bundle, policy string) (*redact.Set, bool) {
 		hide = hide || (runs && signs)
 	}
 	return redact.New(names...), hide
-}
-
-// previousPool returns the pool of a previous snapshot's Filter.
-func previousPool(prev filter.Filter) *pool {
-	if f, ok := prev.(*Filter); ok && f != nil {
-		return f.pool
-	}
-	return nil
 }
 
 // jsonNumber returns n as a JSON number.

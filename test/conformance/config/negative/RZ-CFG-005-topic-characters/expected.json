@@ -1,0 +1,54 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 55,
+    "column": 18,
+    "resource": {
+      "kind": "Route",
+      "name": "of-kafka"
+    },
+    "path": [
+      "spec",
+      "match",
+      "topic"
+    ],
+    "message": "topic \"orders created\" takes no message of protocol kafka: a topic of Kafka holds only ASCII letters, digits, ., _ and -"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 65,
+    "column": 18,
+    "resource": {
+      "kind": "Route",
+      "name": "of-devices"
+    },
+    "path": [
+      "spec",
+      "match",
+      "topic"
+    ],
+    "message": "topic \"devices/+/state\" takes no message of protocol mqtt: a message goes to one topic of MQTT, so + and # are not in it",
+    "hint": "write {name} for one level and {name...} for all that are left"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 75,
+    "column": 18,
+    "resource": {
+      "kind": "Route",
+      "name": "of-no-path"
+    },
+    "path": [
+      "spec",
+      "match",
+      "topic"
+    ],
+    "message": "topic \"devices/../state\": level 2 \"..\" has what the path of no message can have (dot segment)"
+  }
+]

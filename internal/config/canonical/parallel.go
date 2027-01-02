@@ -5,8 +5,9 @@ package canonical
 
 import (
 	"context"
-	"sync"
 	"sync/atomic"
+
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // maxWorkers is the most goroutines one Encode or Decode runs: a larger
@@ -77,7 +78,7 @@ func parallel(ctx context.Context, n, workers, chunks int, fn func(worker, chunk
 	panicked := make([]*workPanic, chunks)
 	var next atomic.Int64
 	var failed atomic.Bool
-	var wg sync.WaitGroup
+	var wg goroutine.Group
 	for w := range min(workers, chunks) {
 		wg.Go(func() {
 			for !failed.Load() {

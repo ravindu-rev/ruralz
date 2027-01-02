@@ -38,7 +38,7 @@ func nodesResource() resource {
 			{Name: "nodes.list", Method: http.MethodGet, Path: "/api/v1/nodes", Role: access.RoleViewer, Scoped: true, Placing: Leader},
 			{Name: "nodes.get", Method: http.MethodGet, Path: "/api/v1/nodes/{nodeId}", Role: access.RoleViewer, Scoped: true, Placing: Leader},
 			{Name: "nodes.revoke", Method: http.MethodPost, Path: "/api/v1/nodes/{nodeId}/revoke", Role: access.RoleSecurityAdmin, Scoped: true, Placing: Leader},
-			{Name: "enrollment-tokens.create", Method: http.MethodPost, Path: "/api/v1/enrollment-tokens", Role: access.RoleSecurityAdmin, Scoped: true, Placing: Leader},
+			{Name: "enrollment-tokens.create", Method: http.MethodPost, Path: "/api/v1/enrollment-tokens", Role: access.RoleSecurityAdmin, Scoped: true, Placing: Leader, MaxBody: MaxBody},
 		},
 		handlers: func(s *Server) map[string]handler {
 			return map[string]handler{

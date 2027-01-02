@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
-	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/gateway/lkg"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
@@ -431,10 +431,8 @@ func (o *OCI) enter(ctx context.Context, trig Trigger, start time.Time, pulled *
 		timer.Stop()
 		cancel(nil)
 		ld.Spent = o.clk.Since(start)
-		if v := recover(); v != nil {
-			ld.Result, ld.Err = nil, &PanicError{Value: v, Stack: debug.Stack()}
-		}
 	}()
+	defer goroutine.Catch(func(f goroutine.Fault) { ld.Result, ld.Err = nil, &PanicError{Value: f.Value, Stack: f.Stack} })
 	res, err := o.cfg.Pipeline.FromCanonical(lctx, pipeline.CanonicalRequest{
 		Content: pulled.Content, Digest: pulled.Revision, Name: o.name, Pinned: pulled.Pinned(),
 	})

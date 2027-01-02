@@ -19,6 +19,7 @@ const (
 	// PolicyTypeAuthMTLS authenticates client certificates.
 	PolicyTypeAuthMTLS PolicyType = "auth.mtls"
 	// PolicyTypeAuthJWTSign signs JWTs into the buffered Upstream response with a key the Node holds.
+	// +ruralz:since=1
 	PolicyTypeAuthJWTSign PolicyType = "auth.jwt-sign"
 	// PolicyTypeAuthzCEL authorizes with a CEL rule.
 	PolicyTypeAuthzCEL PolicyType = "authz.cel"
@@ -37,6 +38,7 @@ const (
 	// PolicyTypeValidationJSONSchema validates request bodies.
 	PolicyTypeValidationJSONSchema PolicyType = "validation.json-schema"
 	// PolicyTypeValidationGraphQL limits GraphQL operations.
+	// +ruralz:since=2
 	PolicyTypeValidationGraphQL PolicyType = "validation.graphql"
 	// PolicyTypeCORS handles CORS.
 	PolicyTypeCORS PolicyType = "cors"
@@ -59,6 +61,7 @@ const (
 	// PolicyTypeAIGuardrail runs guardrail hooks.
 	PolicyTypeAIGuardrail PolicyType = "ai.guardrail"
 	// PolicyTypeAIMCP serves existing Routes as the tools of an MCP Server.
+	// +ruralz:since=2
 	PolicyTypeAIMCP PolicyType = "ai.mcp"
 	// PolicyTypePlugin runs a WASM Plugin.
 	PolicyTypePlugin PolicyType = "plugin"
@@ -118,7 +121,8 @@ type PolicySpec struct {
 	// StateStoreTimeout bounds State Store calls; default Gateway spec.stateStore.timeout.
 	StateStoreTimeout *Duration `json:"stateStoreTimeout,omitempty"`
 	// When skips the Policy when false.
-	// +ruralz:cel=request,source,route,consumer,auth,now,response,ai:bool
+	// +ruralz:cel=request,source,route,consumer,auth,now,response,ai,region:bool
+	// +ruralz:celSince=region:4
 	When string `json:"when,omitempty"`
 	// Plugin is the metadata.name of a Plugin; required when type is plugin.
 	// +ruralz:ref=Plugin

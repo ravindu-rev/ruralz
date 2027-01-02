@@ -82,10 +82,10 @@ type flow struct {
 	first       time.Time
 	pace, began func(now time.Time)
 
-	// cost is the memory of the events that the client has not got, names that of the
-	// IDs in the request that the parser compares with those of the answer, where they are
-	// its own (run.names), and charged what of both, of the list of the events, of the
-	// buffer and of the parser the account holds.
+	// cost is the memory of the events that the client has not got, names that of what
+	// the parser has of the request: the IDs that it compares with those of the answer
+	// (run.names), and the echo. charged is what the account holds of both, of the list of
+	// the events, of the buffer and of the parser.
 	cost, names, charged int64
 }
 

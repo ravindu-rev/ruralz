@@ -41,8 +41,8 @@ func TestServeCheck(t *testing.T) {
 	)
 	got := h.rejects(res)
 	want := []string{
-		`ruralz.yaml:25:13 error RZ-CFG-040 Upstream/events spec.protocol: protocol "kafka" is not served by this release (Planned (M4))`,
-		`ruralz.yaml:29:5 error RZ-CFG-040 Upstream/events spec.messaging: field "messaging" is not served by this release (Planned (M4))`,
+		`ruralz.yaml:25:13 error RZ-CFG-040 Upstream/events spec.protocol: protocol "kafka" is not served by this release (Planned (M4: Event publishing))`,
+		`ruralz.yaml:29:5 error RZ-CFG-040 Upstream/events spec.messaging: field "messaging" is not served by this release (Planned (M4: Event publishing))`,
 		`ruralz.yaml:57:9 error RZ-CFG-040 Policy/guard spec.type: Policy type "ai.guardrail" is not served by this release (Planned (M3: AI gateway))`,
 	}
 	if !slices.Equal(got, want) {
@@ -92,8 +92,8 @@ func TestServeCheckInEitherVersion(t *testing.T) {
 	}
 	const later = "  protocol: kafka\n  endpoints:\n    - address: \"127.0.0.1:9092\"\n  messaging:\n    topic: orders\n"
 	want := []string{
-		`ruralz.yaml:36:13 error RZ-CFG-040 Upstream/events spec.protocol: protocol "kafka" is not served by this release (Planned (M4))`,
-		`ruralz.yaml:40:5 error RZ-CFG-040 Upstream/events spec.messaging: field "messaging" is not served by this release (Planned (M4))`,
+		`ruralz.yaml:36:13 error RZ-CFG-040 Upstream/events spec.protocol: protocol "kafka" is not served by this release (Planned (M4: Event publishing))`,
+		`ruralz.yaml:40:5 error RZ-CFG-040 Upstream/events spec.messaging: field "messaging" is not served by this release (Planned (M4: Event publishing))`,
 	}
 	for _, v := range served {
 		written := versions.In(v, doc("Upstream", "events", later))

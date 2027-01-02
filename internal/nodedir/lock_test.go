@@ -63,6 +63,30 @@ func TestTryLockSameProcess(t *testing.T) {
 	}
 }
 
+// TestTryLockFile: a file is locked for one open file description at a time, and
+// free again once the lock is dropped, which may be asked for twice.
+func TestTryLockFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lock")
+	release, err := TryLockFile(path)
+	if errors.Is(err, errors.ErrUnsupported) {
+		t.Skipf("flock unsupported: %v", err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertPerm(t, path, 0o600)
+	if _, err := TryLockFile(path); !errors.Is(err, ErrLocked) {
+		t.Fatalf("TryLockFile of a locked file = %v, want ErrLocked", err)
+	}
+	release()
+	release()
+	again, err := TryLockFile(path)
+	if err != nil {
+		t.Fatalf("TryLockFile once the lock was dropped: %v", err)
+	}
+	again()
+}
+
 // TestNoWriteAfterRelease: the holder never writes holder.json or under
 // lkg/ after releasing the lock at Drain start, and Release is idempotent.
 func TestNoWriteAfterRelease(t *testing.T) {

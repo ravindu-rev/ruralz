@@ -58,11 +58,12 @@ const Module = "github.com/ravindu-rev/ruralz"
 // building.
 const EnvBinDir = "RURALZ_TEST_BIN_DIR"
 
-// EnvReleasedDir names the directory with the ruralzd, ruralz-control and
-// ruralz of the previous release, the servers on the controllable clock,
-// which make released builds from its tag: what a test upgrades to the
-// binaries of this commit. Beside them are the release's Helm chart, in chart/,
-// the values files that tested it, in values/, and its CRDs, crds.yaml.
+// EnvReleasedDir names the directory with the ruralzd, ruralz-control,
+// ruralz-control-kube and ruralz of the previous release, the servers on the
+// controllable clock, which make released builds from its tag: what a test upgrades to
+// the binaries of this commit. Beside them are the release's Helm chart, in chart/,
+// the values files that tested it, in values/, the document that says how to install
+// it, topologies.md, and its CRDs, crds.yaml.
 const EnvReleasedDir = "RURALZ_TEST_RELEASED_DIR"
 
 // The build metadata Build sets.

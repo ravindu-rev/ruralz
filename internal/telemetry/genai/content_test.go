@@ -1040,9 +1040,9 @@ func TestGivesBackWhatIsGone(t *testing.T) {
 	}
 }
 
-// TestReadCost: a read has room enough for an answer of any shape, so none is
-// left out for its shape alone.
-func TestReadCost(t *testing.T) {
+// TestAnswersOfAnyShape: no answer is left out for its shape alone, whatever it takes to
+// read one of its length.
+func TestAnswersOfAnyShape(t *testing.T) {
 	stream := func(d v1alpha1.AIDialect, path, body string) generation {
 		return generation{dialect: d, path: path, body: body}
 	}
@@ -1050,6 +1050,7 @@ func TestReadCost(t *testing.T) {
 	gemini := stream(v1alpha1.AIDialectGemini, "/v1beta/models/m:generateContent", `{"contents":[{"parts":[{"text":"Hi"}]}]}`)
 	messages := stream(v1alpha1.AIDialectAnthropic, "/v1/messages", `{"model":"m","max_tokens":1,"messages":[`+user("Hi")+`]}`)
 	converse := stream(v1alpha1.AIDialectBedrock, "/model/m/converse", `{"messages":[{"role":"user","content":[{"text":"Hi"}]}]}`)
+	invoke := stream(v1alpha1.AIDialectBedrock, "/model/m/invoke-with-response-stream", `{"anthropic_version":"v","max_tokens":1,"messages":[`+user("Hi")+`]}`)
 	for _, c := range []struct {
 		name                 string
 		g                    generation
@@ -1066,16 +1067,26 @@ func TestReadCost(t *testing.T) {
 		{"short texts of Messages", messages, `{"content":[`, `{"type":"text","text":"a"}`, `]}`},
 		{"numbers in arguments", messages, `{"content":[{"type":"tool_use","id":"a","name":"b","input":[`, `1`, `]}]}`},
 		{"short texts of Converse", converse, `{"output":{"message":{"content":[`, `{"text":"a"}`, `]}}}`},
+		{"short texts in a chunk of InvokeModel", invoke, `{"type":"content_block_start","index":0,"content_block":{"type":"web_search_tool_result","tool_use_id":"t","content":[`, `{"type":"text","text":"a"}`, `]}}`},
+		{"fields that no API has in a chunk of InvokeModel", invoke, `{"type":"ping","added":0,`, `"a":"b c"`, `}`},
 	} {
 		for _, n := range []int{1, 2, 3, 5, 9, 17, 33, 65, 129, 257, 513, 1025, 5000} {
 			b := new(budget)
-			rec := capturing().Record(newContentSpan(), b, 0, c.g.request(t))
-			body := c.before + strings.Join(slices.Repeat([]string{c.block}, n), ",") + c.after
-			rec.Sent(dialect.FramingNone, []byte(body), true)
+			request := c.g.request(t)
+			rec := capturing().Record(newContentSpan(), b, 0, request)
+			body := []byte(c.before + strings.Join(slices.Repeat([]string{c.block}, n), ",") + c.after)
+			framing := dialect.FramingNone
+			if request.Stream {
+				framing, body = dialect.FramingEvents, encodeEvents(t, slices.Concat([]byte("chunk - "), body))
+			}
+			rec.Sent(framing, body, true)
 			if rec.ended {
 				t.Errorf("%s: an answer with %d of them cannot be read", c.name, n)
 			}
 			rec.Drop()
+			if b.held != 0 {
+				t.Errorf("%s: %d bytes stay reserved for an answer with %d of them", c.name, b.held, n)
+			}
 		}
 	}
 }

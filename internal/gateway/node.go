@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime"
+	"slices"
 	"sync"
 
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
@@ -31,7 +32,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
+	"github.com/ravindu-rev/ruralz/internal/gateway/device"
 	"github.com/ravindu-rev/ruralz/internal/gateway/drain"
+	"github.com/ravindu-rev/ruralz/internal/gateway/eventsource"
 	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
 	"github.com/ravindu-rev/ruralz/internal/gateway/executor"
 	"github.com/ravindu-rev/ruralz/internal/gateway/graphql"
@@ -48,9 +51,11 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/source"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/tap"
+	"github.com/ravindu-rev/ruralz/internal/gateway/testmessage"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/forward"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/mirror"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost"
@@ -80,6 +85,7 @@ const (
 	componentRetire      = "retire"
 	componentCompile     = "compile"
 	componentHandler     = "handler"
+	componentDevice      = "device"
 	componentListener    = "listener"
 	componentLKG         = "lkg"
 	componentSource      = "source"
@@ -88,6 +94,8 @@ const (
 	componentHandover    = "handover"
 	componentWatchdog    = "watchdog"
 	componentMirror      = "mirror"
+	componentUpstream    = "upstream"
+	componentEventSource = "event_source"
 	componentRevocation  = "revocation"
 	componentKube        = "kube"
 	// In Control mode only.
@@ -112,6 +120,9 @@ type node struct {
 	log     *slog.Logger
 	rt      *telemetry.Runtime
 	dir     *nodedir.Dir
+	// stderr gets what the process log no longer takes: a panic after the
+	// Drain's last step.
+	stderr io.Writer
 	// nodeID is the node.id of the data directory at start; id returns the
 	// one the Node has now.
 	nodeID ulid.ULID
@@ -151,8 +162,11 @@ type node struct {
 	graphs    *graphql.Engine // what the supergraphs of every Revision share
 	streams   *stream.Registry
 	retirer   *retire.Holder
+	sources   *eventsource.Engine // the event sources of the active snapshot
+	desk      *testmessage.Desk   // has their messages with RURALZ_TEST_MESSAGES=true, else nil
 	mirrors   *mirror.Runner
 	tracker   *readiness.Tracker
+	devices   *device.Server // the connections of the MQTT listeners
 	set       *listener.Set
 	auth      *adminauth.Authenticator
 	adminTLS  *tls.Config
@@ -184,7 +198,13 @@ type node struct {
 	holderSrv *handover.Holder
 	succ      *handover.Successor
 	// closers run in reverse order when the Node ends.
-	closers []func()
+	closers []closer
+}
+
+// closer closes one part of the Node that the build opened.
+type closer struct {
+	part  string
+	close func()
 }
 
 // sdnotifyInterval is the watchdog interval the service manager asks for
@@ -215,7 +235,7 @@ func fail(format string, args ...any) *refusal {
 // start builds a Node from its settings and starts it, up to the boot: it
 // returns the Node, or nil and the exit code after writing why to stderr.
 func start(ctx context.Context, p process, clk clock.Clock, s setting.Settings, vars subst.Source, stdout, stderr io.Writer) (*node, int) {
-	n := &node{p: p, clk: clk, s: s, vars: vars, version: buildinfo.Get().Version}
+	n := &node{p: p, clk: clk, s: s, vars: vars, version: buildinfo.Get().Version, stderr: stderr}
 	if r := n.build(ctx, stdout); r != nil {
 		_, _ = fmt.Fprintf(stderr, "ruralzd: %v\n", r.err)
 		if n.log != nil {
@@ -227,26 +247,44 @@ func start(ctx context.Context, p process, clk clock.Clock, s setting.Settings, 
 	return n, ExitOK
 }
 
-// onClose adds f to what the Node runs when it ends, in reverse order.
-func (n *node) onClose(f func()) {
+// onClose adds f, which closes part, to what the Node runs when it ends, in
+// reverse order.
+func (n *node) onClose(part string, f func()) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.closers = append(n.closers, f)
+	n.closers = append(n.closers, closer{part: part, close: f})
 }
 
-// close runs the closers, last added first, once.
-func (n *node) close(ctx context.Context) {
+// close runs the closers, last added first, once, and reports whether each
+// returned: one that panics keeps none of the others from closing.
+func (n *node) close(ctx context.Context) bool {
 	n.mu.Lock()
 	cs := n.closers
 	n.closers = nil
 	n.mu.Unlock()
-	for i := len(cs) - 1; i >= 0; i-- {
-		cs[i]()
+	closed := true
+	for _, c := range slices.Backward(cs) {
+		closed = n.end(ctx, c.part, c.close) && closed
 	}
 	if n.rt != nil {
 		// Flush what the process logged; a Drain already did.
-		_ = n.rt.Shutdown(context.WithoutCancel(ctx))
+		closed = n.end(ctx, "telemetry", func() { _ = n.rt.Shutdown(context.WithoutCancel(ctx)) }) && closed
 	}
+	return closed
+}
+
+// end runs f, a step of the Node's end that stops part, on the goroutine that
+// calls it, and reports whether f returned. A panic goes to the process log,
+// which ends with the Drain, and to standard error.
+func (n *node) end(ctx context.Context, part string, f func()) (returned bool) {
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		if n.log != nil {
+			logPanic(ctx, n.log, part, f)
+		}
+		_, _ = fmt.Fprintf(n.stderr, "ruralzd: %s: %v\n", part, f)
+	})
+	f()
+	return true
 }
 
 // build constructs every part of the Node; on a refusal what it opened is
@@ -279,6 +317,7 @@ func (n *node) build(ctx context.Context, stdout io.Writer) *refusal {
 	for _, name := range s.Unused {
 		n.log.WarnContext(ctx, "process setting unused in this mode", "setting", name, "mode", s.Mode.String())
 	}
+	n.logTestMessages(ctx)
 	n.limitMemory(ctx)
 	if r := n.buildIdentity(ctx); r != nil {
 		return r
@@ -368,14 +407,29 @@ func (n *node) remoteProviders(cfg *resolver.Config) error {
 	return nil
 }
 
-// upstreams returns the Upstream manager, whose dials go through guard.
+// upstreamOptions are what the Upstream manager takes of the Node. Its dials go
+// through guard.
+//
 // Service discovery
 // (docs/architecture/09-traffic-management-and-resilience.md) of type
 // kubernetes watches EndpointSlices on the in-cluster API client of the Pod
 // the Node runs in; without one, as outside a Pod, its Upstreams are empty
 // and stale with the reason.
-func (n *node) upstreams(guard *egress.Guard) *upstream.Manager {
-	o := upstream.Options{Clock: n.clk, Guard: guard, Status: n.rt, Tracer: n.rt.Tracer(), Bodies: n.budget, EndpointSlicesUnavailable: n.noKube}
+//
+// The clients of message brokers sign in with what the registry of the
+// auth.upstream-* Policies fetches, and name the Node to the broker. One that
+// takes no more messages has the grace period of a retired snapshot to end
+// (docs/architecture/07-multi-protocol.md "Connections to brokers"). dec decodes the
+// bodies that the expressions of their messages read.
+func (n *node) upstreamOptions(guard *egress.Guard, dec upstream.Decoder) upstream.Options {
+	o := upstream.Options{
+		Clock: n.clk, Guard: guard, Status: n.rt, Tracer: n.rt.Tracer(), Bodies: n.budget, Decoder: dec, EndpointSlicesUnavailable: n.noKube,
+		Brokers: n.p.brokers, Credentials: n.credentials(), NodeID: func() string { return n.id().String() },
+		Log: n.rt.Logger(componentUpstream), Grace: retire.DefaultGrace,
+	}
+	if n.p.roots != nil {
+		o.CredentialTLS = tlsconf.Client(n.p.roots)
+	}
 	if n.kube != nil {
 		slices, err := n.kube.EndpointSlices()
 		if err != nil {
@@ -384,7 +438,7 @@ func (n *node) upstreams(guard *egress.Guard) *upstream.Manager {
 			o.EndpointSlices = slices
 		}
 	}
-	return upstream.NewManager(o)
+	return o
 }
 
 // takeLock takes the data-directory lock, or finds a live holder: then the
@@ -405,7 +459,7 @@ func (n *node) takeLock(ctx context.Context) *refusal {
 	if !n.lock.Take(nl) {
 		return fail("%s: the data-directory lock could not be recorded", setting.EnvDataDir)
 	}
-	n.onClose(func() { _ = n.lock.Release() })
+	n.onClose("data-directory lock", func() { _ = n.lock.Release() })
 	rec, err := nodedir.NewHolder(n.nodeID, n.version)
 	if err != nil {
 		n.log.WarnContext(ctx, "holder.json record incomplete", catalog.KeyError, err.Error())
@@ -478,9 +532,9 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	n.stores = manager.New(ctx, manager.Config{
 		Deps: storeDeps, Openers: manager.Openers{Memory: memory.Open, Redis: redis.Open},
 	})
-	n.onClose(func() { _ = n.stores.Close(context.WithoutCancel(ctx)) })
+	n.onClose("state stores", func() { _ = n.stores.Close(context.WithoutCancel(ctx)) })
 	n.budget = body.NewBudget(body.DefaultMaxBufferedBytes, nm.BufferedBytes)
-	n.ups = n.upstreams(guard)
+	n.ups = upstream.NewManager(n.upstreamOptions(guard, celc))
 	n.units = admission.NewUnits(admission.DefaultUnits)
 	n.conns = admission.NewConnLimiter(admission.DefaultConnections)
 	engine := composition.New(composition.Deps{
@@ -489,6 +543,7 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	exchanges := exchange.NewPool(n.exchangeDeps(celc))
 	exec := executor.New(executor.Deps{Clock: n.p.wall, Tracer: rt.Tracer(), Logger: rt.Logger(componentFilter)})
 	n.streams = stream.NewRegistry(clk, n.p.rand)
+	n.streams.SetLogger(rt.Logger(componentHandler))
 	n.retirer = retire.New(retire.Config{
 		Clock: clk, Wall: n.p.wall, Logger: rt.Logger(componentRetire), Stripes: meter.Stripes(), NewStripe: meter.NewStripe,
 		RetiredSnapshots: nm.Config.RetiredSnapshots, RetirementEnded: nm.Config.RetirementEnded, Status: rt,
@@ -496,6 +551,9 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	})
 	tracer := rt.Tracer()
 	requestID := admin.RequestID(tracer)
+	if n.takesTestMessages() {
+		n.desk = testmessage.New(testmessage.Config{Active: n.retirer.Active, RequestID: requestID, Clock: clk})
+	}
 	replayer, err := replay.New(replay.Deps{
 		Snapshots: n.retirer, Units: n.units, Exchanges: exchanges, Executor: exec, Tracer: tracer, Clock: clk,
 	})
@@ -526,16 +584,25 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	if err != nil {
 		return fail("request handler: %w", err)
 	}
+	n.sources = n.eventSources(h)
+	meter.OnCollect(n.sources.Measure)
+	n.devices, err = device.New(device.Options{
+		Gate: h, Runner: h, Snapshots: n.retirer, Budget: n.budget, Streams: n.streams, Clock: clk,
+		Logger: rt.Logger(componentDevice),
+	})
+	if err != nil {
+		return fail("devices: %w", err)
+	}
 	n.tracker = readiness.New()
-	n.set, err = listener.New(listener.Options{
-		Handler: h, Conns: n.conns, Clock: n.p.wall, ConnStripe: n.retirer.ConnStripe,
+	n.set, err = listener.New(listener.Options{ //nolint:contextcheck // the connections of devices run on the context of the Set, which Close ends.
+		Handler: h, Devices: n.devices, Conns: n.conns, Clock: n.p.wall, ConnStripe: n.retirer.ConnStripe,
 		ErrorLog: rt.ErrorLog(componentListener), Logger: rt.Logger(componentListener), Status: rt,
 		Hosts: n.hosts, Steer: !n.successor,
 	})
 	if err != nil {
 		return fail("listeners: %w", err)
 	}
-	n.onClose(func() { _ = n.set.Close() }) //nolint:contextcheck // a closer, run when the Node ends: Set.Close stops every listener at once.
+	n.onClose("listeners", func() { _ = n.set.Close() }) //nolint:contextcheck // a closer, run when the Node ends: Set.Close stops every listener at once.
 	n.store, err = lkg.New(lkg.Config{
 		Dir: n.dir, Version: n.version, MaxBytes: n.pipe.Limits().MaxSourceBytes, Clock: clk,
 		Logger: rt.Logger(componentLKG), Status: rt,
@@ -552,7 +619,7 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 // buildLoader builds the admin server and its sockets, the configuration
 // source, which reaches an OCI registry through guard, sd_notify and the
 // activation loader, which the admin server serves /config/dump and
-// /debug/snapshots from.
+// /debug/snapshots from, as it serves /debug/event-sources from the event sources.
 func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub *tap.Hub, requestID func(*http.Request) string, guard *egress.Guard) *refusal {
 	clk, rt := n.clk, n.rt
 	meter := rt.Meter()
@@ -562,10 +629,12 @@ func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub 
 	var loader *reload.Loader
 	n.adminSrv, err = admin.New(admin.Config{ //nolint:contextcheck // admin requests run on the server's base context, which Shutdown ends.
 		Auth: n.auth, TLS: n.adminTLS, Readiness: n.tracker, Tap: hub, Metrics: rt.MetricsHandler(),
-		ConfigDump: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { loader.ConfigDump().ServeHTTP(w, r) }),
-		Upstreams:  forward.DebugHandler(n.ups),
-		Snapshots:  func() adminapi.Snapshots { return loader.Snapshots() },
-		RequestID:  requestID, Status: rt, ErrorLog: rt.ErrorLog(componentAdmin), Version: n.version,
+		ConfigDump:   http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { loader.ConfigDump().ServeHTTP(w, r) }),
+		Upstreams:    forward.DebugHandler(n.ups),
+		Snapshots:    func() adminapi.Snapshots { return loader.Snapshots() },
+		EventSources: n.sources.View,
+		TestMessages: n.testHandler(),
+		RequestID:    requestID, Status: rt, ErrorLog: rt.ErrorLog(componentAdmin), Version: n.version, Clock: clk,
 	})
 	if err != nil {
 		return fail("admin server: %w", err)
@@ -577,7 +646,7 @@ func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub 
 	if err != nil {
 		return fail("admin socket: %w", err)
 	}
-	n.onClose(func() { _ = n.adminSock.Close() })
+	n.onClose("admin sockets", func() { _ = n.adminSock.Close() })
 	n.watcher, err = n.buildSource(ctx, guard, func(ld source.Load) { loader.Offer(ld) }) //nolint:contextcheck // the source calls its Sink on its own goroutine, after the build.
 	if err != nil {
 		return refuse("configuration source: %w", err)
@@ -601,7 +670,10 @@ func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub 
 		Compiler: reload.CompilerOf(compiler), Holder: n.retirer,
 		Readiness: n.tracker, LKG: n.store, Lock: n.lock.Held,
 		Parts: []reload.Part{
-			reload.ListenerPart(n.set), n.adminSock, reload.TelemetryPart(rt), budgetPart{budget: n.budget},
+			reload.ListenerPart(n.set), n.adminSock, reload.TelemetryPart(rt),
+			budgetPart{budget: n.budget},
+			devicePart{devices: n.devices},
+			sourcesPart{engine: n.sources, desk: n.desk},
 		},
 		Meter: meter, Metrics: &meter.Node().Config, Status: rt, Notifier: n.notifier, RequestID: requestID,
 		Control: n.reloadControl(),
@@ -618,11 +690,15 @@ func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub 
 }
 
 // buildDrain builds the Drain and what it stops after the deadline, in this
-// order: the Filter Components and the admin server with the open requests,
-// then the State Store manager and the telemetry runtime, which have the last
-// writes of the Node. An admin request may hang, so the admin server comes
-// after the Components, which need a moment to end. The State Store may be slow,
-// so it has a share of its own and cannot take that of telemetry.
+// order: the Filter Components, the admin server, the event sources and the clients
+// of message brokers with the open requests, then the State Store manager and the
+// telemetry runtime, which have the last writes of the Node. An admin request may
+// hang, so the admin server comes after the Components, which need a moment to end.
+// The event sources have been leaving their brokers since the Drain began, and the
+// clients of brokers close by themselves once the last snapshot is freed, each
+// when its last message is confirmed: nothing but the wait for them is left to do,
+// so it comes last. The State Store may be slow, so it has a share of its own and
+// cannot take that of telemetry.
 func (n *node) buildDrain(ctx context.Context) *refusal {
 	loopCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
 	n.loopCtx, n.stop = loopCtx, stop
@@ -636,15 +712,21 @@ func (n *node) buildDrain(ctx context.Context) *refusal {
 			return n.components.wait(ctx)
 		}},
 		{Name: "admin server", Run: n.stopAdmin},
+		{Name: "event sources", Run: n.sources.Wait},
+		{Name: "message brokers", Run: n.ups.AwaitBrokers},
 	}
 	steps := []drain.Step{
 		{Name: "state store", Run: n.stores.Close, Bound: drain.StoreBound},
 		{Name: "telemetry", Run: n.rt.Shutdown},
 	}
+	var sources drain.Sources = n.sources
+	if n.desk != nil {
+		sources = deskSources{Engine: n.sources, desk: n.desk}
+	}
 	var err error
 	n.drainer, err = drain.New(drain.Config{
 		Readiness: n.tracker, Listeners: n.set, Retirer: n.retirer, Notifier: n.notifier, Lock: n.lock,
-		StopSource: n.loader.Stop, GoAway: n.streams.Drain,
+		StopSource: n.loader.Stop, Sources: sources, GoAway: n.goAway,
 		Connections: n.conns.Open, Stops: stops, Steps: steps, Clock: n.clk, Rand: n.p.rand,
 		Logger: n.rt.Logger(componentDrain),
 	})

@@ -1,0 +1,1 @@
+{"attempts":5,"status":500,"result":"dead-letter","deadLetter":{"upstream":"rejected","topic":"shop.orders.dead","key":"NDI=","value":"/wA=","headers":[{"name":"ruralz-dead-letter-source","value":"b3JkZXJz"}]}}

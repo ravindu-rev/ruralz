@@ -72,11 +72,10 @@ func (d *Driver) checkSentinels(ctx context.Context, c rueidis.Client) {
 		d.sentinelChecking.Store(false)
 		return
 	}
-	go func() {
-		defer d.goEnd()
+	d.goRun(func() {
 		defer d.sentinelChecking.Store(false)
 		d.checkPrimary(ctx, c)
-	}()
+	})
 }
 
 // checkPrimary asks the sentinels for the primary and, when it is not the

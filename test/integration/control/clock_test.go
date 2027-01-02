@@ -55,12 +55,15 @@ type driver struct {
 	each []func()
 	// led reports whether every deployment that can have a leader has one.
 	led func() bool
+	// waits reports whether this process waits for another one, which the
+	// runtime does not tell from a process that is idle.
+	waits func() bool
 }
 
 // newDriver returns a driver at epoch.
 func newDriver(t *testing.T) *driver {
 	t.Helper()
-	d := &driver{Fake: clocktest.New(epoch()), led: func() bool { return true }, samples: []metrics.Sample{
+	d := &driver{Fake: clocktest.New(epoch()), led: func() bool { return true }, waits: func() bool { return false }, samples: []metrics.Sample{
 		{Name: "/sched/goroutines/running:goroutines"}, {Name: "/sched/goroutines/runnable:goroutines"}, {Name: "/sched/goroutines/not-in-go:goroutines"},
 	}}
 	metrics.Read(d.samples)
@@ -90,8 +93,8 @@ func (d *driver) settle() {
 }
 
 // idle waits until the process is idle: this goroutine is the only one that
-// runs, none is ready to and none is in a system call, such as the fsync of a
-// raft entry, on several looks in a row.
+// runs, none is ready to, none is in a system call, such as the fsync of a
+// raft entry, and nothing waits for a database, on several looks in a row.
 func (d *driver) idle() {
 	deadline := time.Now().Add(settleBound)
 	least := ^uint64(0)
@@ -99,7 +102,7 @@ func (d *driver) idle() {
 		pause(look)
 		metrics.Read(d.samples)
 		running, runnable, away := d.samples[0].Value.Uint64(), d.samples[1].Value.Uint64(), d.samples[2].Value.Uint64()
-		if least = min(least, away); running <= 1 && runnable == 0 && away <= d.parked {
+		if least = min(least, away); running <= 1 && runnable == 0 && away <= d.parked && !d.waits() {
 			n++
 			continue
 		}

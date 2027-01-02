@@ -80,11 +80,7 @@ func (f *form) geminiParts(w *writer, turns []turn, current bool) {
 		}
 		pieces := f.piecesOf(t)
 		for i := 0; f.more(w, i, len(pieces)); i++ {
-			if c := pieces[i]; c.kind != pieceText {
-				w.object(func() { f.geminiMedia(w, c) })
-			} else if !f.void(c.value) {
-				w.object(func() { w.field("text").raw(f.x.Raw(c.value)) })
-			}
+			f.geminiPiece(w, pieces[i])
 		}
 		calls := f.callsOf(t)
 		for i := 0; f.more(w, i, len(calls)); i++ {
@@ -98,13 +94,38 @@ func (f *form) geminiParts(w *writer, turns []turn, current bool) {
 				})
 				switch {
 				case c.signature != 0:
-					w.field("thoughtSignature").raw(f.x.Raw(c.signature))
+					w.field("thoughtSignature")
+					f.signed(w, c.signature)
 				case !called && current && f.signs():
 					w.field("thoughtSignature").string(noSignature)
 				}
 			})
 			called = true
 		}
+	}
+}
+
+// geminiPiece writes the part that the piece c is, if it is any.
+func (f *form) geminiPiece(w *writer, c piece) {
+	switch {
+	case c.kind.silent(), c.kind == pieceText && f.void(c.value):
+	case c.kind == pieceThought:
+		// The signature of a part that has nothing else.
+		w.object(func() {
+			w.field("text").string("")
+			w.field("thoughtSignature")
+			f.signed(w, c.value)
+		})
+	case c.kind == pieceText:
+		w.object(func() {
+			w.field("text").raw(f.x.Raw(c.value))
+			if c.note != 0 {
+				w.field("thoughtSignature")
+				f.signed(w, c.note)
+			}
+		})
+	default:
+		w.object(func() { f.geminiMedia(w, c) })
 	}
 }
 
@@ -131,31 +152,49 @@ func (f *form) geminiCallID(w *writer, c *toolCall) {
 
 // madeCallID starts the ID that a tool call of Gemini gets from the Node when
 // it has none of its own.
-const madeCallID = "call_ruralz_"
+const madeCallID = "call_" + madeID
 
 // geminiResult writes the result of a tool, whose text is the output member
-// of an object
-// (https://ai.google.dev/api/caching#FunctionResponse).
+// of an object, with what it shows beside that, which models take from Gemini 3 on
+// (https://ai.google.dev/api/caching#FunctionResponse,
+// https://aistudio.google.com/docs/function-calling#multimodal).
 func (f *form) geminiResult(w *writer, t *turn) {
-	c := &f.calls[t.call]
+	c, pieces := &f.calls[t.call], f.piecesOf(t)
 	w.object(func() {
 		w.field("functionResponse").object(func() {
 			f.geminiCallID(w, c)
 			w.field("name").raw(f.x.Raw(c.name))
 			w.field("response").object(func() {
 				w.field("output").text(func() {
-					pieces := f.piecesOf(t)
 					for i := 0; f.more(w, i, len(pieces)); i++ {
-						put(w, f.inside(pieces[i].value))
+						if c := pieces[i]; c.kind == pieceText {
+							put(w, f.inside(c.value))
+						}
 					}
 				})
+			})
+			w.someArray("parts", func() {
+				for i := 0; f.more(w, i, len(pieces)); i++ {
+					c := pieces[i]
+					if c.kind == pieceText {
+						continue
+					}
+					if !f.signs() {
+						f.refuse(c.at, "is no text, and a model of dialect gemini before Gemini 3 takes no other result of a function")
+					}
+					w.object(func() { f.geminiMedia(w, c) })
+				}
 			})
 		})
 	})
 }
 
+// geminiSounds are the formats of sounds that Gemini takes
+// (https://aistudio.google.com/docs/audio#supported-formats).
+const geminiSounds = "wav mp3 aiff aac ogg flac"
+
 // geminiMedia writes the member of a part that is no text. Gemini takes the
-// data in the body, or gets an image from the web itself
+// data in the body, or gets an image or a file from the web itself
 // (https://aistudio.google.com/docs/file-input-methods). A URL of the Files API
 // names what is stored with the account of the provider, and the façade reads
 // none of that for a client.
@@ -163,20 +202,24 @@ func (f *form) geminiMedia(w *writer, c piece) {
 	var m media
 	sound := ""
 	switch c.kind {
-	case pieceAudio:
-		sound, m.data = f.audioFormat(c), f.audioData(c)
+	case pieceAudio, pieceClip:
+		sound, m.data = f.sound(c, geminiSounds)
 	case pieceImage:
 		var inline bool
 		if m, inline = f.image(c); !inline {
-			f.geminiLink(w, c.value)
+			f.geminiLink(w, c.value, imageTypeOf(f.inside(c.value)))
 			return
 		}
+	case pieceLink:
+		f.link(c)
+		f.geminiLink(w, c.value, fileTypeOf(f.inside(c.value)))
+		return
 	default:
 		m = f.file(c)
 	}
 	w.field("inlineData").object(func() {
 		w.field("mimeType").text(func() {
-			if c.kind == pieceAudio {
+			if sound != "" {
 				put(w, "audio/")
 				put(w, sound)
 			} else {
@@ -187,8 +230,9 @@ func (f *form) geminiMedia(w *writer, c piece) {
 	})
 }
 
-// geminiLink writes the URL at p of an image on the web.
-func (f *form) geminiLink(w *writer, p jsonval.Pos) {
+// geminiLink writes the URL at p of an image or a file on the web, whose media type is
+// typ, or "" where the URL does not say it.
+func (f *form) geminiLink(w *writer, p jsonval.Pos, typ string) {
 	link := f.inside(p)
 	if f.scheme(p) != "https" {
 		f.refuse(p, "is no URL of https, and dialect gemini takes no other")
@@ -196,7 +240,7 @@ func (f *form) geminiLink(w *writer, p jsonval.Pos) {
 		f.refuse(p, "names no host of the open web")
 	}
 	w.field("fileData").object(func() {
-		if typ := imageTypeOf(link); typ != "" {
+		if typ != "" {
 			w.field("mimeType").string(typ)
 		}
 		w.field("fileUri").raw(f.x.Raw(p))
@@ -207,6 +251,50 @@ func (f *form) geminiLink(w *writer, p jsonval.Pos) {
 // raw, the text of a JSON string, stands for, and "" for one that Gemini gets no
 // image of.
 func imageTypeOf(raw []byte) string {
+	switch extensionOf(raw, "bmp jpg jpeg png webp") {
+	case "bmp":
+		return "image/bmp"
+	case "jpg", "jpeg":
+		return "image/jpeg"
+	case "png":
+		return "image/png"
+	case "webp":
+		return "image/webp"
+	default:
+		return ""
+	}
+}
+
+// fileTypeOf does the same for a file, which may be an image too
+// (https://aistudio.google.com/docs/file-input-methods#supported-content-types).
+func fileTypeOf(raw []byte) string {
+	switch extensionOf(raw, "pdf txt html htm css xml csv rtf js json") {
+	case "pdf":
+		return "application/pdf"
+	case "txt":
+		return "text/plain"
+	case "html", "htm":
+		return "text/html"
+	case "css":
+		return "text/css"
+	case "xml":
+		return "text/xml"
+	case "csv":
+		return "text/csv"
+	case "rtf":
+		return "text/rtf"
+	case "js":
+		return "text/javascript"
+	case "json":
+		return "application/json"
+	default:
+		return imageTypeOf(raw)
+	}
+}
+
+// extensionOf returns the extension in the path of the URL raw, the text of a JSON
+// string, where it is one of known in any case, and "" for any other.
+func extensionOf(raw []byte, known string) string {
 	var ext [16]byte
 	// n is the length of what follows the last dot in the last element of the
 	// path, which begins with the third slash, and more than ext has room for
@@ -239,18 +327,7 @@ func imageTypeOf(raw []byte) string {
 	if n == none {
 		return ""
 	}
-	switch pickFold("bmp jpg jpeg png webp", bytes.TrimRight(ext[:n], " \t\r\n")) {
-	case "bmp":
-		return "image/bmp"
-	case "jpg", "jpeg":
-		return "image/jpeg"
-	case "png":
-		return "image/png"
-	case "webp":
-		return "image/webp"
-	default:
-		return ""
-	}
+	return pickFold(known, bytes.TrimRight(ext[:n], " \t\r\n"))
 }
 
 // geminiTools writes the functions and the choice among them
@@ -350,8 +427,21 @@ func (f *form) geminiSettings(w *writer) {
 }
 
 // geminiThinking writes how much the model thinks, as Google itself maps
-// reasoning_effort (https://aistudio.google.com/docs/openai).
+// reasoning_effort (https://aistudio.google.com/docs/openai), and whether the answer
+// shows a summary of it, which a model that does not think has none of
+// (https://aistudio.google.com/docs/thinking).
 func (f *form) geminiThinking(w *writer) {
+	w.someObject("thinkingConfig", func() {
+		f.geminiEffort(w)
+		if f.summary != 0 && !f.x.Is(f.effort, "none") {
+			w.field("includeThoughts").bool(true)
+		}
+	})
+}
+
+// geminiEffort writes the effort as a level, and for the models before Gemini 3 as a
+// number of tokens.
+func (f *form) geminiEffort(w *writer) {
 	word := f.word(f.effort)
 	if len(word) == 0 {
 		return
@@ -361,7 +451,7 @@ func (f *form) geminiThinking(w *writer) {
 		if effort == "" || effort == "none" {
 			f.cannot(f.effort)
 		}
-		w.field("thinkingConfig").object(func() { w.field("thinkingLevel").string(effort) })
+		w.field("thinkingLevel").string(effort)
 		return
 	}
 	budget := int64(0)
@@ -376,5 +466,5 @@ func (f *form) geminiThinking(w *writer) {
 	default:
 		f.cannot(f.effort)
 	}
-	w.field("thinkingConfig").object(func() { w.field("thinkingBudget").int(budget) })
+	w.field("thinkingBudget").int(budget)
 }

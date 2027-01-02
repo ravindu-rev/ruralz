@@ -37,6 +37,9 @@ type Status struct {
 	Panic bool
 	// Endpoints are the current Endpoints in identity order.
 	Endpoints []EndpointStatus
+	// Broker is set for an Upstream with a broker's protocol, which has none of
+	// Source, Balancers, InFlight, Pending, Panic and Endpoints.
+	Broker *BrokerStatus
 }
 
 // EndpointStatus is one Endpoint's state.
@@ -53,18 +56,14 @@ type EndpointStatus struct {
 // status reads the runtime's state.
 func (rt *runtime) status() Status {
 	st := Status{Name: rt.name}
-	rt.mu.Lock()
-	tab := rt.table
-	if rt.provider != nil {
-		st.Source = rt.provider.Current().Status
-	}
-	for _, b := range rt.balancers {
-		st.Balancers = append(st.Balancers, b.bal.Info())
-	}
-	rt.mu.Unlock()
 	st.Breaker = rt.res.Breaker().Stats()
-	st.InFlight, st.Pending = rt.res.Bulkhead().InFlight(), rt.res.Bulkhead().Pending()
 	st.RetryOriginals, st.RetryRetries = rt.res.Budget().InFlight()
+	if rt.broker != nil {
+		st.Broker = rt.broker.status()
+		return st
+	}
+	tab := rt.describe(&st)
+	st.InFlight, st.Pending = rt.res.Bulkhead().InFlight(), rt.res.Bulkhead().Pending()
 	rt.statusMu.Lock()
 	st.Panic = rt.panicOn
 	rt.statusMu.Unlock()
@@ -90,6 +89,19 @@ func (rt *runtime) status() Status {
 	return st
 }
 
+// describe adds the source and the balancers of rt to st, and returns its Endpoints.
+func (rt *runtime) describe(st *Status) *table {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.provider != nil {
+		st.Source = rt.provider.Current().Status
+	}
+	for _, b := range rt.balancers {
+		st.Balancers = append(st.Balancers, b.bal.Info())
+	}
+	return rt.table
+}
+
 // withNoops returns a copy of m whose missing handles record nothing, so
 // the request path never checks for nil; nil m gives handles that all
 // record nothing.
@@ -110,8 +122,16 @@ func withNoops(m *emit.UpstreamMetrics) *emit.UpstreamMetrics {
 			*p = c
 		}
 	}
+	for i := range out.Hedges {
+		if out.Hedges[i] == nil {
+			out.Hedges[i] = c
+		}
+	}
 	if out.HealthyEndpoints == nil {
 		out.HealthyEndpoints = g
+	}
+	if out.Unconfirmed == nil {
+		out.Unconfirmed = g
 	}
 	for i := range out.BreakerState {
 		if out.BreakerState[i] == nil {

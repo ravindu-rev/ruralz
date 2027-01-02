@@ -239,16 +239,21 @@ var (
 // reqState is one request's state of the Policy, pooled by the Filter
 // and kept in the Policy's PolicyState slot from Prepare to Finish.
 type reqState struct {
-	// The applied Consumer quota: its limit, its window or calendar month,
-	// and its RateLimit field's w.
-	limit  int64
-	window time.Duration
-	month  bool
-	w      int64
+	// The applied Consumer quota: its limit, where limited says that it has
+	// one, since a limit of 0 is one too, its window or calendar month, and
+	// its RateLimit field's w.
+	limit   int64
+	limited bool
+	window  time.Duration
+	month   bool
+	w       int64
 	// The request's key digest and cost, and the denial cache tag.
 	digest statestore.Digest
 	cost   int64
 	tag    uint64
+	// asked is the Node's clock before the call, so no later than the State
+	// Store's reading of its own.
+	asked time.Time
 	// charge is the request's record of the counter; charger is set when
 	// this Policy charged it, follower when it took the charger's
 	// decision, counted once a follower counted that decision.
@@ -351,8 +356,8 @@ func (flt *Filter) Prepare(_ context.Context, x filter.Exchange, call *statestor
 	}
 	now := flt.clock.Now()
 	st.month = q.Calendar == v1alpha1.QuotaCalendarMonth
-	if q.Limit != nil {
-		st.limit = *q.Limit
+	if q.Limit != nil && *q.Limit >= 0 {
+		st.limit, st.limited = *q.Limit, true
 	}
 	if !st.month && q.Window != nil {
 		st.window = time.Duration(*q.Window)
@@ -377,7 +382,7 @@ func (flt *Filter) Prepare(_ context.Context, x filter.Exchange, call *statestor
 		}
 		return filter.Next(), true
 	}
-	st.charger = true
+	st.charger, st.asked = true, now
 	st.tag = flt.cache.tag(flt.nameHash, st.window, st.month, st.limit)
 	if units, end, held := flt.cache.lookup(st.tag, &st.digest, now.UnixNano()); held {
 		st.cached = true
@@ -418,7 +423,11 @@ func (flt *Filter) Complete(_ context.Context, x filter.Exchange, call *statesto
 	}
 	units := max(st.limit-q.Used, 0)
 	if !q.Allowed {
-		flt.cache.store(st.tag, &st.digest, units, q.WindowEnd.UnixNano(), flt.clock.Now().UnixNano())
+		// The clock of the State Store ends the window. Counted from the
+		// moment before the call, what it has left of the window ends the
+		// cached denial no later, however far the Node's own clock is off.
+		end := st.asked.Add(q.WindowEnd.Sub(q.ServerNow))
+		flt.cache.store(st.tag, &st.digest, units, end.UnixNano(), flt.clock.Now().UnixNano())
 		flt.decide(st, emit.QuotaDeny)
 		flt.count(x, emit.QuotaDeny)
 		return flt.deny(x, st, units, q.WindowEnd, q.ServerNow)
@@ -484,8 +493,9 @@ func quotaOf(c *expr.Consumer, name string) (v1alpha1.Quota, bool) {
 
 // evaluate evaluates config.key and config.cost once into st: the key
 // digest and the cost. It returns the first runtime error, an
-// invalid-value error for a cost below 1, or for a quota without a limit of
-// at least 1 or without a window of at least 1 ms or a calendar month.
+// invalid-value error for a cost below 1, or for a quota without a limit or
+// without a window of at least 1 ms or a calendar month. A limit of 0 is a
+// limit, which no cost is within.
 func (flt *Filter) evaluate(v *expr.Vars, c *expr.Consumer, st *reqState) error {
 	var first error
 	if flt.keyIsName {
@@ -509,7 +519,7 @@ func (flt *Filter) evaluate(v *expr.Vars, c *expr.Consumer, st *reqState) error 
 	case first != nil:
 	case st.cost < 1:
 		first = errBadCost
-	case st.limit < 1:
+	case !st.limited:
 		first = errNoLimit
 	case !st.month && st.window < time.Millisecond:
 		first = errNoWindow
@@ -640,7 +650,7 @@ var (
 	// errBadCost is a config.cost below 1.
 	errBadCost error = invalidValue("quota: config.cost is below 1")
 	// errNoLimit is a Consumer quota of requests without a limit of at
-	// least 1, which validation refuses.
+	// least 0, which validation refuses.
 	errNoLimit error = invalidValue("quota: the Consumer quota has no limit")
 	// errNoWindow is a Consumer quota with neither a window of at least
 	// 1 ms nor a calendar month, which validation refuses.

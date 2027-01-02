@@ -4,6 +4,7 @@
 package pipeline
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strconv"
@@ -117,7 +118,7 @@ func (p *Pipeline) onlinePlugins(ctx context.Context, v *hub.Validated) (diag.Li
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	runs := attachmentsOf(v.Bundle, v.Chains)
+	runs := attachmentsOf(v.Bundle, v.Chains, nil)
 	configs := map[string][]hub.PluginConfigCheck{}
 	for _, r := range v.Bundle.Resources() {
 		pol, ok := hub.Object[v1alpha1.Policy](r)
@@ -172,7 +173,7 @@ func (p *Pipeline) onlinePlugins(ctx context.Context, v *hub.Validated) (diag.Li
 			continue
 		}
 		ds = append(ds, diag.Diagnostic{
-			Code: f.Code, Severity: diag.SeverityError, Location: locatePath(nil, r, f.Path), Resource: r.ResourceID(),
+			Code: f.Code, Severity: cmp.Or(f.Severity, diag.SeverityError), Location: locatePath(nil, r, f.Path), Resource: r.ResourceID(),
 			Path: f.Path, Message: f.Message, Hint: f.Hint,
 		})
 	}

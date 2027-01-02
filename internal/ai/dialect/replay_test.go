@@ -124,13 +124,13 @@ func TestReplayFixtures(t *testing.T) {
 }
 
 // payloads returns the JSON texts of the events of a stream, those of AWS with the
-// names of their events in front.
+// names of their messages in front.
 func payloads(tb testing.TB, f Format, stream []byte) []string {
 	tb.Helper()
 	framing := f.Framing("")
 	var out []string
 	for _, frame := range frames(tb, framing, stream) {
-		o, err := openFrame(framing, frame, new(budget))
+		o, err := f.API.openFrame(framing, frame, new(budget))
 		if err != nil {
 			tb.Fatal(err)
 		}
@@ -238,6 +238,23 @@ func TestReplayEvents(t *testing.T) {
 			`{"type":"message_delta","delta":{"stop_reason":"end_turn"}}`,
 			`{"type":"message_stop"}`,
 		}},
+		{"InvokeModel, what a guardrail says", invokeStream(), `{"type":"message","content":[{"type":"text","text":"A"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":9},` +
+			`"amazon-bedrock-trace":{"guardrail":{"modelOutput":["B"]}},"amazon-bedrock-guardrailAction":"INTERVENED"}`, []string{
+			`chunk {"type":"message_start","message":{"type":"message","content":[],"stop_reason":null,"usage":{"input_tokens":3,"output_tokens":0}},"amazon-bedrock-guardrailAction":"INTERVENED"}`,
+			`chunk {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""},"amazon-bedrock-guardrailAction":"INTERVENED"}`,
+			`chunk {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"A"},"amazon-bedrock-guardrailAction":"INTERVENED"}`,
+			`chunk {"type":"content_block_stop","index":0,"amazon-bedrock-guardrailAction":"INTERVENED"}`,
+			`chunk {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":3,"output_tokens":9},"amazon-bedrock-guardrailAction":"INTERVENED"}`,
+			`chunk {"type":"message_stop","amazon-bedrock-trace":{"guardrail":{"modelOutput":["B"]}},"amazon-bedrock-guardrailAction":"INTERVENED"}`,
+		}},
+		{"InvokeModel, a tool and no guardrail", invokeStream(), `{"type":"message","content":[{"type":"tool_use","id":"u","name":"g","input":{"a": 1}}],"stop_reason":"tool_use"}`, []string{
+			`chunk {"type":"message_start","message":{"type":"message","content":[],"stop_reason":null}}`,
+			`chunk {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"u","name":"g","input":{}}}`,
+			`chunk {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"a\":1}"}}`,
+			`chunk {"type":"content_block_stop","index":0}`,
+			`chunk {"type":"message_delta","delta":{"stop_reason":"tool_use"}}`,
+			`chunk {"type":"message_stop"}`,
+		}},
 		{"Gemini, candidates that the document does not number", array, `{"candidates":[{"content":{"parts":[{"text":"A"}]},"finishReason":"STOP"},{"content":{"parts":[{"text":"B"}]},"finishReason":"STOP"}]}`, []string{
 			`{"candidates":[{"content":{"parts":[{"text":"A"}]}}]}`,
 			`{"candidates":[{"content":{"parts":[{"text":""}]},"finishReason":"STOP"}]}`,
@@ -336,6 +353,7 @@ func TestReplayMakesNoStream(t *testing.T) {
 		"an error":            {messagesStream(), `{"type":"error","error":{"type":"api_error","message":"m"}}`},
 		"no end":              {geminiStream(), `{"candidates":[{"content":{"parts":[{"text":"A"}]}}]}`},
 		"an answer of others": {converseStream(), `{"type":"message","content":[],"stop_reason":"end_turn"}`},
+		"one of Converse":     {invokeStream(), `{"output":{"message":{"role":"assistant","content":[]}},"stopReason":"end_turn"}`},
 		"more than a message": {converseStream(), `{"output":{"message":{"role":"assistant","content":[]},"new":"A"},"stopReason":"end_turn"}`},
 	} {
 		if got, err := c.format.Replay([]byte(c.doc), replays(), nil); !errors.Is(err, ErrMalformed) || got != nil {
@@ -354,6 +372,7 @@ func TestReplayMakesNoStream(t *testing.T) {
 			`"A"`, `null`, `[]`, `{"type":"text","text":["A"]}`, `{"type":"text","text":"A","citations":"B"}`, `{"type":"text","text":"A","citations":["B"]}`,
 			`{"type":"thinking","thinking":7}`, `{"type":"thinking","thinking":"A","signature":{"a":1}}`, `{"type":"tool_use","input":"A"}`, `{"type":"tool_use","input":true}`,
 		}},
+		{invokeStream(), `{"type":"message","content":[`, `],"stop_reason":"end_turn","amazon-bedrock-guardrailAction":"NONE"}`, `{"type":"text","text":"A"}`, []string{`"A"`, `{"type":"text","text":["A"]}`}},
 		{geminiStream(), `{"candidates":[{"content":`, `,"finishReason":"STOP"}]}`, `{"parts":[{"text":"A"}]}`, []string{`"A"`, `[{"text":"A"}]`, `{"parts":"A"}`, `{"parts":{"text":"A"}}`, `{"parts":["A"]}`}},
 		{ollamaStream(), `{"message":{`, `},"done":true}`, `"thinking":"A","content":"B"`, []string{`"content":["A"]`, `"content":7`, `"thinking":{"a":"A"}`}},
 		{converseStream(), `{"output":{"message":{"role":"assistant","content":[`, `]}},"stopReason":"end_turn"}`, `{"text":"A"}`, []string{
@@ -429,6 +448,8 @@ func TestReplayLosesNothing(t *testing.T) {
 			`{"id":"c","type":"function_call","call_id":"c1","name":"f","arguments":"{}"},{"id":"d","type":"custom_tool_call","call_id":"c2","name":"g","input":"E"},{"type":"web_search_call","action":{"query":"F"}}],"usage":{"input_tokens":1}}`},
 		{messagesStream(), `{"id":"m","type":"message","role":"assistant","content":[{"type":"thinking","thinking":"A","signature":"s"},{"type":"redacted_thinking","data":"AA=="},{"type":"text","text":"B","citations":[{"title":"C"}]},` +
 			`{"type":"tool_use","id":"t","name":"f","input":{"a":"D"}}],"stop_reason":"tool_use","stop_sequence":null,"container":{"id":"c"},"context_management":{"applied_edits":[]},"usage":{"input_tokens":3,"output_tokens":9}}`},
+		{invokeStream(), `{"id":"m","type":"message","role":"assistant","content":[{"type":"text","text":"A"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":9},` +
+			`"amazon-bedrock-trace":{"guardrail":{"modelOutput":["B"]}},"amazon-bedrock-guardrailAction":"INTERVENED"}`},
 		{geminiStream(), `{"candidates":[{"content":{"parts":[{"text":"A","thought":true},{"text":"B"},{"functionCall":{"name":"f","args":{"a":"C"}},"thoughtSignature":"s"},{"inlineData":{"mimeType":"image/png","data":"AA=="}}],"role":"model"},` +
 			`"finishReason":"STOP","citationMetadata":{"citationSources":[{"uri":"D"}]}},{"content":{"role":"model"},"finishReason":"MAX_TOKENS"}],"usageMetadata":{"a":1},"responseId":"r"}`},
 		{converseStream(), `{"output":{"message":{"role":"assistant","content":[{"reasoningContent":{"reasoningText":{"text":"A","signature":"s"}}},{"reasoningContent":{"redactedContent":"AA=="}},{"text":"B"},` +
@@ -440,6 +461,9 @@ func TestReplayLosesNothing(t *testing.T) {
 			stream, err := c.format.Replay(doc, replays(), nil)
 			if err != nil {
 				continue
+			}
+			if c.format.API == APIInvoke {
+				stream = decodeEvents(t, stream)
 			}
 			if streams++; !strings.Contains(string(stream), "x y") {
 				t.Errorf("the stream of %s lacks something: %q", doc, stream)
@@ -469,6 +493,7 @@ func TestReplayCutsLongTexts(t *testing.T) {
 			`{"id":"b","type":"message","content":[{"type":"output_text","text":"` + long + `","annotations":[],"logprobs":[]},{"type":"refusal","refusal":"` + long + `"}]},` +
 			`{"id":"c","type":"function_call","name":"f","arguments":` + input + `},{"id":"d","type":"custom_tool_call","name":"g","input":"` + long + `"}]}`, 6},
 		{messagesStream(), `{"type":"message","content":[{"type":"thinking","thinking":"` + long + `","signature":"s"},{"type":"text","text":"` + long + `","citations":[]},{"type":"tool_use","id":"t","name":"f","input":` + object + `}],"stop_reason":"tool_use","usage":{}}`, 3},
+		{invokeStream(), `{"type":"message","content":[{"type":"thinking","thinking":"` + long + `","signature":"s"},{"type":"text","text":"` + long + `"}],"stop_reason":"end_turn","amazon-bedrock-guardrailAction":"NONE"}`, 2},
 		{geminiStream(), `{"candidates":[{"content":{"parts":[{"text":"` + long + `","thought":true},{"text":"` + long + `"}]},"finishReason":"STOP"}]}`, 2},
 		{converseStream(), `{"output":{"message":{"role":"assistant","content":[{"reasoningContent":{"reasoningText":{"text":"` + long + `"}}},{"text":"` + long + `"},{"citationsContent":{"content":[{"text":"` + long + `"}],"citations":[{}]}},` +
 			`{"toolUse":{"toolUseId":"t","name":"f","input":` + object + `}}]}},"stopReason":"tool_use"}`, 4},

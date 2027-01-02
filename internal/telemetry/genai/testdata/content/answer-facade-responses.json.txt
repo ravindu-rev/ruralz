@@ -1,0 +1,45 @@
+gen_ai.system_instructions [
+  {
+    "type": "text",
+    "content": "Never say nightjar."
+  }
+]
+gen_ai.input.messages [
+  {
+    "role": "user",
+    "parts": [
+      {
+        "type": "text",
+        "content": "Hi"
+      }
+    ]
+  }
+]
+gen_ai.output.messages [
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "reasoning",
+        "content": "Which lamp?"
+      },
+      {
+        "type": "text",
+        "content": "The amber\tlamp"
+      },
+      {
+        "type": "tool_call",
+        "id": "toolu_02",
+        "name": "find_port",
+        "arguments": {
+          "city": "amber",
+          "deep": [
+            true,
+            null,
+            4111
+          ]
+        }
+      }
+    ]
+  }
+]

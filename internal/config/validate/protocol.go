@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/brokermsg"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/pinned"
@@ -55,6 +56,8 @@ type routeTarget struct {
 	// protocols differ, which is a finding of its own.
 	protocol v1alpha1.UpstreamProtocol
 	upstream string
+	// messages is set for a Route that takes messages instead of requests.
+	messages bool
 }
 
 // target checks that exactly one thing answers the requests of a Route
@@ -132,7 +135,8 @@ func (u *unit) protocolOf(name string) (v1alpha1.UpstreamProtocol, []diag.Relate
 // and records in t the one its upstreams speak: one protocol across
 // upstreams, since dispatch is per Route; an ai Upstream only as the one
 // entry, since the surface decoder reads the body before an entry is picked;
-// and composition steps only to http and ai Upstreams.
+// and composition steps only to http and ai Upstreams. A message goes on to http
+// Upstreams and to message brokers alone, and from a step to http ones.
 func (u *unit) forwarding(sp *v1alpha1.RouteSpec, t *routeTarget) {
 	mixed := false
 	for _, e := range sp.Upstreams {
@@ -142,6 +146,10 @@ func (u *unit) forwarding(sp *v1alpha1.RouteSpec, t *routeTarget) {
 		}
 		at := specPath(diag.Field("upstreams"), diag.Keyed("name", e.Name))
 		switch {
+		case t.messages && !messageUpstream(p):
+			mixed = true
+			u.report(CodeSchema, at,
+				"Upstream "+quote(e.Name)+" has protocol "+string(p)+", and the messages that match.topic takes go to http, kafka, nats and mqtt Upstreams", "", declared)
 		case p == v1alpha1.UpstreamProtocolAI && len(sp.Upstreams) > 1:
 			mixed = true
 			u.report(CodeSchema, at,
@@ -162,9 +170,13 @@ func (u *unit) forwarding(sp *v1alpha1.RouteSpec, t *routeTarget) {
 	if c := sp.Composition; c != nil {
 		for _, s := range c.Steps {
 			p, declared, ok := u.protocolOf(s.Upstream)
-			if ok && p != v1alpha1.UpstreamProtocolHTTP && p != v1alpha1.UpstreamProtocolAI {
+			calls := "a step calls an http or ai Upstream"
+			if t.messages {
+				calls = "a step of a Route with match.topic calls an http Upstream"
+			}
+			if ok && p != v1alpha1.UpstreamProtocolHTTP && (t.messages || p != v1alpha1.UpstreamProtocolAI) {
 				u.report(CodeSchema, specPath(diag.Field("composition"), diag.Field("steps"), diag.Keyed("name", s.Name), diag.Field("upstream")),
-					"step "+quote(s.Name)+" calls Upstream "+quote(s.Upstream)+" of protocol "+string(p)+", and a step calls an http or ai Upstream", "", declared)
+					"step "+quote(s.Name)+" calls Upstream "+quote(s.Upstream)+" of protocol "+string(p)+", and "+calls, "", declared)
 			}
 		}
 	}
@@ -271,13 +283,11 @@ func (u *unit) pinned(at diag.Path, c *v1alpha1.PinnedContent) {
 // protocolFields checks the fields of an Upstream that only some protocols
 // use (docs/architecture/02-configuration-model.md "Upstream"), each
 // RZ-CFG-005: a field another protocol would ignore, the TLS that httpVersion
-// h2c excludes and http3 needs, and the settings of a WebSocket session.
+// h2c excludes and http3 needs, and the settings of a WebSocket session. The
+// healthCheck of a message broker is a finding as a whole (brokerClient).
 func (u *unit) protocolFields(sp *v1alpha1.UpstreamSpec) {
 	u.httpVersion(sp)
-	only := func(field, protocols string, path ...diag.PathElem) {
-		u.report(CodeSchema, specPath(path...),
-			field+" applies to protocol "+protocols+" only, and this Upstream has protocol "+string(sp.Protocol), "", nil)
-	}
+	only := func(field, protocols string, path ...diag.PathElem) { u.only(sp, field, protocols, specPath(path...)) }
 	if sp.GRPC != nil {
 		if sp.Protocol != v1alpha1.UpstreamProtocolGRPC && sp.Protocol != v1alpha1.UpstreamProtocolHTTP {
 			only("grpc", "grpc or http", diag.Field("grpc"))
@@ -294,7 +304,7 @@ func (u *unit) protocolFields(sp *v1alpha1.UpstreamSpec) {
 		}
 		u.webSocket(ws)
 	}
-	if sp.HealthCheck != nil && sp.HealthCheck.Active != nil {
+	if sp.HealthCheck != nil && sp.HealthCheck.Active != nil && !brokermsg.IsBroker(sp.Protocol) {
 		a := sp.HealthCheck.Active
 		active := []diag.PathElem{diag.Field("healthCheck"), diag.Field("active")}
 		grpc := sp.Protocol == v1alpha1.UpstreamProtocolGRPC
@@ -306,6 +316,12 @@ func (u *unit) protocolFields(sp *v1alpha1.UpstreamSpec) {
 				"the check of a grpc Upstream is a grpc.health.v1 call, which has no path", "remove path; service names what the check asks about", nil)
 		}
 	}
+}
+
+// only reports a field at path that only Upstreams of protocols use, and sp is of
+// another one.
+func (u *unit) only(sp *v1alpha1.UpstreamSpec, field, protocols string, path diag.Path) {
+	u.report(CodeSchema, path, field+" applies to protocol "+protocols+" only, and this Upstream has protocol "+string(sp.Protocol), "", nil)
 }
 
 // httpVersion checks the HTTP version an Upstream pins: only toward an http

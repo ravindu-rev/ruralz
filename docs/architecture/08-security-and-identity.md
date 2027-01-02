@@ -37,7 +37,7 @@ flowchart LR
         ctl["Ruralz Control"]
         cadm["Admin port 9902"]
         cst["Control Store"]
-        rctl["Regional Ruralz Control, Planned (M4)"]
+        rctl["Regional Ruralz Control, Planned (M4: Multi-region)"]
         ops["Operators and CI"]
         otel["OpenTelemetry collector"]
         aud["Audit sink"]
@@ -69,7 +69,7 @@ flowchart LR
     ops -->|"TB-9 token or certificate over TLS, or loopback"| adm
     ops -->|"TB-9"| cadm
     ctl -->|"TB-7 repository credentials, HMAC webhooks"| git
-    ctl -->|"TB-11 Raft mTLS 8092, token join"| cst
+    ctl -->|"TB-11 Raft mTLS 8092, token join; or TLS to PostgreSQL"| cst
     rctl -->|"TB-13 relay certificate, mTLS"| ctl
 ```
 
@@ -86,18 +86,20 @@ flowchart LR
 | T9 | Secret leakage; spoofed or compromised secret provider | All | [Secrets](#secrets) rule 2; verified TLS; least-privilege provider access |
 | T10 | State Store eavesdropping or tampering (poisoned caches, reset limits), cross-user hits | TB-4 | Required credentials, TLS when configured, principal in cache keys; entry MAC ([Secrets](#secrets) rule 9), not on counters; a cache entry never stores a request's `Authorization`, `Proxy-Authorization`, `Cookie` or API-key field, and an entry stored from a request with one is never replayed ([Response caching](09-traffic-management-and-resilience.md#response-caching)) |
 | T11 | Stolen session, insider change | TB-6 | [RBAC](#operator-identity-sso-and-rbac), approvals, audit |
-| T12 | Resource exhaustion | TB-1 | [Request hardening](#request-hardening) |
+| T12 | Resource exhaustion | TB-1, TB-5, TB-6, TB-9, TB-11, TB-13 | [Request hardening](#request-hardening); on the ports of operators, Nodes, replicas and relays, [Admin endpoints](03-data-plane.md#admin-endpoints) and [Port limits](04-control-plane-and-gitops.md#port-limits) |
 | T13 | Cross-tenant leakage via Semantic Cache, Prompt Cache or provider resources | TB-1, TB-3 | Principal in cache keys; on Routes with an auth-class Policy, a `prompt_cache_key` per principal, and a stored provider ID accepted only with the tag the Node gave it for that principal; provider server tools refused on budgeted Routes ([Shared provider accounts](06-ai-llm-gateway.md#shared-provider-accounts)). Full isolation takes an account per tenant |
 | T14 | Admin exposure, stolen scrape credential, Pod sidecars reading admin paths over shared loopback | TB-9 | [Admin ports](#admin-ports) |
 | T15 | Compromised Git account, forged webhook | TB-7 | Branch protection, HMAC, commit signatures |
-| T16 | Rogue Ruralz Control replica | TB-11 | Separate peer CA |
-| T17 | Relay or stale replica withholding revocations or forging `Ack`s | TB-13 | Signed mark exposes withholding within 30 s (target); Nodes sign their revocation `Ack`s, so none can be forged |
+| T16 | Rogue Ruralz Control replica | TB-11 | Separate peer CA; with the Control Store in PostgreSQL, the key-encryption key, without which nobody hears or writes what the replicas tell each other |
+| T17 | Regional relay that somebody took over, or a stale replica: withholding revocations, forging `Ack`s, speaking for Nodes | TB-13 | Signed mark exposes withholding within 30 s (target); the leader holds a relay to the Clusters of its record, and takes the renewal of a Node and the `Ack` of a revocation from it only with the signature of the Node ([Regional relays](#regional-relays)) |
 | T18 | Secret exfiltration, SSRF by a Bundle author | TB-3, TB-10 | [Secrets](#secrets) rules 5 to 8, including destination binding (RZ-CFG-041) |
 | T19 | Offline guessing of leaked key hashes | TB-8 | Private registries, key length; keyed hashing under OQ-security-and-identity-23 (b) |
 | T20 | Prompt injection, exfiltration through a model | TB-3 | Partial detection (`ai.guardrail`, which also refuses input that it cannot read unless its class is allowed, and validation Plugins); residual bounded by least-privilege tool authorization (`authz.cel`), response URL checks and no privileged action on model output |
 | T21 | Residency violation in generation, caches or telemetry | TB-3, TB-4, TB-12 | [Compliance](#compliance) fail-closed rule; client steering residual |
 | T22 | Authentication skipped by `when` | TB-1 | [Authentication](#authentication) rule 1 |
 | T23 | Another client of the CRD conversion webhook, which asks for no credential | TB-7 | It converts what the client sends, reads and keeps nothing, and logs no content; its bounds hold for all clients together ([Conversion webhook](04-control-plane-and-gitops.md#conversion-webhook)); a network policy admits the control plane alone |
+| T24 | Administrator of the database of a Control Store, or whoever holds its connection string, Planned (M4: Multi-region) | TB-11 | No credential and no key stands readable in any table; who writes there is trusted like an `admin`, and the exported audit log shows a changed one ([The database of a Control Store](#the-database-of-a-control-store)) |
+| T25 | Replica that was removed, or whoever holds its key, feeding a relay that has not heard of it, Planned (M4: Multi-region) | TB-13 | A relay takes nothing from a replica that it knows as removed, whatever the age of what it knows, and keeps that over a restart; it takes no state from before its last one, and a connection ends with the certificate of its peer. Nodes check every signature and every fence themselves ([Regional relays](#regional-relays)) |
 
 IDs are stable; component documents cite them and MUST NOT add an unauthenticated crossing. The one such crossing is that of the Kubernetes API server to the conversion webhook, TB-7, which presents no credential by default, as pack 8.4's 8093 row states. Token `Enroll` belongs to TB-5, token replica `Join` to TB-11, webhooks and Ruralz Control's Kubernetes client to TB-7, its registry client to TB-8, the relay to TB-13, Node calls to Vault and the Kubernetes API to TB-3, the leader's queries of the metrics store of external Rollout gates to TB-12, and its audit export to TB-14, as the [System overview](01-system-overview.md#trust-boundaries) boundaries and pack 8.4's 8091 and 8092 rows state.
 
@@ -110,31 +112,36 @@ Every TLS hop verifies the server certificate; no field disables it. Cleartext, 
 | Client, TCP 8443 | TLS 1.3 by default; `tls.minVersion: "1.2"` allowed | Server certificate; client certificate for `auth.mtls` | |
 | Client, UDP 8443 | HTTP/3, TLS 1.3 | As above | |
 | Client, 8080 | Cleartext, SHOULD serve only redirects or traffic behind a TLS-terminating load balancer | Consumer credentials | |
+| Device on an `mqtts` or `mqtt` listener (TB-1) | As TCP 8443 over `mqtts`; cleartext over `mqtt`, which SHOULD serve only traffic behind a TLS-terminating load balancer | Server certificate; the credential in the CONNECT, or a client certificate for `auth.mtls` ([MQTT listeners](07-multi-protocol.md#mqtt-listeners)) | Planned (M4: Event ingress) |
 | `AIProvider` (TB-3) | TLS 1.2 or newer, never cleartext: a `baseUrl` that is not `https` is RZ-CFG-058 | Server verified against the system roots; `credentials`, sent only to the origin of `baseUrl` | |
 | Upstream, State Store, OTLP (TB-3, TB-4, TB-12) | TLS 1.2 or newer with `Upstream.spec.tls`, an `https` URL, or `rediss://` with optional `stateStore.tls` (`stateStore.cache.tls` for the cache connection) for every State Store server, cluster node and sentinel; else cleartext | Server verified; optional client certificate; State Store credentials | |
 | Upstream with `httpVersion: http3` (TB-3) | TLS 1.3 inside QUIC, never cleartext, since it needs `Upstream.spec.tls`; no 0-RTT data | As the row above | |
+| `kafka`, `nats` and `mqtt` Upstreams (TB-3) | TLS 1.2 or newer with `Upstream.spec.tls`, else cleartext, which beside `messaging.credentials` may lead only to loopback addresses (RZ-CFG-037) | Server verified, and so is every further broker that a cluster names; optional client certificate; `messaging.credentials`, sent only to these brokers ([Signing in to brokers](07-multi-protocol.md#signing-in-to-brokers)) | |
 | Vault, Kubernetes API (TB-3, TB-7) | TLS 1.2 or newer, never cleartext | Server verified; Vault Kubernetes auth, AppRole or a token file, chosen per Node ([Secrets](#secrets)); a service account with rights in the namespaces it reads, and on cluster-scoped `Environment` and `Cluster` objects only for Ruralz Control with `crd.controlKinds`, and on the ten CRDs only for Ruralz Control with a CRD binding and, after an uninstall, for the clean-up Job of the Helm chart ([RBAC](../operations/01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds)) | |
 | OCI registry (TB-8) | TLS 1.2 or newer, never cleartext | Server verified against the system roots, which `SSL_CERT_FILE` and `SSL_CERT_DIR` extend on Linux and replace on macOS and Windows ([source](https://go.dev/doc/godebug#go-127)); registry credentials, each sent only to its registry ([Signed Revisions and Plugin artifacts](#signed-revisions-and-plugin-artifacts)) | |
 | Git repository (TB-7) | HTTPS over TLS 1.2 or newer, or SSH, never cleartext ([Repositories and credentials](04-control-plane-and-gitops.md#repositories-and-credentials)) | Server verified against `caFile` or the system roots, or by a host key its `knownHostsFile` lists; a token or an SSH key, sent only to that server | |
-| IdP (TB-10) | TLS 1.2 or newer; `jwksUrl` and `tokenUrl`, that of `AIProvider` `credentials.oauth2` included, MUST be `https` (RZ-CFG-037) | Server verified | |
+| IdP (TB-10) | TLS 1.2 or newer; `jwksUrl` and `tokenUrl`, those of `AIProvider` `credentials.oauth2` and of `messaging.credentials.oauth2` included, MUST be `https` (RZ-CFG-037) | Server verified | |
 | Metrics store of external Rollout gates (TB-12) | TLS 1.2 or newer; cleartext only to a loopback address | Server verified against `metrics.prometheus.caFile` or the system roots; optional bearer token ([Process configuration](04-control-plane-and-gitops.md#process-configuration)) | |
-| Metadata server (TB-10), for `auth.upstream-oauth2` `metadata-server`, `auth.upstream-sigv4` `instance-metadata` and those sources of `AIProvider` `credentials.oauth2` and `credentials.sigv4` | Cleartext HTTP to the host's link-local `169.254.169.254`, IMDSv2 for `instance-metadata`, only where `RURALZ_FETCH_ALLOW` holds it; not a degraded state (OQ-security-and-identity-46) | None: the address is the host's own; `metadata-server` requests carry `Metadata-Flavor: Google` | |
+| Metadata server (TB-10), for `auth.upstream-oauth2` `metadata-server`, `auth.upstream-sigv4` `instance-metadata` and those sources of `AIProvider` `credentials` and `messaging.credentials` | Cleartext HTTP to the host's link-local `169.254.169.254`, IMDSv2 for `instance-metadata`, only where `RURALZ_FETCH_ALLOW` holds it; not a degraded state (OQ-security-and-identity-46) | None: the address is the host's own; `metadata-server` requests carry `Metadata-Flavor: Google` | |
 | Admin 9901, 9902 (TB-9) | TLS when configured | [Admin ports](#admin-ports) | |
 | 8091 (TB-5) | TLS 1.3; client certificate required for every RPC except `Enroll`, which uses server-authenticated TLS with a pinned server CA and a one-time token or a projected service account token | Node certificate or token | |
-| 8092 (TB-11) | mTLS, TLS 1.3 only, except token `Join` from a replica without a peer certificate, over server-authenticated TLS | Disjoint CAs, so a Node key cannot join Raft; `Join` redeems a one-time `admin` token over the peer CA the token pins | |
+| 8092 (TB-11), with the `raft` Control Store | mTLS, TLS 1.3 only, except token `Join` from a replica without a peer certificate, over server-authenticated TLS | Disjoint CAs, so a Node key cannot join Raft; `Join` redeems a one-time `admin` token over the peer CA the token pins | |
+| PostgreSQL of a Control Store (TB-11) | TLS 1.2 or newer; cleartext only to a server on the same machine, at a loopback address or a Unix socket | Server verified, its host name included, against `sslrootcert` of the connection string or the system roots; the user and the password of that string, or its client certificate ([Control Store in PostgreSQL](04-control-plane-and-gitops.md#control-store-in-postgresql)) | Planned (M4: Multi-region) |
 | 8093 (TB-7) | TLS 1.3 only | Server certificate of the server CA, which the CRDs name; no client credential, since the API server presents none by default | |
-| Relay (TB-13) | mTLS, TLS 1.3 only | Relay certificate | Planned (M4) |
+| 8092 from a regional Ruralz Control (TB-13) | mTLS, TLS 1.3 only | Peer certificates both ways. The relay's has the role `relay` and a server ID on record. The replica's chains to the peer CA, is good for a server, and names one replica that the relay does not know as removed; the relay does not compare the name that it dialed ([Regional relays](#regional-relays)) | Planned (M4: Multi-region) |
 | 8090 (TB-6) | TLS 1.3 by default | Sessions or API tokens | |
 
 TLS 1.2 suites are fixed to ECDHE with AES-GCM or ChaCha20-Poly1305. Go 1.26 enables hybrid post-quantum key exchange by default ([source](https://go.dev/doc/go1.26)). 0-RTT is off, since early data can be replayed.
 
 ### Mutual TLS
 
-A listener requests an unverified client certificate when any of its Routes attaches `auth.mtls`. A Hot Reload changing this mode sends GOAWAY, closes idle connections and sets `Connection: close` on busy HTTP/1.1 ones; an `auth.mtls` Route reached over a connection that requested none, coalesced HTTP/2 or HTTP/3 and cleartext included, returns 421. The Filter verifies the chain against its own anchors, caching per connection, Policy and snapshot while the chain stays valid, so a CA removed by a swap or a rotation stops matching at once and a certificate that expires on an open connection is refused. Values such as `source.clientCertSubject` stay null unless the Route's own `auth.mtls` verified them ([fields](#basic-and-mtls-schemas)).
+A listener requests an unverified client certificate when any of its Routes attaches `auth.mtls`, and an `mqtts` listener, Planned (M4: Event ingress), when its `mqtt.authentication` names such a Policy. A Hot Reload changing this mode sends GOAWAY, closes idle connections and sets `Connection: close` on busy HTTP/1.1 ones; an `auth.mtls` Route reached over a connection that requested none, coalesced HTTP/2 or HTTP/3 and cleartext included, returns 421. The Filter verifies the chain against its own anchors, caching per connection, Policy and snapshot while the chain stays valid, so a CA removed by a swap or a rotation stops matching at once and a certificate that expires on an open connection is refused. Values such as `source.clientCertSubject` stay null unless the Route's own `auth.mtls` verified them ([fields](#basic-and-mtls-schemas)).
 
 ### Certificate rotation
 
 Listener and upstream certificates from `file` or `kubernetes` rotate by watch without a Rollout, keeping the last value on failure (`ruralz_config_secret_rotation_failures_total`). Enrollment certificates (30 days, target) and Ruralz Control certificates renew at two thirds; signing keys arrive in a root-signed `TrustUpdate` before use ([Control plane and GitOps](04-control-plane-and-gitops.md#revision-signing-and-verification)).
+
+A rotated `caCertificate`, `clientCertificate` or `clientKey` of an Upstream reaches new connections alone: an open one keeps the certificates that both sides checked in its handshake. The client of a message broker keeps its connections for good, so for a `kafka`, `nats` or `mqtt` Upstream each of the three opens a new one beside the old one, as a rotated secret of `messaging.credentials` does ([Signing in to brokers](07-multi-protocol.md#signing-in-to-brokers)). A client certificate and its key that rotate one after the other count once, when they fit each other.
 
 ### HTTP/3
 
@@ -161,6 +168,8 @@ A `when` that errors makes a closed Policy run ([Configuration model](02-configu
 | `auth.api-key` | SHA-256 of the key in `config.header`, looked up by digest; a missing or empty value is RZ-AUTH-001 | `credentials.apiKeys` | |
 | `auth.basic` | PBKDF2 behind the [throttle](#pre-authentication-throttling) | `credentials.basic` by username ([proposed](#basic-and-mtls-schemas)) | |
 | `auth.mtls` | Chain to `config.caCertificate`, `config.subjects`, `config.crl` | Optional `credentials.certificates` by subject or URI SAN ([proposed](#basic-and-mtls-schemas)) | |
+
+On an `mqtt` or `mqtts` listener, Planned (M4: Event ingress), the four types decide on a connection, once, when a device opens it ([Credentials of a device](#credentials-of-a-device)). A `when` that skips the Policy refuses the connection, by rule 1. The messages of the connection have the identity that it found, and prove nothing again ([MQTT listeners](07-multi-protocol.md#mqtt-listeners)).
 
 ### JWT and OIDC
 
@@ -267,6 +276,38 @@ spec:
   upstreams: [{name: orders}]
 ```
 
+### Credentials of a page that opens a WebSocket
+
+The script of a page cannot set a header field on a WebSocket, so it has no `Authorization` to send. It can send its credential as one more subprotocol instead ([source](https://websockets.spec.whatwg.org/#dom-websocket-websocket)):
+
+```js
+new WebSocket("wss://api.shop.example/v1/live", ["chat.v2", "ruralz.credential." + base64url(token)]);
+```
+
+- **The value** is base64url, without padding, of what the Policy reads: the token for `auth.jwt`, the key for `auth.api-key`, and `<username>:<password>` for `auth.basic`.
+- **When it counts.** On a WebSocket handshake that has nothing in the field where the Policy looks, `Authorization` or `config.header`. The Policy then decides on it as on that field, by the same rules, limits and codes. Beside a field it is not read.
+- **It stays here.** The Node takes every such entry out of `Sec-WebSocket-Protocol` before it matches the Route, in any case of the prefix, and out of any other request that has one. So no `match.when`, Policy, Plugin, log, `/tap` event or Upstream sees it, whichever Policy runs, and no 101 names it.
+- **Refusals.** Two such entries, one without a value and one that is not base64url are 401 RZ-AUTH-002 where a Policy would read them.
+- **One more subprotocol.** A browser ends a connection whose 101 names none of the subprotocols that the page offered ([source](https://websockets.spec.whatwg.org/#websocket-opening-handshake)). So the page offers another one beside its credential, which the Upstream selects, or the Node on a [shared connection](07-multi-protocol.md#shared-connections) and for [GraphQL operations](07-multi-protocol.md#operations-of-a-session).
+- **Other origins.** The rules for [pages of other origins](07-multi-protocol.md#pages-of-other-origins) hold as before. The entry is no credential in their sense, since a browser never adds it by itself: only a page that has it can send it.
+- **Length.** It counts in `limits.maxRequestHeaderBytes` as the field does, and a token is a third longer in it.
+
+### Credentials of a device
+
+The CONNECT of MQTT has a user name and a password, and no header fields. On an `mqtt` or `mqtts` listener, Planned (M4: Event ingress), three types therefore read these, whatever place their `config` names for HTTP. `auth.mtls` decides on the client certificate and reads neither.
+
+| A device sends | `auth.jwt` and `auth.api-key` | `auth.basic` |
+|---|---|---|
+| A password | It is the token or the key, alone, without the name of a scheme, by the same rules, limits and codes as in a field | Beside a user name it is the password, behind the same [throttle](#pre-authentication-throttling). Without one, or with an empty one, the credential is missing: RZ-AUTH-001 |
+| No password, or an empty one | RZ-AUTH-001 | RZ-AUTH-001 |
+| A password that is no UTF-8 | Its bytes count as they are, so a key can match, and a token never does: RZ-AUTH-002 | Its bytes count as they are |
+| A user name | Nobody reads it | It is the username of `credentials.basic`, byte for byte |
+| A user name with a colon | Nobody reads it | RZ-AUTH-002, before any hash. No username has a colon ([source](https://www.rfc-editor.org/rfc/rfc7617.html#section-2)), and the two never stand for another username and another password |
+
+- **It stays here.** No `when`, log, `/tap` event, Plugin, other Policy or Upstream sees a user name or a password, neither at the sign-in nor with a message.
+- **What the Node keeps.** As long as the connection is open, it knows the algorithm, the `kid` and the claims of the token, the digest of the API key, the username with the digest of its hash, or the certificate chain, and no token, key or password. By these it looks at the credential again ([What a Node enforces](#what-a-node-enforces)).
+- **The Client Identifier is no credential.** It is what the device says of itself, and no sign-in checks it, so a device can give that of another one. Its messages have it in [`ruralz-client-id`](07-multi-protocol.md#mqtt-listeners), for Policies and the Upstream, and no client of HTTP can [send that field](07-multi-protocol.md#a-message-as-a-request). Who signed in is `consumer` and `auth`. A Policy that decides by the identifier MUST know that an earlier one binds it to these, such as an `authz.cel` Policy that compares it with `auth.claims.sub` or `consumer.name`.
+
 ### Upstream authentication
 
 `auth.upstream-oauth2` obtains a token and sends `Authorization: Bearer` on every leg attempt; `config.grantType` says how. `client-credentials`, the default, runs the client credentials grant with `client_secret_basic`; `jwt-bearer`, `metadata-server` and `token-exchange` obtain Google Cloud tokens (below). A token lives for `expires_in`, or 5 minutes when absent, as for every ID token and impersonated access token, counted from sending the request. It is refreshed in the background at two thirds of its lifetime (target); a failed refresh keeps it serving and retries at two thirds of the remaining lifetime. A miss runs one single-flight fetch per Policy and Node, which each request waits for within its own deadline, and the fetch within a 2 s `timeout` (target); failure is 401 RZ-AUTH-020. Fetches of one Policy start at least 1 s apart, and a miss within that time after a failed fetch fails at once. A response must be a JSON object of at most 64 KiB with a Bearer token, or with the ID token the source issues; the metadata server's identity endpoint answers with the ID token alone.
@@ -278,6 +319,8 @@ Signing replaces `Authorization`, `X-Amz-Date`, `X-Amz-Security-Token` and `X-Am
 The handshake of a [shared WebSocket connection](07-multi-protocol.md#shared-connections) is one leg attempt. Its credentials, a client certificate toward the Upstream included, stand for the sessions of all clients on it until it closes. A gRPC call is signed as it goes out, the bytes that gRPC puts before a message included, also where a transcoded request became the call ([The leg to a grpc Upstream](07-multi-protocol.md#the-leg-to-a-grpc-upstream)).
 
 An `ai` Upstream takes no `auth.upstream-*` Policy (RZ-CFG-057): an `AIProvider` of `dialect: bedrock` signs with its own `credentials.sigv4`, through the same signer, hook and credential sources, for the service `bedrock` and always over the body. One of any other dialect may hold `credentials.oauth2`, with the `config` fields of `auth.upstream-oauth2` and its token lifetimes, refresh and fetch rules; the Node keeps one token per provider. Credentials it cannot obtain fail that candidate's attempt with RZ-AUTH-020, not the request ([Credentials and trust boundaries](06-ai-llm-gateway.md#credentials-and-trust-boundaries)). Their age and their failed fetches are in the [AI metrics](10-observability.md#ai-metrics), by `provider` instead of `policy`.
+
+A `kafka`, `nats` or `mqtt` Upstream takes no `auth.upstream-*` Policy either (RZ-CFG-064): `messaging.credentials` signs the Node in to its brokers. Its `oauth2` and `sigv4` have the fields of these two types and their token lifetimes, refresh and fetch rules, and a credential that the Node cannot obtain keeps it from connecting ([Signing in to brokers](07-multi-protocol.md#signing-in-to-brokers)). The SASL `extensions` of this `oauth2` are its own: neither `auth.upstream-oauth2` nor the `credentials.oauth2` of an `AIProvider` has them. Each sign-in takes the newest token or keys, so a refresh opens no connection.
 
 `config.credentials` selects the source of the credentials a Node signs with:
 
@@ -385,6 +428,38 @@ spec:
 ```
 
 An `authz.cel` rule runs once per request: in `onRequestBody` when it reads `request.body`, which makes the body a gate, else in `onRequestHeaders`. `true` admits; `false` denies with 403 RZ-AUTH-010; a runtime error, the cost limit included, is 403 RZ-AUTH-015; each decision counts in `ruralz_auth_decisions_total`. Before a body rule runs, a decoded body over its cap is 413 RZ-RT-003 and a spent buffer budget 503 RZ-RT-004, neither a decision. An empty body and one without a JSON media type read as null. A body that has a JSON media type and is not strict JSON never does: the Route refuses a client's with 400 RZ-RT-028 before any Policy runs ([Transform Policies](03-data-plane.md#transform-policies)), and over one that an earlier Policy wrote the rule cannot decide, 403 RZ-AUTH-015. An empty `rule` is RZ-CFG-005.
+
+### A tenant of one Region
+
+An expression reads the Region of the Node that evaluates it as `region`, its `RURALZ_REGION` ([Variables](02-configuration-model.md#variables)). The Nodes of all Regions can therefore run one Revision and still serve a tenant in its own Region alone, wherever DNS or an old address takes its clients. Here a label of the Consumer names that Region, and the Policy is attached where the Consumer is known, beside the Policy that authenticates it:
+
+```yaml
+apiVersion: ruralz/v1beta1
+kind: Consumer
+metadata:
+  name: tenant-initech
+  labels: {home-region: eu-west-1}     # the RURALZ_REGION of the Nodes that serve it
+spec:
+  credentials:
+    apiKeys:
+      - name: primary
+        hash: "sha256:91f1d509bdaccf6b925cd97105f8a65f8b9c271a4e59add9ea6f99d708ed1338"
+---
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata: {name: authz-home-region}
+spec:
+  type: authz.cel
+  config:
+    rule: '!("home-region" in consumer.labels) || consumer.labels["home-region"] == region'
+```
+
+| Consumer | Node of that Region | Node of another Region | Node without a Region |
+|---|---|---|---|
+| With the label | Admitted | 403 RZ-AUTH-010 | 403 RZ-AUTH-010 |
+| Without it | Admitted | Admitted | Admitted |
+
+`region` is empty on a Node whose `RURALZ_REGION` is unset. No label equals it, so this rule refuses a tenant with a home Region there too. A rule SHOULD therefore name the Region that it admits: `region != "us-east-1"` refuses nobody on a Node without one. Where the token of a tenant has a claim for its Region, the rule is `auth.claims.region == region`. A request without a Consumer leaves the rule undecided, which refuses it too (403 RZ-AUTH-015). Authorization runs before admission, so a refused request counts in no Quota and no Rate Limit of the tenant ([Regional versus global quotas](11-scalability-and-distributed-state.md#regional-versus-global-quotas)).
 
 ### OPA and Cedar schemas
 
@@ -525,6 +600,8 @@ For both, a `deny` match refuses; otherwise a non-empty `allow` refuses every ad
 
 The forwarding fields of a trusted proxy also say which scheme and host the client used: `proto` and `host` of the `Forwarded` element that gave `source.ip`, else the first value of `X-Forwarded-Proto` and of `X-Forwarded-Host`. They decide which pages are of the Node's own origin where a `cors` Policy or the Node itself judges a WebSocket handshake ([Pages of other origins](07-multi-protocol.md#pages-of-other-origins)), and a tool call of an `ai.mcp` Policy carries the scheme on in `X-Forwarded-Proto` ([Internal requests](03-data-plane.md#upstream-layer)).
 
+The request of a [message](07-multi-protocol.md#a-message-as-a-request), Planned (M4: Event ingress), takes no forwarding field from the message, since anybody who may write to the topic could have set it. `source.ip` of a device's message is the peer of its connection, with the address that `proxyProtocol` gives, and `trustedProxies` changes nothing in it. Toward the Upstream `X-Forwarded-For` has this address and `X-Forwarded-Proto` is `mqtt` or `mqtts`; there is no `X-Forwarded-Host`, since a device asks for no host. The message of an event source came from no client, so its request has none of these fields. One that a Policy of the Route has written goes no further either, and one of an Upstream-scope Policy does, as on every request.
+
 ## Consumers and tiers
 
 A `Consumer` is a Bundle caller identity with credentials, a Tier, Quotas and tags ([Configuration model](02-configuration-model.md#consumer)); authentication binds at most one, readable as `consumer`.
@@ -583,7 +660,7 @@ Components MUST follow rules 1 to 9.
 3. An unresolvable reference is RZ-CFG-026: the Node rejects the Revision (a NACK in Control mode) and keeps its active one.
 4. After a cold start, `/readyz` waits for every reference, so TLS keys and the State Store URL SHOULD use `file` or `env`. Nodes persist no resolved secret (OQ-configuration-model-15), and cloud secret managers are reached through `vault` (OQ-configuration-model-5).
 5. A `file` reference resolves only when its path, before and after resolving symlinks, lies under `RURALZ_SECRET_ROOT`, default `/etc/ruralz`, `env` only for `RURALZ_STATE_STORE_URL` and `RURALZ_SECRET_*`, and `vault` only under a `RURALZ_VAULT_ALLOWED_PREFIXES` prefix and never with an `auth`, `sys`, `identity` or `cubbyhole` segment, which names Vault's own mounts, holding the Node's token and Vault's configuration, wherever a Vault Enterprise namespace prefix puts them; a violation is RZ-CFG-026, as is, on Unix, a `file` secret writable by group or others, whatever its owner. A Node refuses to start if the root contains `${RURALZ_DATA_DIR}`, `RURALZ_ADMIN_TLS_DIR`, an admin token file, the `RURALZ_ENROLLMENT_TOKEN_FILE` file, the `RURALZ_REGISTRY_AUTH_FILE` file, the MAC key file or a file a `RURALZ_VAULT_*` setting names, so no `secretRef` reads the Node's own credentials.
-6. Every Node connection for the Bundle (`jwksUrl`, `tokenUrl`, the metadata server and IAM Service Account Credentials API of `auth.upstream-oauth2` and `AIProvider` `credentials.oauth2`, AWS STS and IMDSv2 of `auth.upstream-sigv4` and `AIProvider` `credentials.sigv4`, `baseUrl`, Endpoints, discovery results) refuses 0.0.0.0/8, ::/128, 127.0.0.0/8, ::1, 169.254.0.0/16, fe80::/10 and fd00:ec2::254, IPv4-mapped and NAT64 forms included, at connect time and on each redirect hop, unless `RURALZ_FETCH_ALLOW`, comma-separated addresses and CIDRs (an unparsable entry refuses start), holds them. It never follows `https` to `http` or a `tokenUrl` redirect, and ignores proxy variables unless the list holds `env-proxy`.
+6. Every Node connection for the Bundle (`jwksUrl`, `tokenUrl`, the metadata server and IAM Service Account Credentials API of `auth.upstream-oauth2` and the `credentials.oauth2` of an `AIProvider` or of `messaging`, AWS STS and IMDSv2 of `auth.upstream-sigv4` and the `credentials.sigv4` of either, `baseUrl`, Endpoints, discovery results, the further brokers that a message broker names) refuses 0.0.0.0/8, ::/128, 127.0.0.0/8, ::1, 169.254.0.0/16, fe80::/10 and fd00:ec2::254, IPv4-mapped and NAT64 forms included, at connect time and on each redirect hop, unless `RURALZ_FETCH_ALLOW`, comma-separated addresses and CIDRs (an unparsable entry refuses start), holds them. It never follows `https` to `http` or a `tokenUrl` redirect, and ignores proxy variables unless the list holds `env-proxy`.
 7. Adding a `secretRef` or changing a secret's destination has diff impact `security`.
 8. Each `secretRef` use has one static destination, and a reference with two is RZ-CFG-041 in every binary ([Secret-to-destination binding](02-configuration-model.md#secret-to-destination-binding)); the State Store dialer dials only its URL's hosts and the servers their cluster or sentinels announce, the State Store's own members, which promotions and new shards add without a Revision.
 9. With `RURALZ_STATE_STORE_MAC_KEY_FILE` set (an absolute path outside the secret root to a regular file owned by the effective user or root, with no group or other permission bits, except that a process of another user may read a file root owns through its group, as the kubelet mounts a Secret under a pod's `fsGroup`; read at start), every opaque entry Nodes share through the State Store, a Response Cache entry or a Semantic Cache entry, carries an HMAC-SHA-256 tag over key, field and value; a missing or wrong tag reads as a miss. Every stored entry records whether it carries a tag, so a Node without the key reads a tagged entry as a miss too, and a Cell's keyed and key-less Nodes never serve each other's entries. The key MUST hold at least 32 bytes after one final LF or CR LF is removed; generate it as text, such as `openssl rand -hex 32`, since a binary key ending in 0x0A loses that byte. Counters carry no tag, as State Store scripts cannot compute one; a new key turns entries into misses. The same key tags the stored provider IDs that a Node returns to a caller, so a new key also refuses the IDs returned before it, and without a key such IDs are refused ([Shared provider accounts](06-ai-llm-gateway.md#shared-provider-accounts)).
@@ -628,9 +705,10 @@ These controls are always on ([System overview](01-system-overview.md#design-pri
 | Header floods | 256 field lines (target), RZ-RT-002, counted after the parse `maxRequestHeaderBytes` bounds, pseudo-header fields excluded and a joined `Cookie` as one; past 500 header values, the default of its `Server.MaxHeaderValueCount`, `net/http` stops the parse with a plain 431 ([source](https://go.dev/doc/go1.27)) (OQ-security-and-identity-20) |
 | Slow clients | Header-read and idle timeouts (OQ-security-and-identity-17); bounds of what the Node and the kernel hold for a client that takes nothing, or that sends what nobody reads ([Bounded resources](03-data-plane.md#bounded-resources)) |
 | Request smuggling | Conflicting framing never forwarded, 400 RZ-RT-017 when the handler detects it ([Data plane](03-data-plane.md#listeners-and-protocols)); hop-by-hop headers removed |
+| Forged fields of a message | `ruralz-topic`, `ruralz-client-id` and the other fields that the Node writes into the request of a message leave every other request before routing, from the header section and the trailer section ([A message as a request](07-multi-protocol.md#a-message-as-a-request)) |
 | Values that an authorization engine would take long for | 403 RZ-AUTH-015, before OPA or Cedar computes with them, or once the built-ins of a Rego policy have used up their budget ([OPA and Cedar schemas](#opa-and-cedar-schemas)) |
 | Path confusion | One normalized path for Router, CEL, `authz.*` and upstream; only a later `transform.request` `set[]` entry with target `path` rewrites it, under the same hardening, a result it refuses being the Policy's cannot decide ([Transform Policies](03-data-plane.md#transform-policies)). `%00`, raw or encoded backslashes and other encoded control bytes are 400 RZ-RT-017; `net/http` refuses a raw control byte or an invalid escape before any handler, with a plain 400 on HTTP/1.1 and `RST_STREAM` `PROTOCOL_ERROR` on HTTP/2 ([Data plane](03-data-plane.md#router)) |
-| Credential forwarding | `auth.api-key` and `auth.basic` strip their credential; `auth.jwt` forwards it |
+| Credential forwarding | `auth.api-key` and `auth.basic` strip their credential; `auth.jwt` forwards it, but not one that came [as a subprotocol](#credentials-of-a-page-that-opens-a-websocket) |
 | Credentials of a tool call | The request the Node makes for a tool of an `ai.mcp` Policy carries the caller's `Authorization` and `auth.api-key` field for the target Route's Policies alone, and no leg of it sends them, whatever those Policies are, `auth.jwt` included: an MCP server must not pass the token it received through to an upstream API ([source](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/security-considerations)). A field a Policy writes itself goes out ([MCP Server](06-ai-llm-gateway.md#mcp-server)) |
 | gRPC | The auth Policies decide on the header section, before the Node reads or decompresses a byte of a message and before the client learns whether a method exists ([Libraries and pass-through](07-multi-protocol.md#libraries-and-pass-through)) |
 | Browser protections | `cors`; security headers in a non-overridable Gateway `headers` Policy |
@@ -673,7 +751,7 @@ Ruralz Control delivers one signed revocation list to every Node of a Cluster ov
 | An operator session or token | Raft-replicated set | 1 s or less on connected replicas (target) |
 | A Plugin publisher | Trust policy change; RZ-CFG-033 | Next activation |
 
-- **Integrity.** The leader signs each entry with a monotonic sequence, and a high-water mark (sequence, Cluster, `storeEpoch`, issue time) every 10 s (target) and on each entry; followers and relays forward both unchanged. A Node acknowledges each update it took whole with an `Ack` it signs with its enrollment key, so no relay or replica can forge one. A gap, or a mark older than 30 s with clocks within 5 s (target), is the degraded state `revocation_sequence_gap`.
+- **Integrity.** The leader signs each entry with a monotonic sequence, and a high-water mark (sequence, Cluster, `storeEpoch`, issue time) every 10 s (target) and on each entry; followers and relays forward both unchanged. A Node acknowledges each update it took whole with an `Ack` it signs with its enrollment key, which the replica at the other end of the stream verifies. Of a regional relay the leader wants the signed `Ack` itself, so no relay can forge one. A gap, or a mark older than 30 s with clocks within 5 s (target), is the degraded state `revocation_sequence_gap`.
 - **API keys.** A Revision holding a revoked hash, or declaring a revoked `auth.basic` username, reaches only Nodes reporting a covering sequence. Ruralz Control keeps the last 10 `complete` Revisions per Cluster (target) as rollback targets; once the removing Revision is `complete`, it tombstones each older target holding the hash, so a rollback or revert to one is refused with RZ-CP-023, and it collects the entry when no Node reports such a digest ([Collection](#collection-of-entries)).
 - **Expiry.** A `jti` entry MUST carry the token's `exp`, capped at the maximum lifetime, and expires then; a cut-off expires after that lifetime and meanwhile refuses the subject's tokens without `iat`. Each refuses for 60 s longer, the clock skew `auth.jwt` allows.
 - **Keys.** A `kid` entry never expires on its own, because a leaked key keeps minting fresh tokens. Nodes refuse to load a revoked (issuer, `kid`) from any JWKS fetch and report whether the issuer still serves it; while any Node sees it served, the Cluster is degraded and alerts. An operator MAY remove the entry; Ruralz Control collects it only after no Node has seen the key in that issuer's JWKS for the 6-hour key clamp plus the maximum lifetime, 30 hours (target). Both emit `credential.revoked`.
@@ -727,7 +805,7 @@ Ruralz Control replaces an entry once its work is done, audited as `credential.r
 | Entry | Collected |
 |---|---|
 | `jwt`, `subject`, `certificate` | A minute after it ends (target); a `jwt` entry that names its `subject` also once a cut-off of that subject refuses its token |
-| `key` | After the 30 hours above, all through which Nodes could see the key: they start again when the Cluster has no connected Node, and when a replica that holds Control Streams, the leader included, comes or goes |
+| `key` | After the 30 hours above, all through which Nodes could see the key: they start again when the Cluster has no connected Node, when a replica that holds Control Streams, the leader included, or a regional relay of the Cluster comes or goes, and as long as a connected Node has not acknowledged the entry for more than a minute (target) |
 | `api-key` | An hour after it was added at the earliest (target), once the Cluster's last `complete` Revision does not hold the hash and no other Revision that can still reach a Node does |
 | `basic` | As `api-key`, but no Revision is tombstoned for it: the entry stays while a rollback target declares the user |
 
@@ -746,6 +824,13 @@ A Node enforces every entry that verifies, also behind a gap. It cannot show tha
 3. The Node has been behind its mark for 30 s (target).
 
 Within a `storeEpoch` a mark lowers neither the issue time nor the sequence in force: a replayed older one changes nothing, and the one in force goes on aging. A mark of a later `storeEpoch` begins the feed anew, while the entries held stay enforced until the new feed is complete; one of an earlier `storeEpoch` is refused. `revocationSeq` also falls when an anchor set drops the key that signed entries the Node holds, which stay enforced until Ruralz Control sends them signed anew.
+
+The connection of a device, Planned (M4: Event ingress), stays signed in only as long as its Policy would still take the credential for the same Consumer. The Node looks at that again with each packet of the device, every second (target) while a message of it waits, and right before a message or its Will Message runs, without a second look at a signature or a password hash. It ends the connection ([MQTT listeners](07-multi-protocol.md#mqtt-listeners)) when
+
+- the list has the credential: the token by its `jti`, subject and `iat` or key, the API key, the username or the certificate;
+- a rotation took the credential away: the secret of the Consumer holds another API key, or the certificate chain does not stand any more under the `caCertificate` and the `crl` that `auth.mtls` has by then, for which the chain is verified once after each rotation;
+- the issuer serves the key no more that signed the token, which the Node sees as it fetches the JWKS again. An issuer whose JWKS the Node cannot fetch ends no connection;
+- a new Revision took it away, such as an API key that its Consumer has no more, or a username with another hash, or binds it to another Consumer.
 
 A `key` entry takes the key out of the JWKS cache and has the Node fetch the JWKS again at once, honoring `Retry-After`. The key's tokens are refused with RZ-AUTH-004 until the key left the cache and with RZ-AUTH-005 afterwards, since they then name no key the Node holds. A JWKS whose keys are all revoked counts as a failed fetch. Once the entry ends, the Node fetches the JWKS again at once and takes the key back.
 
@@ -783,16 +868,16 @@ Plugins are a Node's only third-party code, so the sandbox is the whole TB-2 def
 
 | Control | Design |
 |---|---|
-| Isolation | wazero; the host is reachable only through Plugin ABI v1 Host Functions |
-| Capabilities | Deny by default; RZ-CFG-028 for requests beyond `Plugin.spec.capabilities` |
+| Isolation | wazero; the host is reachable only through the Host Functions of Plugin ABI v1 or those that the [proxy-wasm adapter](05-wasm-plugin-system.md#proxy-wasm-adapter) serves |
+| Capabilities | Deny by default; RZ-CFG-050 for imports that request more than `Plugin.spec.capabilities`, and `RZ-PLG-006` for a call of a proxy-wasm filter beyond them |
 | Credential headers | Hidden unless a separate, flagged credential Capability is granted |
 | Memory | `limits.memoryBytes` held by each instance's memory allocator, which refuses a grow past it, since wazero's page limit defaults to 4 GiB ([source](https://github.com/wazero/wazero/blob/main/config.go)); `limits.maxPluginMemoryBytes` caps the Node |
 | CPU time | Context deadlines, since wazero has no fuel metering ([source](https://github.com/wazero/wazero/issues/422)) |
 | Supply chain | Digest-pinned `image`, Sigstore `enforce`, flagged Capability diffs |
 | Failure | Traps fail the Policy (`RZ-PLG`); auth and authz classes closed only |
-| Secrets and network | Keys stay in the host: a Plugin signs, verifies and computes HMACs through handle-based crypto Host Functions, so key bytes never enter guest memory, and Node-resolved secret `config` fields, for other secrets, reach only `rz_configure` ([Host Function table](05-wasm-plugin-system.md#host-function-table)); no literal keys in `config`; no outbound calls (OQ-wasm-plugin-system-5) |
+| Secrets and network | Keys stay in the host: a Plugin signs, verifies and computes HMACs through handle-based crypto Host Functions, so key bytes never enter guest memory, and Node-resolved secret `config` fields, for other secrets, reach only `rz_configure`, or the [start](05-wasm-plugin-system.md#start) of a proxy-wasm filter ([Host Function table](05-wasm-plugin-system.md#host-function-table)); no literal keys in `config`; no outbound calls (OQ-wasm-plugin-system-5) |
 
-An instance serves one call at a time, shares no memory across pools and is recycled after 100,000 calls (target); Plugins MUST NOT keep request data in globals (OQ-wasm-plugin-system-18). Unpatched sandbox escapes older than 30 days stay at zero (target) (SM-13).
+An instance serves one call at a time, shares no memory across pools and is recycled after 100,000 calls (target); Plugins MUST NOT keep request data in globals (OQ-wasm-plugin-system-18). One of a proxy-wasm filter has the contexts of many requests in its memory, which the filter itself keeps apart ([Threat model](05-wasm-plugin-system.md#threat-model)). Unpatched sandbox escapes older than 30 days stay at zero (target) (SM-13).
 
 ## Control plane security
 
@@ -816,6 +901,48 @@ Tokens, the `Enroll` lockout and certificates follow [Enrollment and mTLS](04-co
 ### Backups
 
 A backup holds all the Control Store does: hashes of passwords and API tokens, sealed TOTP secrets, CA keys, the audit log and every Revision. It leaves Ruralz Control only encrypted to operator public keys whose private halves stay offline and signed by the online key, its CA and online keys wrapped once more under the key-encryption key ([Backup, restore and `postgres`](04-control-plane-and-gitops.md#backup-restore-and-postgres)). The recipients come from process configuration, never from a request, so a stolen `admin` credential downloads a file it cannot read, and each download is audited. A restore drops every session, API token and unredeemed token, needs an anchor set the offline root signed, and accepts earlier Node certificates only beside a signed Node revocation list.
+
+### The database of a Control Store
+
+With `controlStore.driver: postgres`, Planned (M4: Multi-region), the records of a deployment stand in a [database](04-control-plane-and-gitops.md#control-store-in-postgresql) that somebody else may administer. What the connection string opens, whoever administers the server opens too, and who has a standby, a dump or the write-ahead log reads as much:
+
+| What the tables hold | Whoever reads them | Whoever writes into them |
+|---|---|---|
+| Records: Revisions, definitions, accounts, role bindings, Nodes, the audit log | Learns them, as from an opened [backup](#backups). Passwords, tokens and sessions stand there as hashes | Changes, adds and removes them, as in any store. The digest over the log shows a log that went back or that was cut; it is no signature, so an entry that somebody appends with the right digest counts, and it can make them an `admin` |
+| Keys: the online key, the CA keys, the secrets of TOTP | Gets none: each is sealed under the key-encryption key for its purpose and its ID, and that key never reaches the database | Cannot put in one that opens, nor one key in the place of another. An earlier one of the same purpose and ID opens again, as it does from a backup |
+| [Letters](04-control-plane-and-gitops.md#letters-between-the-replicas) between the replicas, with the credential of a forwarded caller and the material of a Node | Learns which replica writes to which, when and how much | Delays and drops them, which costs the sender a wait, and never speaks for a replica: one that is changed, made up, sent again or from another deployment is dropped |
+
+So the connection string is worth as much as an `admin` account. Keep its file like that of the key-encryption key, give its user no other purpose, and let nobody else write into the schema. A Node takes no Revision that the online key did not sign, whatever the tables say, and no online key that the offline trust root did not. Whoever writes into the tables can still have Ruralz Control sign for them, as an `admin` can, so export the [audit log](#audit-log): the entries outside the database show what was changed in it.
+
+### Regional relays
+
+A regional Ruralz Control, Planned (M4: Multi-region), stands in another Region, so it holds nothing that decides: no signing key, no key of a CA, no key-encryption key, and nothing of a Cluster that it does not serve ([What a relay sees](04-control-plane-and-gitops.md#what-a-relay-sees)). What it says about Nodes the leader checks against the record of the relay and, where a Node can sign, against the signature of that Node ([What the leader takes from a relay](04-control-plane-and-gitops.md#what-the-leader-takes-from-a-relay)). So a relay that somebody took over (T17) is worth this much:
+
+| It can | It cannot |
+|---|---|
+| Withhold Revisions, revocations and anchor sets from its Nodes, which the age of the [signed mark](#the-signed-feed) shows, and refuse them, so that they enroll again or go to their second address | Have a Node run a Revision, a Plugin or an anchor set that the deployment did not sign, or sign anything for the deployment |
+| Give a Node that has no Revision an earlier one, which was signed for its Cluster | Take a Node back behind an assignment, an anchor set or a revocation that it has |
+| See the Revisions of its Clusters' Environments with the key hashes in them, the records of its Clusters' Nodes, and what these Nodes report | See a key, a credential of an operator, a user, an audit entry, or anything of another Cluster |
+| Say of the Nodes of its Clusters that they are well or not, and what they run: a Rollout goes on or stops by that, a stream of such a Node elsewhere ends, and a revocation entry of these Clusters may be [collected](#collection-of-entries) too early | Say anything of a Node of another Cluster, or speak for another relay or for a replica |
+| Enroll Nodes of its Clusters for keys of its own: with an Enrollment token that a Node shows it, which that uses up, and with the name of a service account that the leader's own `enrollment.serviceAccounts[]` admits | Move a Node to another key, or end the certificate that it uses: a renewal needs the signature of the Node, and a repeated `Enroll` gets the certificate of the first one |
+| Conceal that a Node lost revocations that it once acknowledged | Forge the `Ack` of a revocation: the leader verifies the signature of the Node |
+
+Once the relay is removed, the replicas refuse it on 8092 and its open connections end within a second (target). Its 8091 certificate stays good for a Node until it ends, after 90 days at most (target), so its address has to leave what the Nodes dial. The [runbook](../operations/04-high-availability-and-disaster-recovery.md#a-relay-is-compromised) has the steps. A rise of `ruralz_control_feed_dropped_total` is a sign of such a relay. Its other causes are worth finding too: a service account that only the settings of the relay admit, a Node before 0.6.0, which does not sign its renewals, a clock that is more than an hour ahead, and a Cluster that the relay just lost.
+
+To take a Cluster from the [record of a relay](04-control-plane-and-gitops.md#the-clusters-of-a-relay) is no answer to one that somebody took over. The leader takes nothing more for that Cluster from it, and the relay gets nothing new of it. But it has what it had until then, and its 8091 certificate of that time names the Cluster until it ends. So such a relay has to be removed, and its address has to leave what the Nodes dial.
+
+Whom a relay itself [takes its state from](04-control-plane-and-gitops.md#who-answers-a-relay) stands in certificates alone. The name that it dials on 8092 adds nothing to that: any replica of the deployment may serve any relay, and that it is a replica, and which one, is the URI SAN that the peer CA signed. So the address may be that of a load balancer, as long as this passes TCP through: one that ends TLS holds no key of a replica, and the relay refuses it. Replicas that dial each other check the advertised name as well, since each of them wants one certain replica.
+
+A replica that the deployment removed while a relay was cut off is still a replica for that relay (T25). Who holds its key and sits at an address that the relay dials can feed it a state of their own making, until another replica answers the relay first or that certificate ends:
+
+| Such a state can | It cannot |
+|---|---|
+| Keep new Revisions, revocations and anchor sets from the Nodes behind the relay; the age of the [signed mark](#the-signed-feed) shows that | Have a Node run a Revision, a Plugin or an anchor set that the deployment did not sign |
+| Give a Node that has no Revision an earlier one, which was signed for its Cluster | Take a Node back behind an assignment, an anchor set or a revocation that it has |
+| Have Nodes enroll again, and give the Bundles that the relay holds to a stranger, as a Node that another Node CA vouches for | Give away what the relay does not have: a key, a credential, or a record of a Cluster that it does not serve |
+| Name the other replicas as removed, or a position that no replica reached, so that the relay refuses all of them from then on | Undo what an operator does about it: a relay that is removed and joined anew begins with nothing |
+
+The sign of it is a relay whose reports do not reach the leader, for which `RuralzControlRelaySilent` [alerts](10-observability.md#alert-rules). When a replica is removed because somebody may have its key, and a relay was cut off at that time, remove that relay and [join it anew](../operations/04-high-availability-and-disaster-recovery.md#a-relay-is-lost).
 
 ### Signed Revisions and Plugin artifacts
 
@@ -872,11 +999,19 @@ Ports 9901 and 9902 bind all interfaces for kubelet probes, 9901 binding loopbac
 
 A token file is a regular file holding 22 to 4,096 RFC 6750 `b64token` characters after trimming trailing whitespace; any other token file, or a TLS directory without `tls.crt` or `tls.key`, refuses start (exit 2). Token files, unlike the TLS directory, are re-read on change: rotation needs no restart, an invalid file keeps the last valid token, and removing one revokes its token until a valid file returns.
 
-Bearer tokens are compared in constant time over SHA-256 digests and accepted only over TLS or from a loopback peer; without the operator token, `/tap`, `/config/dump` and `/debug/*` are off. Failures are 401 problem documents with RZ-AUTH-001 (no credential) or RZ-AUTH-002 (invalid) and `WWW-Authenticate: Bearer realm="ruralz-admin"`; admin without TLS is a reported cleartext hop. `/tap` and `/config/dump` use is logged with path, peer and credential kind, never the token.
+Bearer tokens are compared in constant time over SHA-256 digests and accepted only over TLS or from a loopback peer; without the operator token, `/tap`, `/config/dump`, `/debug/*` and `/test/messages` are off. Failures are 401 problem documents with RZ-AUTH-001 (no credential) or RZ-AUTH-002 (invalid) and `WWW-Authenticate: Bearer realm="ruralz-admin"`; admin without TLS is a reported cleartext hop. `/tap` and `/config/dump` use is logged with path, peer and credential kind, never the token. The bounds on the connections of each port, and on the time that one waits for its client, hold with a credential and without one ([Admin endpoints](03-data-plane.md#admin-endpoints), [Port limits](04-control-plane-and-gitops.md#port-limits)).
+
+**A Node for tests.** `RURALZ_TEST_MESSAGES=true`, Planned (M4: Event ingress), opens one more path, `/test/messages`, by which an event source gets a message without its broker ([Messages of a test run](03-data-plane.md#messages-of-a-test-run)). Whoever uses it can do what anybody can who may write to the topics of the sources: have their Routes run with a value and headers of their choice, and so call the Upstreams. Nobody but the test run can:
+
+- The setting is off by default, and no Bundle and no Revision turns it on. Without it the path is as unknown as any other.
+- A Node starts with it only on loopback and with a Bundle from a path, so never in Control mode and never for clients of another host. It says in its process log that the setting is on.
+- `ruralz test run --bundle` alone sets it. It draws a new operator token for the `ruralzd` that it launches, keeps the token in a private directory and ends that Node after the last case. `ruralz dev run` takes the setting out of the environment that it hands on.
+
+The setting also keeps a test away from real messages, which a Node would take from others and confirm. A `ruralzd` of another release that does not know it would read them, so the CLI launches none before its usage text has named the setting ([Local ruralzd launched by the CLI](../reference/01-cli-and-api-surface.md#local-ruralzd-launched-by-the-cli)).
 
 ### Audit log
 
-Every state change is audited, Raft-committed before the write returns and hash-chained ([Audit and security](04-control-plane-and-gitops.md#audit-and-security)). The leader exports committed entries to the audit sink across TB-14, at least once and retried from the Control Store, so on failure the export lags and never drops ([Control plane observability](10-observability.md#control-plane-observability)). Chain heads MUST be exported off-box (OQ-control-plane-and-gitops-12); a restore appends the fork record `control.restored`, which names the backup and its index, where the restored log leaves the old deployment's.
+Every state change is audited, committed to the Control Store before the write returns and hash-chained ([Audit and security](04-control-plane-and-gitops.md#audit-and-security)). The leader exports committed entries to the audit sink across TB-14, at least once and retried from the Control Store, so on failure the export lags and never drops ([Control plane observability](10-observability.md#control-plane-observability)). Chain heads MUST be exported off-box (OQ-control-plane-and-gitops-12); a restore appends the fork record `control.restored`, which names the backup and its index, where the restored log leaves the old deployment's.
 
 ### Release supply chain
 
@@ -901,19 +1036,20 @@ Every audit event carries time, actor, role, source address, target, outcome and
 | `writeback.submitted` | A Ruralz Console write-back is pushed or fails |
 | `rollout.changed` | A promotion or Rollout changes state or is approved |
 | `node.token.issued` | An Enrollment token is issued |
-| `node.enrolled` | A Node enrolls, or its certificate is renewed |
+| `node.enrolled` | A Node enrolls, or its certificate is renewed; the source names the regional relay that passed it on |
 | `node.revoked` | `ruralz node revoke` runs |
 | `node.quarantined`, `node.redelivered` | A Node is quarantined; its assignment is ordered sent again |
 | `credential.revoked` | A revocation entry is added, collected, removed by an operator or refused |
-| `trust-policy.changed` | The trust root is pinned, an online key is created or recorded, the key-encryption key is replaced, an anchor set or root link is accepted, or a Node presents a retirement record of this deployment |
+| `trust-policy.changed` | The trust root is pinned, an online key is created or recorded, the key-encryption key is replaced, an anchor set or root link is accepted, or a Node or a regional relay presents a retirement record of this deployment |
 | `signature.failed` | A signature fails at ingest or on a Node, that of a Plugin, a policy artifact or a pinned image included, or on an uploaded anchor set or root link |
 | `control.backup.created`, `control.restored` | A backup completes or fails, or the Node revocation list is downloaded; a restore completes |
 | `control.confirmed` | An operator confirms a restored Control Store, which ends its restore hold |
 | `control.config.applied` | A replica applies a process configuration file, at start or on reload, with the file's digest |
 | `control.ca.created` | The first serve of an empty Control Store creates or loads a CA |
-| `control.join-token.issued` | A join token is minted |
-| `control.replica.joined` | A join token is redeemed: the leader records the pending member |
-| `control.replica.removed` | A voter or pending member is removed and its peer certificates revoked |
+| `control.join-token.issued` | A join token is minted, for a replica or for a regional relay with its Clusters |
+| `control.replica.joined` | A join token is redeemed: the leader records the pending member, or the regional relay with its address and its Clusters. With the Control Store in PostgreSQL, a replica becomes a member, or comes back under another address |
+| `control.replica.changed` | Planned (M4: Multi-region). An `admin` changes which Clusters a regional relay may serve; the entry names them before and after |
+| `control.replica.removed` | A voter, a pending member or a regional relay is removed, its server ID revoked and with it its peer certificates |
 | `control.leadership.transferred` | Leadership is moved off a replica on request, audited before it starts; a transfer that fails adds a failure entry |
 | `control.finalized` | An upgrade is finalized, by an operator or the timed soak |
 | `sso.config.changed` | An SSO provider setting changes |

@@ -23,6 +23,14 @@ const (
 	DefaultStreamTimeout = time.Hour
 	// DefaultAttempts is retries.attempts: one retry.
 	DefaultAttempts = 1
+	// DefaultBackoffBase is retries.backoff.base.
+	DefaultBackoffBase = 25 * time.Millisecond
+	// DefaultBackoffMax is retries.backoff.max.
+	DefaultBackoffMax = 250 * time.Millisecond
+	// DefaultBudgetPercent is retries.budget.percent.
+	DefaultBudgetPercent = 20
+	// DefaultBudgetMin is retries.budget.min.
+	DefaultBudgetMin = 3
 	// DefaultMaxConnections is circuitBreaker.maxConnections.
 	DefaultMaxConnections = 1024
 	// DefaultMaxPendingRequests is circuitBreaker.maxPendingRequests.
@@ -39,19 +47,11 @@ const (
 	DefaultHandshakeTimeout = 2 * time.Second
 )
 
-// Fixed targets. They are constants, not fields: backoff, the retry budget
-// and the breaker guards (docs/architecture/09-traffic-management-and-resilience.md
-// "Retries", "Retry budget" and "Circuit breakers").
+// Fixed targets. They are constants, not fields: the longest Retry-After, the
+// drain of a retried response and the breaker guards
+// (docs/architecture/09-traffic-management-and-resilience.md "Retries" and
+// "Circuit breakers").
 const (
-	// BackoffBase is the backoff ceiling of the first retry.
-	BackoffBase = 25 * time.Millisecond
-	// BackoffCap caps the backoff ceiling of every retry.
-	BackoffCap = 250 * time.Millisecond
-	// RetryBudgetMin is the retries in flight the budget always allows.
-	RetryBudgetMin = 3
-	// RetryBudgetPercent is the share of in-flight originals the budget
-	// allows as retries in flight, rounded down.
-	RetryBudgetPercent = 20
 	// MaxRetryAfter is the longest Upstream Retry-After a retry honors.
 	MaxRetryAfter = 10 * time.Second
 	// RetryDrainBytes is how much of a retried response's body the
@@ -110,8 +110,35 @@ type RetryConfig struct {
 	// expr.DefaultRetryOn (DefaultRetryOn). TestNativeDefaultsEqualCEL in
 	// internal/gateway/upstream holds the native form equal to the CEL
 	// default over the 7 × 5 × 6 matrix; it lives there because it needs
-	// internal/cel.
+	// internal/cel. What is repeated of a unary call besides is up to the caller, who
+	// knows its descriptors.
 	RetryOn expr.Program
+	// Backoff is how long the leg sleeps before a retry.
+	Backoff BackoffConfig
+	// Budget is how many retries the Upstream may have in flight.
+	Budget BudgetConfig
+	// HedgeDelay is how long the first attempt goes without an answer before the
+	// leg may send the request to another Endpoint too (Leg.StartHedge); 0 never
+	// does.
+	HedgeDelay time.Duration
+}
+
+// BackoffConfig is Upstream.spec.retries.backoff.
+type BackoffConfig struct {
+	// Base is the longest sleep before the first retry. It doubles with every
+	// further one.
+	Base time.Duration
+	// Max is the longest sleep before any retry.
+	Max time.Duration
+}
+
+// BudgetConfig is Upstream.spec.retries.budget.
+type BudgetConfig struct {
+	// Percent is the share of the legs in flight, rounded down, that may be in
+	// flight as retries beside them, from 0 to 100.
+	Percent int
+	// Min is how many retries may be in flight whatever the share allows.
+	Min int
 }
 
 // BreakerConfig is Upstream.spec.circuitBreaker: the breaker thresholds
@@ -152,9 +179,14 @@ func DefaultConfig() Config {
 }
 
 // DefaultRetryConfig returns the retries defaults: one retry, derived
-// perTryTimeout, default retryOn.
+// perTryTimeout, default retryOn, a backoff of 25 ms that doubles up to 250 ms, a
+// budget of 20% and at least 3, and no hedge.
 func DefaultRetryConfig() RetryConfig {
-	return RetryConfig{Attempts: DefaultAttempts}
+	return RetryConfig{
+		Attempts: DefaultAttempts,
+		Backoff:  BackoffConfig{Base: DefaultBackoffBase, Max: DefaultBackoffMax},
+		Budget:   BudgetConfig{Percent: DefaultBudgetPercent, Min: DefaultBudgetMin},
+	}
 }
 
 // DefaultBreakerConfig returns the breaker defaults: 5 consecutive
@@ -179,8 +211,7 @@ func DefaultBulkheadConfig() BulkheadConfig {
 // soon as it opens.
 func (c *Config) Normalize() {
 	c.Timeout = max(c.Timeout, 0)
-	c.Retry.Attempts = max(c.Retry.Attempts, 0)
-	c.Retry.PerTryTimeout = max(c.Retry.PerTryTimeout, 0)
+	c.Retry.normalize()
 	b := &c.Breaker
 	b.OpenDuration = max(b.OpenDuration, 0)
 	if b.ConsecutiveFailures < 1 {
@@ -190,4 +221,20 @@ func (c *Config) Normalize() {
 		c.Bulkhead.MaxConnections = DefaultMaxConnections
 	}
 	c.Bulkhead.MaxPendingRequests = max(c.Bulkhead.MaxPendingRequests, 0)
+}
+
+// normalize is Normalize of the retries fields. A backoff time of 0 takes its
+// default, as its field must be positive.
+func (c *RetryConfig) normalize() {
+	c.Attempts = max(c.Attempts, 0)
+	c.PerTryTimeout = max(c.PerTryTimeout, 0)
+	if c.Backoff.Base <= 0 {
+		c.Backoff.Base = DefaultBackoffBase
+	}
+	if c.Backoff.Max <= 0 {
+		c.Backoff.Max = DefaultBackoffMax
+	}
+	c.Budget.Percent = min(max(c.Budget.Percent, 0), 100)
+	c.Budget.Min = max(c.Budget.Min, 0)
+	c.HedgeDelay = max(c.HedgeDelay, 0)
 }

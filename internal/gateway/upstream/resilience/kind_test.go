@@ -44,7 +44,7 @@ func TestKindLabels(t *testing.T) {
 	if len(Kinds()) != NumKinds || NumKinds != emit.NumAttemptErrors {
 		t.Fatalf("NumKinds = %d, emit.NumAttemptErrors = %d", NumKinds, emit.NumAttemptErrors)
 	}
-	idx := map[Kind]int{KindNone: emit.ErrNone, KindConnect: emit.ErrConnect, KindTimeout: emit.ErrTimeout, KindReset: emit.ErrReset, KindTLS: emit.ErrTLS}
+	idx := map[Kind]int{KindNone: emit.ErrNone, KindConnect: emit.ErrConnect, KindTimeout: emit.ErrTimeout, KindReset: emit.ErrReset, KindTLS: emit.ErrTLS, KindRefused: emit.ErrRefused}
 	for k, want := range idx {
 		if int(k) != want {
 			t.Errorf("int(%v) = %d, want emit index %d", k, int(k), want)

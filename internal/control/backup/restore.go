@@ -28,6 +28,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/postgres"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
@@ -103,6 +104,8 @@ type PrepareOptions struct {
 	// KEK wraps the new online key: process configuration's
 	// keyEncryptionKeyFile.
 	KEK *keys.KEK
+	// URLFile is RestoreOptions.URLFile of the restore.
+	URLFile string
 	// BinaryVersion is the preparing binary's product version.
 	BinaryVersion string
 	// Clock times the key; nil is clock.Real().
@@ -113,9 +116,9 @@ type PrepareOptions struct {
 // restored deployment's online key wrapped under the key-encryption key
 // into the data directory, and returns the anchor set and retirement
 // record the offline root signs. It refuses a backup in a Control Store
-// version above the binary's, so the root never signs for a restore that
-// cannot run. Failures are RZ-CP-015.
-func Prepare(_ context.Context, o PrepareOptions) (Preparation, error) {
+// version above the binary's, and a database that cannot take the restore, so
+// the root never signs for one that cannot run. Failures are RZ-CP-015.
+func Prepare(ctx context.Context, o PrepareOptions) (Preparation, error) {
 	fail := func(err error) (Preparation, error) { return Preparation{}, errcode.Wrap(CodeBackup, err) }
 	if o.Clock == nil {
 		o.Clock = clock.Real()
@@ -126,6 +129,11 @@ func Prepare(_ context.Context, o PrepareOptions) (Preparation, error) {
 	opened, err := openFile(o.Backup, o.Key, o.BinaryVersion)
 	if err != nil {
 		return fail(err)
+	}
+	if o.URLFile != "" {
+		if err := postgres.CheckVacant(ctx, postgres.URLFile(o.URLFile)); err != nil {
+			return fail(err)
+		}
 	}
 	pk, err := keys.PrepareOnlineKey(o.KEK, o.Clock.Now())
 	if err != nil {
@@ -220,6 +228,11 @@ type RestoreOptions struct {
 	// KEK and PreviousKEK are process configuration's key-encryption
 	// keys, which open the prepared key and the backed-up CA keys.
 	KEK, PreviousKEK *keys.KEK
+	// URLFile, when set, holds the connection string of the PostgreSQL
+	// database that gets the Control Store: process configuration's
+	// controlStore.postgres.urlFile. DataDir is then that of the replica which
+	// serves it from there, and gets the Control Store itself when it is empty.
+	URLFile string
 	// Advertise is the restored replica's peer address, HOST:8092.
 	Advertise string
 	// AnchorSet is the root-signed anchor set holding the prepared key.
@@ -250,9 +263,10 @@ type Restored struct {
 	Retired bool
 }
 
-// Restore restores a backup into an empty data directory under the
-// restore rules (docs/architecture/04-control-plane-and-gitops.md
-// "Backup, restore and postgres"). It verifies the backup with the backup
+// Restore restores a backup, taken under either driver, into an empty data
+// directory, or into a database without a Control Store, under the restore
+// rules (docs/architecture/04-control-plane-and-gitops.md "Backup, restore
+// and postgres"). It verifies the backup with the backup
 // private key, refuses one in a Control Store version above the binary's,
 // anchors its trust in the root that signed the new anchor set, which must
 // open a storeEpoch above the backup's and list the prepared key, and
@@ -262,8 +276,9 @@ type Restored struct {
 // API tokens and unredeemed enrollment, join and bootstrap tokens dropped,
 // the prepared key active, the control.restored audit entry appended, the
 // restore hold set and the retirement record stored; the replica's peer
-// certificate comes from the restored peer CA. Every failure is RZ-CP-015
-// and leaves only the prepared key behind.
+// certificate, which it needs over Raft alone, comes from the restored peer
+// CA. Every failure is RZ-CP-015 and leaves only the prepared key behind, but
+// for one after a database took the Control Store, which says what is left.
 func Restore(ctx context.Context, o RestoreOptions) (Restored, error) {
 	fail := func(err error) (Restored, error) { return Restored{}, errcode.Wrap(CodeBackup, err) }
 	if o.Clock == nil {
@@ -303,30 +318,52 @@ func Restore(ctx context.Context, o RestoreOptions) (Restored, error) {
 	if err != nil {
 		return fail(err)
 	}
-	var leaf []byte
-	var peerCA *x509.Certificate
-	check := func(snap *controlstore.Snapshot) error {
-		if err := pt.finish(); err != nil {
+	dir, id, keep := replicadir.Dir{Root: o.DataDir}, string(plan.ServerID), []string{PreparedKeyFile}
+	prepared := filepath.Join(o.DataDir, PreparedKeyFile)
+	var info controlstore.BackupInfo
+	if o.URLFile == "" {
+		var leaf []byte
+		var peerCA *x509.Certificate
+		check := func(snap *controlstore.Snapshot) error {
+			if err := checkRestored(pt, snap, opened, o); err != nil {
+				return err
+			}
+			leaf, peerCA, err = issuePeer(snap, peerKey, id, o)
 			return err
 		}
-		leaf, peerCA, err = issuePeer(snap, opened, peerKey, string(plan.ServerID), o)
-		return err
-	}
-	info, err := raft.Restore(ctx, pt, raft.RestoreConfig{
-		DataDir: o.DataDir, Plan: plan, BinaryVersion: o.BinaryVersion, Logger: o.Logger, Keep: []string{PreparedKeyFile}, Check: check,
-	})
-	if err != nil {
-		return fail(uncoded(err))
-	}
-	err = writeIdentity(replicadir.Dir{Root: o.DataDir}, string(plan.ServerID), o.Advertise, peerKey, leaf, peerCA)
-	if err == nil {
-		err = o.removeKey(filepath.Join(o.DataDir, PreparedKeyFile))
-	}
-	if err != nil {
-		return fail(errors.Join(err, clearRestore(o.DataDir)))
+		if info, err = raft.Restore(ctx, pt, raft.RestoreConfig{
+			DataDir: o.DataDir, Plan: plan, BinaryVersion: o.BinaryVersion, Logger: o.Logger, Keep: keep, Check: check,
+		}); err != nil {
+			return fail(uncoded(err))
+		}
+		if err = writeIdentity(dir, id, o.Advertise, peerKey, leaf, peerCA); err == nil {
+			err = o.removeKey(prepared)
+		}
+		if err != nil {
+			return fail(errors.Join(err, clearRestore(o.DataDir)))
+		}
+	} else {
+		// The data directory says whose it is before the database has that
+		// replica as its one voter, so nothing but the end of the prepared key
+		// can fail after that.
+		check := func(snap *controlstore.Snapshot) error {
+			if err := checkRestored(pt, snap, opened, o); err != nil {
+				return err
+			}
+			return dir.Init(id, o.Advertise)
+		}
+		if info, err = postgres.Restore(ctx, pt, postgres.RestoreConfig{
+			DataDir: o.DataDir, URL: postgres.URLFile(o.URLFile), Plan: plan, BinaryVersion: o.BinaryVersion, Keep: keep, Check: check,
+		}); err != nil {
+			return fail(uncoded(err))
+		}
+		if err := o.removeKey(prepared); err != nil {
+			return fail(fmt.Errorf("the database holds the restored Control Store, and %s is the data directory of the replica that serves it, which starts once you removed %s: %w",
+				o.DataDir, PreparedKeyFile, err))
+		}
 	}
 	return Restored{
-		ServerID: string(plan.ServerID), Advertise: o.Advertise, Backup: opened.Checked, Index: info.Index,
+		ServerID: id, Advertise: o.Advertise, Backup: opened.Checked, Index: info.Index,
 		StoreEpoch: rec.StoreEpoch, Revocations: rec.RevocationList != nil, Retired: o.RetirementRecord != nil,
 	}, nil
 }
@@ -441,22 +478,33 @@ func (snapshotStore) Propose(context.Context, controlstore.Proposal) (controlsto
 	return controlstore.Result{}, errors.New("backup: a restored snapshot is read-only")
 }
 
-// issuePeer checks the restored state against the verified header, opens
-// the restored peer CA with the key-encryption keys and issues the
-// replica's peer certificate.
-func issuePeer(snap *controlstore.Snapshot, opened *Opened, key *ecdsa.PrivateKey, id string, o RestoreOptions) ([]byte, *x509.Certificate, error) {
+// checkRestored reads the backup to its end and checks the restored state
+// against the verified header, and that the key-encryption keys open every key
+// in it.
+func checkRestored(pt *plaintext, snap *controlstore.Snapshot, opened *Opened, o RestoreOptions) error {
+	if err := pt.finish(); err != nil {
+		return err
+	}
 	var chain signed.RootChain
 	var hasChain bool
-	var err error
-	snap.View(func(v controlstore.View) { chain, hasChain, err = keys.RootChainOf(v) })
+	var err, kekErr error
+	snap.View(func(v controlstore.View) {
+		chain, hasChain, err = keys.RootChainOf(v)
+		kekErr = keys.CheckKEK(v, o.KEK, o.PreviousKEK)
+	})
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
 	want, _, werr := opened.Header.RootChain.Newest()
 	got, _, gerr := chain.Newest()
 	if !hasChain || werr != nil || gerr != nil || got.KeyID != want.KeyID {
-		return nil, nil, errors.New("the restored trust root is not the root the backup's header names")
+		return errors.New("the restored trust root is not the root the backup's header names")
 	}
+	return kekErr
+}
+
+// issuePeer issues the replica's peer certificate from the restored peer CA.
+func issuePeer(snap *controlstore.Snapshot, key *ecdsa.PrivateKey, id string, o RestoreOptions) ([]byte, *x509.Certificate, error) {
 	st := snapshotStore{s: snap}
 	custodian, err := keys.New(keys.Options{Store: st, KEK: o.KEK, PreviousKEK: o.PreviousKEK, Clock: o.Clock})
 	if err != nil {
@@ -469,7 +517,7 @@ func issuePeer(snap *controlstore.Snapshot, opened *Opened, key *ecdsa.PrivateKe
 	}
 	leaf, err := auth.IssuePeer(csr, id, o.Advertise)
 	if err != nil {
-		return nil, nil, fmt.Errorf("issue this replica's peer certificate from the restored peer CA, which the key-encryption key must open: %w", err)
+		return nil, nil, fmt.Errorf("issue this replica's peer certificate from the restored peer CA: %w", err)
 	}
 	ca, err := auth.CA(pki.KindPeer)
 	if err != nil {

@@ -35,9 +35,9 @@ func urlOf(i int) string { return "http://" + strconv.Itoa(i) + hostEnd + "/" }
 type Leg struct {
 	// Transport sends the queries and the mutations: a POST for each request
 	// of the plan, with a body of application/json. Their URL only tells the
-	// subgraphs apart, and RequestOf what is asked. The transport sends them to
-	// the Upstream, at the path of the Subgraph. An error of it that has a
-	// registered code gives that to the client.
+	// subgraphs apart, RequestOf what is asked, and Mutates whether that changes
+	// anything. The transport sends them to the Upstream, at the path of the
+	// Subgraph. An error of it that has a registered code gives that to the client.
 	//
 	// It returns the answer decoded, and as a stream: the bytes are taken from
 	// the memory of the result as they are read, so the transport neither
@@ -76,10 +76,11 @@ type source struct {
 	// head and foot write the body. Between them stand the objects of a
 	// request that has entities set: it asks for them by _entities, and says
 	// of them what others have answered. needs are the numbers of these
-	// requests, and of those that they need themselves.
-	head, foot []part
-	entities   bool
-	needs      []int
+	// requests, and of those that they need themselves. mutates is set where the
+	// request is a mutation.
+	head, foot        []part
+	entities, mutates bool
+	needs             []int
 }
 
 // level is a step on the way to objects in a result: the response key of a
@@ -259,13 +260,13 @@ func (s *source) body(of *running, objects []byte) ([]byte, *entities, error) {
 // takes whole by RequestOf.
 type posted struct {
 	bytes.Reader
-	number int
-	text   []byte
+	of   *source
+	text []byte
 }
 
-// newPosted returns the body text of the request with the number.
-func newPosted(number int, text []byte) *posted {
-	p := &posted{number: number, text: text}
+// newPosted returns the body text of the request s.
+func newPosted(s *source, text []byte) *posted {
+	p := &posted{of: s, text: text}
 	p.Reset(text)
 	return p
 }
@@ -279,9 +280,17 @@ func (*posted) Close() error { return nil }
 // plan runs, whichever is sent first. For any other request the place is -1.
 func RequestOf(r *http.Request) (number int, body []byte) {
 	if p, ok := r.Body.(*posted); ok {
-		return p.number, p.text
+		return p.of.number, p.text
 	}
 	return -1, nil
+}
+
+// Mutates reports whether a request that a Leg.Transport was given is a mutation, which
+// a subgraph must not get twice. Every request of a query is a query, and so is one of a
+// mutation for what its fields say of entities.
+func Mutates(r *http.Request) bool {
+	p, ok := r.Body.(*posted)
+	return ok && p.of.mutates
 }
 
 // send sends the request s with the body to its subgraph, and returns the status
@@ -291,12 +300,12 @@ func (r *running) send(ctx context.Context, s *source, body []byte) (int, []byte
 	if by == nil {
 		return 0, nil, errNoTransport
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, urlOf(s.graph), newPosted(s.number, body))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, urlOf(s.graph), newPosted(s, body))
 	if err != nil {
 		return 0, nil, err
 	}
 	request.ContentLength = int64(len(body))
-	request.GetBody = func() (io.ReadCloser, error) { return newPosted(s.number, body), nil }
+	request.GetBody = func() (io.ReadCloser, error) { return newPosted(s, body), nil }
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("Content-Type", "application/json")
 	answer, err := by.RoundTrip(request)

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Every package comes from nuget.org, except the compiler, which is not there: it
+  comes from the feed of the .NET team's experiments, and nothing else does.
+  packages.lock.json holds the digest of each.
+-->
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" protocolVersion="3" />
+    <add key="dotnet-experimental" value="https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-experimental/nuget/v3/index.json" protocolVersion="3" />
+  </packageSources>
+  <packageSourceMapping>
+    <clear />
+    <packageSource key="nuget.org">
+      <package pattern="*" />
+    </packageSource>
+    <packageSource key="dotnet-experimental">
+      <package pattern="Microsoft.DotNet.ILCompiler.LLVM" />
+      <package pattern="runtime.linux-arm64.Microsoft.DotNet.ILCompiler.LLVM" />
+      <package pattern="runtime.linux-x64.Microsoft.DotNet.ILCompiler.LLVM" />
+      <package pattern="runtime.wasi-wasm.Microsoft.DotNet.ILCompiler.LLVM" />
+      <package pattern="runtime.win-x64.Microsoft.DotNet.ILCompiler.LLVM" />
+    </packageSource>
+  </packageSourceMapping>
+  <disabledPackageSources>
+    <clear />
+  </disabledPackageSources>
+  <fallbackPackageFolders>
+    <clear />
+  </fallbackPackageFolders>
+</configuration>

@@ -32,14 +32,21 @@ const replayPiece = 4 << 10
 // (docs/architecture/06-ai-llm-gateway.md "Semantic Cache").
 //
 // It has m reserve what it takes. An error that matches jsonval.ErrTooLarge says
-// that this is more than ReplayOptions allows, or that an event would be, that of m
-// is its own, and any other says that doc is no answer that the API has a stream
-// for.
+// that this is more than ReplayOptions allows, or that an event would be, in which case
+// it matches ErrFrameTooLarge too. That of m is its own, and any other says that doc is
+// no answer that the API has a stream for.
 func (f Format) Replay(doc []byte, o ReplayOptions, m Memory) ([]byte, error) {
 	if !f.Stream {
 		return doc, nil
 	}
-	r := &replay{budget: budget{max: o.MaxCost, memory: m}, f: f, framing: f.Framing(""), doc: doc, most: o.MaxEvent}
+	return f.replay(doc, o.MaxEvent, &budget{max: o.MaxCost, memory: m})
+}
+
+// replay is Replay for a stream, whose events have at most most bytes, with what it takes
+// on the budget b.
+func (f Format) replay(doc []byte, most int, b *budget) ([]byte, error) {
+	r := &replay{budget: *b, f: f, framing: f.Framing(""), doc: doc, most: most}
+	defer func() { *b = r.budget }()
 	err := r.x.Reset(doc, r.indexing(jsonval.IndexOptions{MaxDepth: jsonval.MaxDepthLimit, AllowDuplicateNames: true}))
 	switch {
 	case spent(err):
@@ -57,7 +64,7 @@ func (f Format) Replay(doc []byte, o ReplayOptions, m Memory) ([]byte, error) {
 		r.chat()
 	case APIResponses:
 		r.responses()
-	case APIMessages:
+	case APIMessages, APIInvoke:
 		r.messages()
 	case APIGemini:
 		r.gemini()
@@ -101,9 +108,7 @@ func (r *replay) event(name string, fill func(w *writer)) {
 	before, start := r.cost, len(r.out)
 	text, err := r.written(func(w *writer) { w.object(func() { fill(w) }) })
 	if err == nil && r.framing == FramingEvents {
-		if err = r.take(taken(int64(len(text) + lateHeaders))); err == nil {
-			text, err = eventMessage(name, text)
-		}
+		text, err = r.f.API.message(name, text, &r.budget)
 	}
 	if err != nil {
 		r.err = err
@@ -134,8 +139,14 @@ func (r *replay) event(name string, fill func(w *writer)) {
 	}
 	r.cost -= spent
 	if r.events++; r.err == nil && len(r.out)-start > r.most {
-		r.err = tooLarge("an event over the limit of its stream")
+		r.err = overEvent()
 	}
+}
+
+// overEvent is the error of an answer of which no event of its stream has room for what
+// that has to say.
+func overEvent() error {
+	return fmt.Errorf("%w: %w", ErrFrameTooLarge, tooLarge("an event over the limit of its stream"))
 }
 
 // add adds p to the stream.

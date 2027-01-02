@@ -1,0 +1,20 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 21,
+    "column": 14,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "retries",
+      "retryOn"
+    ],
+    "message": "retries.retryOn has no use with protocol kafka, whose client knows itself what it has to send again",
+    "hint": "retries.attempts bounds how often it does"
+  }
+]

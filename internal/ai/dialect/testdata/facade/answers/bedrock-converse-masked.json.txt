@@ -1,0 +1,27 @@
+stream false
+frame 0
+	{"id":"chatcmpl-node-1","object":"chat.completion","created":1767225600,"model":"provider-model","choices":[{"index":0,"message":{"role":"assistant","content":"Ask {NAME} for the amber lamp.","refusal":null},"logprobs":null,"finish_reason":"content_filter"}],"usage":{"prompt_tokens":60,"completion_tokens":14,"total_tokens":74,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}}}
+		output "Ask {NAME} for the amber lamp.", end true
+end
+content true, ended true, complete true, refused false
+stop guardrail "guardrail_intervened"
+usage final: {Input:60 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:14 Reasoning:0 WebSearches:0 WebFetches:0}
+
+stream true
+frame 0
+	data: {"id":"chatcmpl-node-1","object":"chat.completion.chunk","created":1767225600,"model":"provider-model","choices":[{"index":0,"delta":{"role":"assistant","content":"","refusal":null},"finish_reason":null}],"usage":null}
+		commits
+		output "Ask {NAME} for the amber lamp.", end true
+	data: {"id":"chatcmpl-node-1","object":"chat.completion.chunk","created":1767225600,"model":"provider-model","choices":[{"index":0,"delta":{"content":"Ask {NAME} for the amber lamp."},"finish_reason":null}],"usage":null}
+		commits
+	data: {"id":"chatcmpl-node-1","object":"chat.completion.chunk","created":1767225600,"model":"provider-model","choices":[{"index":0,"delta":{},"finish_reason":"content_filter"}],"usage":null}
+		commits
+	data: {"id":"chatcmpl-node-1","object":"chat.completion.chunk","created":1767225600,"model":"provider-model","choices":[],"usage":{"prompt_tokens":60,"completion_tokens":14,"total_tokens":74,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}}}
+		commits
+	data: [DONE]
+		commits
+end
+content true, ended true, complete true, refused false
+stop guardrail "guardrail_intervened"
+usage final: {Input:60 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:14 Reasoning:0 WebSearches:0 WebFetches:0}
+

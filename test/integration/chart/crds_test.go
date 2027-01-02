@@ -6,8 +6,11 @@
 package chart
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +20,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/testkit/apiserver"
+	"github.com/ravindu-rev/ruralz/internal/testkit/binaries"
 	"github.com/ravindu-rev/ruralz/internal/testkit/kubeapi"
 )
 
@@ -27,6 +31,74 @@ const crdsFile = "../../../deploy/crds/ruralz-crds.yaml"
 // flow style.
 func custom(version, kind, name, spec string) string {
 	return fmt.Sprintf("apiVersion: ruralz.io/%s\nkind: %s\nmetadata: {name: %s}\nspec: %s\n", version, kind, name, spec)
+}
+
+// inVersions is where the definitions of a file have the objects of their kinds:
+// the versions served, and the one stored.
+type inVersions struct {
+	served []string
+	stored string
+}
+
+// versionsIn returns the versions of each definition of a file by its name.
+func versionsIn(t *testing.T, name string) map[string]inVersions {
+	t.Helper()
+	out := map[string]inVersions{}
+	for _, text := range documents(t, name) {
+		var o struct {
+			Metadata struct{ Name string }
+			Spec     struct {
+				Versions []struct {
+					Name            string
+					Served, Storage bool
+				}
+			}
+		}
+		if err := json.Unmarshal([]byte(text), &o); err != nil {
+			t.Fatal(err)
+		}
+		var in inVersions
+		for _, v := range o.Spec.Versions {
+			if v.Served {
+				in.served = append(in.served, v.Name)
+			}
+			if v.Storage {
+				in.stored = v.Name
+			}
+		}
+		out[o.Metadata.Name] = in
+	}
+	return out
+}
+
+// TestStorageVersionIsServedBefore holds the definitions to the rule that a
+// version becomes the one objects are stored in no earlier than in the minor
+// release after the one that adds it
+// (docs/engineering/04-release-versioning-and-compatibility.md "Control plane
+// and data plane version skew"): the release before serves what they store, so
+// its replicas read every object while an upgrade runs and after the way back.
+func TestStorageVersionIsServedBefore(t *testing.T) {
+	before := os.Getenv(binaries.EnvReleasedDir)
+	if before == "" {
+		t.Skipf("%s names no definitions of the previous release, which make released leaves there", binaries.EnvReleasedDir)
+	}
+	old, now := versionsIn(t, filepath.Join(before, "crds.yaml")), versionsIn(t, crdsFile)
+	compared := 0
+	for name, in := range now {
+		if !slices.Contains(in.served, in.stored) {
+			t.Errorf("%s stores objects in %q and serves %v", name, in.stored, in.served)
+		}
+		was, defined := old[name]
+		if !defined {
+			continue
+		}
+		if compared++; !slices.Contains(was.served, in.stored) {
+			t.Errorf("%s stores objects in %q, which the release before does not serve: it serves %v", name, in.stored, was.served)
+		}
+	}
+	if compared == 0 {
+		t.Errorf("the release before has the definitions %v, and none of %v", slices.Sorted(maps.Keys(old)), slices.Sorted(maps.Keys(now)))
+	}
 }
 
 // TestDefinitions applies the definitions as an operator does and holds
@@ -53,6 +125,8 @@ func testDefinitions(t *testing.T, r apiserver.Release, version string) {
 		"a list that lacks an entry":             {"Gateway", "edge", `{listeners: []}`, "have at least 1 item"},
 		"two entries of one key":                 {"Gateway", "edge", `{listeners: [{name: a, protocol: http, port: 80}, {name: a, protocol: http, port: 81}]}`, "Duplicate value"},
 		"fields that exclude each other":         {"Route", "orders", `{match: {path: {prefix: /}}, upstreams: [{name: orders}], redirect: {path: /new}}`, "at most one of "},
+		"a Gateway that takes nothing":           {"Gateway", "edge", `{admin: {port: 9901}}`, "at least one of listeners, eventSources is required"},
+		"a Gateway that says nothing":            {"Gateway", "edge", `{}`, "at least one of listeners, eventSources is required"},
 		"a field that another one asks for":      {"Gateway", "edge", `{listeners: [{name: a, protocol: http, port: 80}], stateStore: {driver: redis}}`, "url is required when driver is redis"},
 		"a name that Ruralz does not take":       {"Upstream", "orders.v1", `{protocol: http}`, "metadata.name in body should match"},
 		"${VAR} in a number":                     {"Gateway", "edge", `{listeners: [{name: a, protocol: http, port: "${PORT}"}]}`, "must be of type integer"},
@@ -63,6 +137,7 @@ func testDefinitions(t *testing.T, r apiserver.Release, version string) {
 	}
 	kept := map[string]struct{ kind, plural, spec string }{
 		"what its author left out":          {"Gateway", "gateways", `{listeners: [{name: a, protocol: http, port: 80}], limits: {}}`},
+		"a Gateway that only reads topics":  {"Gateway", "gateways", `{eventSources: [{name: orders, upstream: kafka, topics: [orders.created], group: shop}]}`},
 		"${VAR} in an unconstrained string": {"Upstream", "upstreams", `{protocol: http, endpoints: [{address: "${HOST}:8080"}]}`},
 		"the config of a Policy":            {"Policy", "policies", `{type: headers, config: {response: {set: [{name: x-a, value: "${A}"}]}, unchecked: [1, {b: [c]}]}}`},
 		"a quoted yes":                      {"Environment", "environments", `{variables: {DEBUG: "yes"}}`},

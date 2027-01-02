@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
@@ -31,9 +32,11 @@ type Set struct {
 	ups  map[string]*Upstream
 	fwd  forwarding
 	plan balance.Plan
-	// activated and closed are guarded by Manager.mu.
+	// activated, closed and replaced, when another Set took over from this one, are
+	// guarded by Manager.mu.
 	activated bool
 	closed    bool
+	replaced  time.Time
 }
 
 var _ snapshot.LegRunner = (*Set)(nil)
@@ -73,13 +76,14 @@ func (s *Set) Activate() {
 	}
 	s.activated = true
 	if m.active != nil {
+		m.active.replaced = m.clk.Now()
 		m.active.yield(s)
 	}
 	cleartext := 0
 	for _, u := range s.sorted() {
 		u.rt.activate(u)
 		u.rt.live++
-		if u.tls.cfg == nil {
+		if !u.secured {
 			cleartext++
 		}
 	}
@@ -93,14 +97,15 @@ func (s *Set) Activate() {
 
 // yield silences the runtimes of s that next, which takes over from s, does
 // not have although it has their Upstream: a candidate that left an ai
-// Upstream, or an Upstream that changed its protocol from or to ai.
+// Upstream, or an Upstream that changed its protocol from or to ai or that of a
+// broker.
 func (s *Set) yield(next *Set) {
 	names := make(map[string]bool, len(next.ups))
 	for _, u := range next.ups {
 		names[u.name] = true
 	}
 	for _, u := range s.sorted() {
-		if _, kept := next.ups[u.rt.name]; !kept && names[u.name] {
+		if n := next.ups[u.rt.name]; (n == nil || n.rt != u.rt) && names[u.name] {
 			u.rt.silence()
 		}
 	}
@@ -108,13 +113,26 @@ func (s *Set) yield(next *Set) {
 
 // Close releases the snapshot's references; runtimes no live snapshot
 // references close, and sources compiled for a Set never activated close
-// too. It is idempotent and returns nil.
+// too. The clients of brokers that it alone had close in the background, once
+// their messages are confirmed (leaveBrokers). It is idempotent and returns nil.
 func (s *Set) Close() error {
+	replaced, open := s.release()
+	if !open {
+		return nil
+	}
+	s.m.poke()
+	s.leaveBrokers(replaced)
+	return nil
+}
+
+// release gives back what s holds besides the clients of brokers, and returns when
+// another snapshot took its place. open is false for a Set that is closed already.
+func (s *Set) release() (replaced time.Time, open bool) {
 	m := s.m
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if s.closed {
-		return nil
+		return time.Time{}, false
 	}
 	s.closed = true
 	if s.activated {
@@ -126,8 +144,7 @@ func (s *Set) Close() error {
 	if m.active == s {
 		m.active = nil
 	}
-	m.poke()
-	return nil
+	return s.replaced, true
 }
 
 // releaseLocked drops every reference s holds. Manager.mu is held.
@@ -163,8 +180,10 @@ type Upstream struct {
 	// other.
 	sockets   *webSocket
 	socketTLS *tlsEntry
-	// grpc is set for protocol grpc.
-	grpc    bool
+	// grpc is set for protocol grpc, and repeatable is Config.Repeatable.
+	grpc       bool
+	repeatable func(path string) bool
+
 	alg     balance.Algorithm
 	res     resilience.Config
 	passive health.PassivePolicy
@@ -186,6 +205,16 @@ type Upstream struct {
 	// Guarded by Manager.mu.
 	pending discovery.Provider
 	fresh   bool
+	// secured is set where the Upstream has tls.
+	secured bool
+	// broker is set for protocols kafka, nats and mqtt, which have none of hashKey,
+	// source, tls, bal and pending. link leads to the client that publishes, and lent
+	// is what the snapshot lends it; both are nil for an Upstream that nothing publishes
+	// to. sources is the way of the event sources that read the Upstream, or nil.
+	broker  *brokerSettings
+	link    *link
+	lent    *access
+	sources *sourceWay
 }
 
 // Name returns the Upstream's metadata.name.
@@ -208,11 +237,16 @@ func (u *Upstream) endpointCount() int {
 }
 
 // releaseLocked drops u's references to its runtime, balancer and TLS
-// entries; the last reference to the runtime closes it. Manager.mu is held.
+// entries; the last reference to the runtime closes it, and that of a broker
+// Upstream once its clients are closed (Manager.dropBroker). Manager.mu is held.
 func (u *Upstream) releaseLocked() {
 	rt := u.rt
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
+	if u.broker != nil {
+		rt.refs--
+		return
+	}
 	if u.pending != nil {
 		u.pending.Close()
 		u.pending = nil
@@ -238,8 +272,8 @@ func (u *Upstream) releaseLocked() {
 		return
 	}
 	rt.shutdownLocked()
-	if rt.m.runtimes[rt.name] == rt {
-		delete(rt.m.runtimes, rt.name)
+	if k := rt.key(); rt.m.runtimes[k] == rt {
+		delete(rt.m.runtimes, k)
 	}
 	if sh := rt.shared; sh != nil {
 		for _, p := range rt.parts {
@@ -259,6 +293,10 @@ func (nopTracer) Decide(http.Header, float64, *emit.Decision) {}
 func (nopTracer) DecideChild(_, _ *emit.Decision) {}
 
 func (nopTracer) StartServer(ctx context.Context, _ *emit.Decision, _ string, _ emit.ServerAttrs) (context.Context, emit.Span) {
+	return ctx, nopSpan{}
+}
+
+func (nopTracer) StartMessage(ctx context.Context, _ *emit.Decision, _ emit.MessageAttrs) (context.Context, emit.Span) {
 	return ctx, nopSpan{}
 }
 

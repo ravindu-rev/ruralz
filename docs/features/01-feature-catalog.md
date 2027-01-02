@@ -85,19 +85,21 @@ Ruralz treats configuration as code: a Bundle in Git is validated, rendered, dif
 | Visual Bundle editor in Ruralz Console | 0.2.0 | Ruralz Console edits `Route`, `Upstream` and `Policy` resources with live diagnostics and writes changes back to Git | [Control plane and GitOps: Ruralz Console](../architecture/04-control-plane-and-gitops.md#ruralz-console) |
 | Ruralz Console RBAC and audit log | 0.2.0 | Roles over the REST API on 8090; every change recorded in the audit log held in the Control Store | [Control plane and GitOps: RBAC and SSO](../architecture/04-control-plane-and-gitops.md#rbac-and-sso) |
 | Drift detection | 0.2.0 | Ruralz Control compares each Node's reported active Revision digest with the Cluster's target and flags Drift | [Control plane and GitOps: Drift detection](../architecture/04-control-plane-and-gitops.md#drift-detection) |
-| SSO and SAML for Ruralz Console | Planned (M5) | Operator sign-in through an external identity provider over OIDC and SAML; timing per OQ-feature-catalog-15 | [Security and identity: Operator identity, SSO and RBAC](../architecture/08-security-and-identity.md#operator-identity-sso-and-rbac) |
+| SSO and SAML for Ruralz Console | Planned (M5) | Operator sign-in through an external identity provider over OIDC and SAML | [Security and identity: Operator identity, SSO and RBAC](../architecture/08-security-and-identity.md#operator-identity-sso-and-rbac) |
 | Configuration audit | 0.2.0 | `ruralz bundle audit` reports findings such as a `Route` without an auth Policy or broad `Plugin` Capabilities, on the rendered Bundle | [CLI and API surface: Bundle audit](../reference/01-cli-and-api-surface.md#bundle-audit) |
 | End-to-end testing | 0.2.0 | `ruralz test run` sends declarative request cases, kept outside the Bundle, to a local `ruralzd` or a URL and checks each `Route` response | [CLI and API surface: Test case format](../reference/01-cli-and-api-surface.md#test-case-format) |
 | End-to-end tests for gRPC, SSE, WebSocket and TLS | 0.3.0 | `ruralz test run` cases with `protocol`, `steps`, `tls` and, for limits, `repeat` | [CLI and API surface: Protocol cases](../reference/01-cli-and-api-surface.md#protocol-cases) |
+| End-to-end tests for MQTT listeners and event sources | Planned (M4: Event ingress) | `ruralz test run` cases that publish a message as a device, or hand one to an event source without its broker, and check what becomes of it | [CLI and API surface: Device cases](../reference/01-cli-and-api-surface.md#device-cases) |
 | Content pinned by digest | 0.4.0 | A gRPC descriptor set, a GraphQL supergraph or a trusted-document list, named by `file` or OCI `image` with its `digest`, travels beside the Revision and is checked against its pin on every Node | [Configuration model: Content pinned by digest](../architecture/02-configuration-model.md#content-pinned-by-digest) |
 | OpenAPI import | 0.2.0 | `ruralz bundle import openapi` generates `Route` and `Upstream` resources from an OpenAPI 3.x document into an ordinary Bundle | [CLI and API surface: OpenAPI import](../reference/01-cli-and-api-surface.md#openapi-import) |
 | OpenAPI export | 0.2.0 | `ruralz bundle export openapi` emits OpenAPI 3.x for a rendered Bundle's HTTP `Route` resources | [CLI and API surface: Bundle exports](../reference/01-cli-and-api-surface.md#bundle-exports) |
 | OpenAPI document serving | Planned (M5) | Ruralz Gateway serves the exported document for a `Route` set; design per OQ-vision-and-positioning-11, and until then operators publish the exported file | [CLI and API surface: CLI command tree](../reference/01-cli-and-api-surface.md#cli-command-tree) |
 | Postman collection export | 0.2.0 | `ruralz bundle export postman` emits a collection for the same `Route` resources | [CLI and API surface: Bundle exports](../reference/01-cli-and-api-surface.md#bundle-exports) |
 | Graphviz DOT export | 0.2.0 | `ruralz bundle export dot` emits a DOT graph of `Route`, `Policy` and `Upstream` resources | [CLI and API surface: Bundle exports](../reference/01-cli-and-api-surface.md#bundle-exports) |
-| Plugin project scaffolding | 0.2.0 | `ruralz plugin init` scaffolds a `Plugin` project with the Rust, TinyGo or TypeScript PDK; C# Planned (M4) | [WASM plugin system: SDK matrix](../architecture/05-wasm-plugin-system.md#sdk-matrix) |
+| Plugin project scaffolding | 0.2.0 | `ruralz plugin init` scaffolds a `Plugin` project with the Rust, TinyGo, TypeScript or C# PDK | [WASM plugin system: SDK matrix](../architecture/05-wasm-plugin-system.md#sdk-matrix) |
 | Plugin build, test and publishing | 0.2.0 | `ruralz plugin build` compiles to WASM for Plugin ABI v1; `ruralz plugin test` runs on the same wazero host as `ruralzd`; `ruralz plugin push` publishes and signs; `ruralz plugin inspect` shows ABI, Phases and Capabilities | [WASM plugin system: Plugin commands](../architecture/05-wasm-plugin-system.md#plugin-commands) |
-| Kubernetes CRDs and Helm chart | 0.2.0 | CRDs in `ruralz.io/v1alpha1` and `ruralz.io/v1beta1`, mirroring every kind, and a Helm chart ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)) | [Configuration model: Kubernetes mapping](../architecture/02-configuration-model.md#kubernetes-mapping) |
+| Kubernetes CRDs and Helm chart | 0.2.0 | CRDs in `ruralz.io/v1alpha1` and `ruralz.io/v1beta1`, mirroring every kind, and a Helm chart ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)), which also installs the relays of another Region, Planned (M4: Multi-region) | [Configuration model: Kubernetes mapping](../architecture/02-configuration-model.md#kubernetes-mapping) |
+| Control Store in PostgreSQL | Planned (M4: Multi-region) | `controlStore.driver: postgres` keeps the state of Ruralz Control in a PostgreSQL database, in the place of Raft between the replicas | [Control plane and GitOps: Control Store in PostgreSQL](../architecture/04-control-plane-and-gitops.md#control-store-in-postgresql) |
 
 ## Request and response transformation
 
@@ -109,7 +111,7 @@ Ruralz shapes traffic with `Route` composition, CEL ([ADR-0019](../adr/0019-expr
 | Field selection, renaming and grouping | 0.1.0 | Composition step fields `target`, `select`, `rename`, `group` and `collection` | [Data plane: Merge rules](../architecture/03-data-plane.md#merge-rules) |
 | Sequential composition | 0.1.0 | `Route` `composition.mode: sequential`; later steps read earlier results through the CEL `steps` variable | [Data plane: Composition engine](../architecture/03-data-plane.md#composition-engine) |
 | Linear workflows | 0.1.0 | `sequential` composition with per-step `when`; dependency graphs of parallel and sequential stages need declared edges (OQ-data-plane-3) | [Data plane: Workflow composition](../architecture/03-data-plane.md#workflow-composition) |
-| Conditional requests and responses with CEL | 0.1.0 | `Policy.spec.when`, composition step `when` and `authz.cel` `config.rule`, compiled and cost-checked at validation | [Configuration model: CEL expressions and allowed places](../architecture/02-configuration-model.md#cel-expressions-and-allowed-places) |
+| Conditional requests and responses with CEL | 0.1.0 | `Policy.spec.when`, composition step `when` and `authz.cel` `config.rule`, compiled and cost-checked at validation; every expression over a request can also read `region`, that of its Node | [Configuration model: CEL expressions and allowed places](../architecture/02-configuration-model.md#cel-expressions-and-allowed-places) |
 | Header manipulation | 0.1.0 | `headers` Policy at `Gateway`, `Route` or `Upstream` scope, setting, adding and removing request and response headers | [Configuration model: Policy](../architecture/02-configuration-model.md#policy) |
 | Request body fields to headers or query | 0.1.0 | `transform.request` `set[]` copies body fields into headers or the query string | [Data plane: Transform Policies](../architecture/03-data-plane.md#transform-policies) |
 | CEL-built Upstream request bodies | 0.1.0 | `transform.request` `body` builds the Upstream body with CEL | [Data plane: Transform Policies](../architecture/03-data-plane.md#transform-policies) |
@@ -124,7 +126,7 @@ Ruralz shapes traffic with `Route` composition, CEL ([ADR-0019](../adr/0019-expr
 | Static (mock) responses | 0.2.0 | A `plugin` Policy short-circuits a request Phase with a static response; a built-in type per OQ-feature-catalog-3 | [Data plane: Short-circuit](../architecture/03-data-plane.md#short-circuit) |
 | WASM Plugins in every Phase | 0.2.0 | `Plugin` on Plugin ABI v1, attached by a `plugin` Policy in any Phase, run by wazero with deny-by-default Capabilities; the chunks of `onChunk` come from the streaming protocols and AI streams | [WASM plugin system: Plugin ABI v1](../architecture/05-wasm-plugin-system.md#plugin-abi-v1) |
 | Plugin hot-swap with canary percentage | 0.2.0 | A new `Plugin` digest arrives in a new Revision, compiled once per digest and swapped by Hot Reload, optionally to a canary share of traffic | [WASM plugin system: Hot-swap lifecycle](../architecture/05-wasm-plugin-system.md#hot-swap-lifecycle) |
-| proxy-wasm ABI adapter | Planned (M4) | An adapter runs modules written against the proxy-wasm ABI inside the Plugin host | [WASM plugin system: proxy-wasm stance](../architecture/05-wasm-plugin-system.md#proxy-wasm-stance) |
+| proxy-wasm ABI adapter | 0.6.0 | An adapter runs modules written against the proxy-wasm ABI inside the Plugin host | [WASM plugin system: proxy-wasm adapter](../architecture/05-wasm-plugin-system.md#proxy-wasm-adapter) |
 | JSON Schema response validation | Planned (M5) | `validation.json-schema` extended to response Phases per OQ-feature-catalog-3; a validation-class `plugin` Policy meanwhile | [Configuration model: Policy](../architecture/02-configuration-model.md#policy) |
 | Response compression | Planned (M5) | A `Policy` of a built-in compression type, not yet registered, at `Gateway` or `Route` scope in `onResponse`; type per OQ-feature-catalog-3 | [Data plane: Filter Chain execution](../architecture/03-data-plane.md#filter-chain-execution) |
 | Faster JSON decoding for merges and transforms | Planned (M5) | The JSON decoder behind `composition` merges, `transform.response` and `validation.json-schema` (OQ-feature-catalog-11) | [Data plane: Transform Policies](../architecture/03-data-plane.md#transform-policies) |
@@ -189,6 +191,7 @@ Client authentication types share slot `auth` and fail closed; authorization typ
 | AWS SigV4 request signing | 0.2.0 | `auth.upstream-sigv4` on an `Upstream`, signing every attempt at the transport-time hook after the last `onUpstreamRequest` Filter with the aws-sdk-go-v2 signer; credentials from `config.credentials`: `static` keys, the secret access key through `secretRef`, or keyless `web-identity` (AWS STS `AssumeRoleWithWebIdentity` for `config.roleArn`) or `instance-metadata` (IMDSv2) | [Security and identity: Upstream authentication](../architecture/08-security-and-identity.md#upstream-authentication) |
 | JWT signing | 0.2.0 | An `auth.jwt-sign` `Policy` on a `Route`, signing JWTs into the buffered Upstream response in `onResponse`: the claims objects at `config.paths`, or one token whose claims a CEL `config.claims` builds, written at `config.target`; RS256, PS256, ES256 or EdDSA with a private JWK or PEM key only through `secretRef`, never Plugin `config`; `exp` required, at most 24 hours ahead (target) | [Security and identity: JWT signing](../architecture/08-security-and-identity.md#jwt-signing) |
 | Token revocation | 0.2.0 | A signed revocation list that `auth.*` Policies check on every Node, fed by the Ruralz Control revocation API and sent over the Control Stream with signed high-water marks and Node-signed `Ack`s, persisted under `${RURALZ_DATA_DIR}`, or in file mode read from the unsigned JSON file `RURALZ_REVOCATION_FILE` names, re-read on change; tokens by `jti`, a subject's older tokens, IdP keys by `kid`, API keys, `auth.basic` users and client certificates; capped at 100,000 entries per Cluster (target) | [Security and identity: Revocation](../architecture/08-security-and-identity.md#revocation) |
+| WebSocket credentials of browsers | 0.6.0 | A page sends its credential as the subprotocol `ruralz.credential.<value>`, which `auth.jwt`, `auth.api-key` and `auth.basic` read where their header field is empty, and which no Upstream sees | [Security and identity: Credentials of a page that opens a WebSocket](../architecture/08-security-and-identity.md#credentials-of-a-page-that-opens-a-websocket) |
 
 ## AI gateway
 
@@ -196,8 +199,10 @@ In Ruralz, LLM providers are Upstreams governed by the same Policies, Consumers 
 
 | Feature | Status | Mechanism | Design |
 |---|---|---|---|
-| Unified OpenAI-compatible API | 0.3.0 | `AIProvider`, `AIModel` and an `Upstream` with `protocol: ai` and `ai.surface: openai`, translating to each provider dialect | [AI/LLM gateway: Unified API](../architecture/06-ai-llm-gateway.md#unified-api) |
+| Unified OpenAI-compatible API | 0.3.0 | `AIProvider`, `AIModel` and an `Upstream` with `protocol: ai` and `ai.surface: openai`, translating to each provider dialect; a request that names a guardrail of Amazon Bedrock in its header goes only to candidates that run it | [AI/LLM gateway: Unified API](../architecture/06-ai-llm-gateway.md#unified-api) |
+| Responses API of the façade | 0.6.0 | `POST /v1/responses` on `ai.surface: openai`, streamed or not, translated to each provider dialect, with the reasoning of a model in conversations that the client holds itself | [AI/LLM gateway: Façade requests of Responses](../architecture/06-ai-llm-gateway.md#façade-requests-of-responses) |
 | Native provider passthrough | 0.3.0 | `ai.surface` set to a provider's native API; request and response formats pass unchanged while Policies still apply, and `AIProvider` `allowedBetas` lets the beta features an operator lists through | [AI/LLM gateway: Native passthrough](../architecture/06-ai-llm-gateway.md#native-passthrough) |
+| Bedrock InvokeModel passthrough | 0.6.0 | `ai.surface: native` on `POST /model/{modelId}/invoke` and `/invoke-with-response-stream`, with the bodies and the streams of Claude models and the guardrail, latency and tier that a client names in its header | [AI/LLM gateway: InvokeModel](../architecture/06-ai-llm-gateway.md#invokemodel) |
 | OpenAI provider | 0.3.0 | `AIProvider` `dialect: openai` | [AI/LLM gateway: AIProvider, AIModel and dialect translation matrix](../architecture/06-ai-llm-gateway.md#aiprovider-aimodel-and-dialect-translation-matrix) |
 | Anthropic provider | 0.3.0 | `AIProvider` `dialect: anthropic` | [AI/LLM gateway: AIProvider, AIModel and dialect translation matrix](../architecture/06-ai-llm-gateway.md#aiprovider-aimodel-and-dialect-translation-matrix) |
 | Google Gemini provider | 0.3.0 | `AIProvider` `dialect: gemini`, with an API key or, for Vertex AI, `credentials.oauth2`, whose `metadata-server` and `token-exchange` grants need no key; native passthrough keeps the model path segment | [AI/LLM gateway: AIProvider, AIModel and dialect translation matrix](../architecture/06-ai-llm-gateway.md#aiprovider-aimodel-and-dialect-translation-matrix) |
@@ -221,7 +226,7 @@ In Ruralz, LLM providers are Upstreams governed by the same Policies, Consumers 
 | MCP gateway | 0.3.0 | `Route` to MCP servers on `http` Upstreams with auth Policies and `authz.cel` tool allow lists; for servers that keep sessions, affinity through `ring-hash` on `consumer.name` | [AI/LLM gateway: MCP and A2A stance](../architecture/06-ai-llm-gateway.md#mcp-and-a2a-stance) |
 | MCP Server from existing Routes | 0.3.0 | An `ai.mcp` Policy on a `Route` serves MCP tools, each generated from an existing `Route` and called through that Route's own Policies | [AI/LLM gateway: MCP Server](../architecture/06-ai-llm-gateway.md#mcp-server) |
 | A2A over HTTP and SSE Routes | 0.3.0 | Agent-to-agent traffic on ordinary HTTP and SSE Routes with the same auth, authz and admission Policies | [AI/LLM gateway: MCP and A2A stance](../architecture/06-ai-llm-gateway.md#mcp-and-a2a-stance) |
-| A2A-aware gateway | Planned (M5) | Agent cards, per-skill authorization and usage attribution on `Route` resources; timing per OQ-feature-catalog-16 | [AI/LLM gateway: MCP and A2A stance](../architecture/06-ai-llm-gateway.md#mcp-and-a2a-stance) |
+| A2A-aware gateway | Planned (M5) | Agent cards, per-skill authorization and usage attribution on `Route` resources | [AI/LLM gateway: MCP and A2A stance](../architecture/06-ai-llm-gateway.md#mcp-and-a2a-stance) |
 
 ## Services connectivity
 
@@ -244,13 +249,13 @@ Ruralz carries protocols natively through `Route` matching and `Upstream.spec.pr
 | Server-Sent Events with per-event Policies | 0.3.0 | SSE responses stream through `onChunk`, where Policies such as `ai.guardrail` act per event | [Multi-protocol: Server-Sent Events](../architecture/07-multi-protocol.md#server-sent-events) |
 | Direct WebSockets | 0.4.0 | `Upgrade: websocket` on a `Route` to a `websocket` Upstream, set up by `Upstream` `websocket`; `onChunk` per message | [Multi-protocol: Backpressure and per-message Policies](../architecture/07-multi-protocol.md#backpressure-and-per-message-policies) |
 | WebSocket multiplexing | 0.4.0 | `Upstream` `websocket.mode: multiplex`: one shared connection per Route and Endpoint per Node, envelope `ruralz.mux.v1` | [Multi-protocol: Multiplexing](../architecture/07-multi-protocol.md#multiplexing) |
-| HTTP publish to Kafka, NATS and MQTT | Planned (M4) | A REST `Route` to a `kafka`, `nats` or `mqtt` Upstream publishes the body as a message | [Multi-protocol: Publishing from HTTP](../architecture/07-multi-protocol.md#publishing-from-http) |
-| Kafka Upstreams | Planned (M4) | `Upstream` `protocol: kafka` with `messaging.topic` and CEL `messaging.key` | [Multi-protocol: Kafka, NATS JetStream and MQTT](../architecture/07-multi-protocol.md#kafka-nats-jetstream-and-mqtt) |
-| Advanced Kafka options | Planned (M4) | Further `messaging` options on the `kafka` Upstream; options per OQ-multi-protocol-8, credentials per OQ-multi-protocol-9 | [Multi-protocol: Advanced Kafka options](../architecture/07-multi-protocol.md#advanced-kafka-options) |
-| NATS JetStream Upstreams | Planned (M4) | `Upstream` `protocol: nats` with `messaging.topic` | [Multi-protocol: Kafka, NATS JetStream and MQTT](../architecture/07-multi-protocol.md#kafka-nats-jetstream-and-mqtt) |
-| MQTT Upstreams | Planned (M4) | `Upstream` `protocol: mqtt` toward external brokers | [Multi-protocol: Kafka, NATS JetStream and MQTT](../architecture/07-multi-protocol.md#kafka-nats-jetstream-and-mqtt) |
-| Topic ingress (async consumers) | Planned (M4) | `Route` `match.topic` consuming from `kafka`, `nats` or `mqtt` Upstreams into the Filter Chain; ingress per OQ-multi-protocol-10 and OQ-configuration-model-11 | [Multi-protocol: Topic ingress](../architecture/07-multi-protocol.md#topic-ingress) |
-| Embedded MQTT broker mode | Planned (M4) | Ruralz Gateway terminates MQTT so each PUBLISH gets a Route | [Multi-protocol: Embedded MQTT broker mode](../architecture/07-multi-protocol.md#embedded-mqtt-broker-mode) |
+| HTTP publish to Kafka, NATS and MQTT | 0.6.0 | A REST `Route` to a `kafka`, `nats` or `mqtt` Upstream publishes the body as a message | [Multi-protocol: Publishing from HTTP](../architecture/07-multi-protocol.md#publishing-from-http) |
+| Kafka Upstreams | 0.6.0 | `Upstream` `protocol: kafka` with `messaging.topic` or a CEL `topicExpression` and a CEL `messaging.key`, which can read the JSON body of the request, and SASL or mutual TLS toward the brokers | [Multi-protocol: Kafka, NATS JetStream and MQTT](../architecture/07-multi-protocol.md#kafka-nats-jetstream-and-mqtt) |
+| Advanced Kafka options | 0.6.0 | `messaging` `headers`, `messageId`, `acks`, `compression`, `partitioner` and `maxValueBytes`, and `credentials` by SCRAM, OAuth2 with SASL extensions, or Amazon MSK IAM | [Multi-protocol: Message options](../architecture/07-multi-protocol.md#message-options) |
+| NATS JetStream Upstreams | 0.6.0 | `Upstream` `protocol: nats` with `messaging.topic` as the subject, the confirmation of the stream, its duplicate window by `messaging.messageId`, and sign-in by password, token, NKey or credentials file | [Multi-protocol: Kafka, NATS JetStream and MQTT](../architecture/07-multi-protocol.md#kafka-nats-jetstream-and-mqtt) |
+| MQTT Upstreams | 0.6.0 | `Upstream` `protocol: mqtt` toward external MQTT 5 brokers, at QoS 1 or 0, with user properties and `retain` | [Multi-protocol: Kafka, NATS JetStream and MQTT](../architecture/07-multi-protocol.md#kafka-nats-jetstream-and-mqtt) |
+| Topic ingress (async consumers) | Planned (M4: Event ingress) | `Gateway` `eventSources` take the messages of `kafka`, `nats` or `mqtt` Upstreams, and each runs the Filter Chain of the `Route` whose `eventSources` and `match.topic` fit it, with retries, holds, dead letters and pauses, and a metric for the messages that wait at the broker | [Multi-protocol: Topic ingress](../architecture/07-multi-protocol.md#topic-ingress) |
+| Embedded MQTT broker mode | Planned (M4: Event ingress) | `Gateway` listeners with `protocol: mqtt` or `mqtts`, on which devices sign in by an `auth.*` Policy and every PUBLISH is a request on the `Route` whose `match.topic` fits it | [Multi-protocol: MQTT listeners](../architecture/07-multi-protocol.md#mqtt-listeners) |
 | SOAP and XML envelope integration | Planned (M5) | `transform.request` `body` builds XML envelopes with CEL string functions and `contentType: text/xml` for an `http` Upstream; reading XML responses needs a decoder (OQ-data-plane-17), a `plugin` Policy meanwhile | [Data plane: Transform Policies](../architecture/03-data-plane.md#transform-policies) |
 | Static content serving | Planned (M5) | A `Policy` of a built-in static-content type, not yet registered, short-circuiting a request Phase on a `Route`; type per OQ-feature-catalog-3 | [Data plane: Short-circuit](../architecture/03-data-plane.md#short-circuit) |
 | Egress through an HTTP proxy | Planned (M5) | An `Upstream` reaches its Endpoints through an outbound HTTP proxy; field per OQ-feature-catalog-6 | [Data plane: Upstream layer](../architecture/03-data-plane.md#upstream-layer) |
@@ -271,13 +276,13 @@ Ruralz rate limiting is a local token bucket at a per-Node ceiling plus GCRA in 
 | Circuit breakers and bulkheads | 0.1.0 | `Upstream` `circuitBreaker` (`consecutiveFailures`, `openDuration`, `maxConnections`) with CEL `failureWhen` over `response.status` and `error`, behind fixed guards: at least 20 legs in a rolling 10 s window, at least 50% of them failed, and 3 probe successes to close (target); an open breaker fails fast with an `RZ-UP` code | [Traffic management and resilience: Circuit breakers](../architecture/09-traffic-management-and-resilience.md#circuit-breakers) |
 | Health checks and outlier detection | 0.1.0 | Active probes and passive ejection per Node on each `Upstream`, with stalled attempts making an Endpoint suspect after `healthCheck.stallTimeout` and HTTP/2 connections closed when a ping goes unanswered for `healthCheck.pingTimeout` | [Traffic management and resilience: Health checking and outlier detection](../architecture/09-traffic-management-and-resilience.md#health-checking-and-outlier-detection) |
 | Granular timeouts | 0.1.0 | `Route` `timeout`, `Upstream` `timeout`, `retries.perTryTimeout`, `connectTimeout`, `tls.handshakeTimeout` and Policy `stateStoreTimeout`, nested per request, leg, attempt, dial and TLS handshake | [Traffic management and resilience: Deadlines](../architecture/09-traffic-management-and-resilience.md#deadlines) |
-| Retries with a retry budget | 0.1.0 | `retries.attempts` and CEL `retryOn` with full-jitter backoff; in-flight retries capped at max(3, 20% of in-flight originals) (target) | [Traffic management and resilience: Retries](../architecture/09-traffic-management-and-resilience.md#retries) |
+| Retries with a retry budget | 0.1.0 | `retries.attempts` and CEL `retryOn` with full-jitter backoff; its default goes by the HTTP method, for a unary `grpc` call by the idempotency level in the descriptors too, and repeats a GraphQL query whatever its method; retries in flight capped at max(3, 20% of the legs in flight) (target); other bounds by `retries.backoff` and `retries.budget` | [Traffic management and resilience: Retries](../architecture/09-traffic-management-and-resilience.md#retries) |
 | Load shedding | 0.1.0 | A fixed ceiling of 20,000 in-flight units per Node (target); a request past it gets 503 `RZ-RT-005` at once, never queued | [Data plane: Bounded resources](../architecture/03-data-plane.md#bounded-resources) |
 | IP filtering | 0.1.0 | `authz.ip` by CIDR on `source.ip`, which `Gateway` `trustedProxies` and listener `proxyProtocol` (PROXY protocol v2) derive behind load balancers | [Security and identity: IP filtering and GeoIP](../architecture/08-security-and-identity.md#ip-filtering-and-geoip) |
 | User-agent filtering | 0.1.0 | `authz.cel` `config.rule` matching `request.headers["user-agent"]`; a list beyond the `RZ-CFG-015` cost bound of 10,000 units (target) uses a `plugin` Policy | [Security and identity: Authorization](../architecture/08-security-and-identity.md#authorization) |
 | GeoIP filtering | 0.2.0 | `authz.geoip` by ISO 3166 country from a local MaxMind-format database, read with `github.com/oschwald/maxminddb-golang` from the `RURALZ_GEOIP_DATABASE_FILE` file, which the Node reads again when it changes, keeping the last valid database under `geoip_database_stale`; a `source.country` CEL variable per OQ-security-and-identity-14 | [Security and identity: IP filtering and GeoIP](../architecture/08-security-and-identity.md#ip-filtering-and-geoip) |
-| Request hedging | Planned (M4) | A second attempt to another Endpoint after a delay, for idempotent methods with replayable bodies, spending retry budget; `hedgeDelay` per OQ-traffic-management-and-resilience-5 | [Traffic management and resilience: Hedging](../architecture/09-traffic-management-and-resilience.md#hedging) |
-| Multi-region Cells | Planned (M4) | One `Cluster` and State Store per Region, optionally with a regional Ruralz Control; regional or global quotas | [Scalability and distributed state: Multi-region](../architecture/11-scalability-and-distributed-state.md#multi-region) |
+| Request hedging | 0.6.0 | `retries.hedgeDelay`: a second attempt to another Endpoint once the first has had no answer for that long, and the first good answer counts; for idempotent `http` methods, `graphql` queries and unary `grpc` calls whose descriptors declare an idempotency level, with an empty or buffered body; it spends one of `retries.attempts` and retry budget | [Traffic management and resilience: Hedging](../architecture/09-traffic-management-and-resilience.md#hedging) |
+| Multi-region Cells | Planned (M4: Multi-region) | One `Cluster` and State Store per Region, optionally with a regional Ruralz Control, whose Nodes turn to the home Region's while it is lost; regional or global quotas | [Scalability and distributed state: Multi-region](../architecture/11-scalability-and-distributed-state.md#multi-region) |
 
 ## Observability
 
@@ -287,14 +292,14 @@ Ruralz is OpenTelemetry-first ([ADR-0018](../adr/0018-telemetry-opentelemetry-pr
 |---|---|---|---|
 | OpenTelemetry tracing | 0.1.0 | `Gateway` `telemetry.otlp.endpoint`, `telemetry.otlp.tls` and `traceSampling` | [Observability: Tracing](../architecture/10-observability.md#tracing) |
 | Spans per Filter and upstream leg | 0.1.0 | Spans `ruralz.filter.<name>`, `ruralz.upstream.<name>` and `ruralz.route.match`; per-Route sampling per OQ-observability-5 | [Observability: Span model](../architecture/10-observability.md#span-model) |
-| Trace context propagation | 0.1.0 | `traceparent` and `tracestate` injected into every HTTP and gRPC leg; Kafka, NATS and MQTT 5 legs Planned (M4) | [Observability: Propagation](../architecture/10-observability.md#propagation) |
+| Trace context propagation | 0.1.0 | `traceparent` and `tracestate` injected into every HTTP and gRPC leg and every message to Kafka, NATS or MQTT 5 | [Observability: Propagation](../architecture/10-observability.md#propagation) |
 | Prometheus metrics | 0.1.0 | `/metrics` on admin port 9901 with `ruralz_<component>_<name>_<unit>` metrics labeled by `Route` and `Upstream` | [Observability: Metrics catalog](../architecture/10-observability.md#metrics-catalog) |
 | Structured process logs | 0.1.0 | `slog` JSON lines on stdout at the level from `RURALZ_LOG_LEVEL`; OTLP logs when `Gateway` `telemetry.otlp` is set | [Observability: Process logs](../architecture/10-observability.md#process-logs) |
 | Selectable access logs | 0.1.0 | `Gateway` `telemetry.accessLog.when` selects records written in `onLog`, keyed by `Route`, `Consumer` and `Upstream`; format and destination per OQ-observability-3 | [Observability: Access logs](../architecture/10-observability.md#access-logs) |
 | Delivery to any backend through the Collector | 0.1.0 | OTLP traces, metrics and logs from `Gateway` `telemetry.otlp` to an operator-run OpenTelemetry Collector, which exports to the chosen backend | [Observability: Telemetry pipeline](../architecture/10-observability.md#telemetry-pipeline) |
 | Grafana dashboard pack | 0.1.0 | Apache-2.0 dashboards over `Route`, `Upstream`, `Policy`, Plugin, Ruralz Control and AI metrics | [Observability: Grafana dashboard pack](../architecture/10-observability.md#grafana-dashboard-pack) |
 | Degraded-state reporting | 0.1.0 | `ruralz_node_degraded_info` with a reason per degraded condition, such as `lkg_boot` or `state_store_breaker_open` | [Observability: Degraded states](../architecture/10-observability.md#degraded-states) |
-| Debugging tools | 0.1.0 | `/debug/pprof/` profiles on 9901 and `ruralz dev tap` streaming redacted traffic from `/tap` | [Observability: Debugging tools](../architecture/10-observability.md#debugging-tools) |
+| Debugging tools | 0.1.0 | `/debug/pprof/` profiles on 9901, `ruralz dev tap` streaming redacted traffic from `/tap`, and `/debug/event-sources` with what each event source reads and where it stands still, Planned (M4: Event ingress) | [Observability: Debugging tools](../architecture/10-observability.md#debugging-tools) |
 | Ruralz Control observability | 0.2.0 | Ruralz Control exports metrics, traces and logs like a Node, including Rollouts, NACKs, Drift and audit lag | [Observability: Control plane observability](../architecture/10-observability.md#control-plane-observability) |
 | AI telemetry | 0.3.0 | OpenTelemetry `gen_ai` attributes and AI metrics for tokens, cost, time to first token, fallbacks and budgets per `AIModel` | [Observability: AI observability](../architecture/10-observability.md#ai-observability) |
 | Prompt and completion capture | 0.3.0 | `AIModel` `captureContent`, off by default: prompts and completions on spans after guardrail redaction, reported by `ruralz bundle audit` | [Observability: Content capture](../architecture/10-observability.md#content-capture) |
@@ -327,7 +332,7 @@ These features are deliberately outside M0 to M5.
 | NTLM authentication toward Upstreams | NTLM authenticates a TCP connection, breaking connection pooling, and needs MD4 and HMAC-MD5, which fail the FIPS build | `auth.upstream-oauth2` or Upstream mTLS |
 | A serverless function invocation protocol | No researched invocation library or `Upstream.spec.protocol` value (OQ-feature-catalog-10) | An `http` `Upstream` to an HTTP-reachable function |
 | AMQP brokers and cloud queues (AMQP consumers and producers, Azure Service Bus, Google Cloud Pub/Sub, Amazon SNS, Amazon SQS) | No researched Go library (OQ-multi-protocol-14, option (a)) | `kafka`, `nats` or `mqtt` Upstreams, or a bridge |
-| Native broker wire-protocol proxying (Kafka, transparent MQTT, NATS client protocol) | A wire proxy would hide messages from the Route and Filter Chain model (P7); Kafka proxying is revisited at M4 (OQ-multi-protocol-11) | Mediated `kafka`, `nats` and `mqtt` Upstreams and the embedded MQTT broker mode, Planned (M4) |
+| Native broker wire-protocol proxying (Kafka, transparent MQTT, NATS client protocol) | A wire proxy would hide messages from the Route and Filter Chain model (P7) | Mediated `kafka`, `nats` and `mqtt` Upstreams; MQTT listeners for devices are Planned (M4: Event ingress) |
 | Vendor-specific telemetry SDKs and native exporters | OpenTelemetry-first: one OTLP path, with delivery owned by the Collector ([ADR-0018](../adr/0018-telemetry-opentelemetry-prometheus-exporter.md)) | OTLP through the OpenTelemetry Collector |
 | Prebuilt dashboards for tools other than Grafana | Ruralz maintains one dashboard pack; other views are community work | JSON access logs and OTLP signals in any backend |
 | Kubernetes Gateway API conformance | Deferred by [ADR-0016](../adr/0016-kubernetes-helm-and-crds.md) in favor of CRDs that mirror every kind | Ruralz CRDs and the Helm chart |
@@ -337,19 +342,19 @@ These features are deliberately outside M0 to M5.
 
 Counts of catalog rows per category and status, a release or a milestone still planned; each row sums across to its Total, and the category rows sum to the Total row. Not planned features are counted separately below.
 
-| Category | 0.1.0 | 0.2.0 | 0.3.0 | 0.4.0 | 0.5.0 | M4 | M5 | Total |
-|---|---|---|---|---|---|---|---|---|
-| CI/CD, GitOps and development tools | 12 | 15 | 1 | 1 | 0 | 0 | 2 | 31 |
-| Request and response transformation | 16 | 3 | 0 | 0 | 0 | 1 | 3 | 23 |
-| Security | 10 | 3 | 0 | 0 | 0 | 0 | 1 | 14 |
-| Routing | 9 | 2 | 0 | 0 | 0 | 0 | 0 | 11 |
-| Authentication and authorization | 9 | 6 | 0 | 0 | 0 | 0 | 0 | 15 |
-| AI gateway | 0 | 0 | 25 | 0 | 0 | 0 | 1 | 26 |
-| Services connectivity | 2 | 1 | 1 | 9 | 2 | 7 | 3 | 25 |
-| Traffic management | 14 | 1 | 0 | 0 | 0 | 2 | 0 | 17 |
-| Observability | 10 | 1 | 2 | 0 | 0 | 0 | 3 | 16 |
-| API governance and monetization | 3 | 0 | 0 | 0 | 0 | 0 | 1 | 4 |
-| Total | 85 | 32 | 29 | 10 | 2 | 10 | 14 | 182 |
+| Category | 0.1.0 | 0.2.0 | 0.3.0 | 0.4.0 | 0.5.0 | 0.6.0 | M4 | M5 | Total |
+|---|---|---|---|---|---|---|---|---|---|
+| CI/CD, GitOps and development tools | 12 | 15 | 1 | 1 | 0 | 0 | 2 | 2 | 33 |
+| Request and response transformation | 16 | 3 | 0 | 0 | 0 | 1 | 0 | 3 | 23 |
+| Security | 10 | 3 | 0 | 0 | 0 | 0 | 0 | 1 | 14 |
+| Routing | 9 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 11 |
+| Authentication and authorization | 9 | 6 | 0 | 0 | 0 | 1 | 0 | 0 | 16 |
+| AI gateway | 0 | 0 | 25 | 0 | 0 | 2 | 0 | 1 | 28 |
+| Services connectivity | 2 | 1 | 1 | 9 | 2 | 5 | 2 | 3 | 25 |
+| Traffic management | 14 | 1 | 0 | 0 | 0 | 1 | 1 | 0 | 17 |
+| Observability | 10 | 1 | 2 | 0 | 0 | 0 | 0 | 3 | 16 |
+| API governance and monetization | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 4 |
+| Total | 85 | 32 | 29 | 10 | 2 | 10 | 5 | 14 | 187 |
 
 Not planned: 13 features, listed in [Not planned](#not-planned).
 
@@ -357,12 +362,13 @@ Not planned: 13 features, listed in [Not planned](#not-planned).
 
 ```mermaid
 flowchart LR
-    C["182 features, all free"] --> R1["0.1.0: 85"]
+    C["187 features, all free"] --> R1["0.1.0: 85"]
     C --> R2["0.2.0: 32"]
     C --> R3["0.3.0: 29"]
     C --> R4["0.4.0: 10"]
     C --> R5["0.5.0: 2"]
-    C --> M4["Planned (M4): 10"]
+    C --> R6["0.6.0: 10"]
+    C --> M4["Planned (M4): 5"]
     C --> M5["Planned (M5): 14"]
 ```
 
@@ -381,7 +387,5 @@ A row whose Status names a release works in that release; a Node refuses a Polic
 | OQ-feature-catalog-9 | OQ-observability-5 asks only about per-Route sampling: does per-Route exporter selection extend it or need a new Observability Open question, and do per-`Upstream` log records need new access log fields? | (a) Resolve OQ-observability-2 and -3, extend -5 to per-Route exporter selection, then add per-leg access log fields (proposed); (b) Collector-side routing only, marking per-Route export selection Not planned; (c) a `plugin` Policy at `onLog` | observability | Yes, for the M5 observability rows |
 | OQ-feature-catalog-10 | Should serverless function invocation (such as AWS Lambda) get a mechanism or stay Not planned? | (a) Not planned (current); (b) an `http` `Upstream` with `auth.upstream-sigv4` after research on the invocation API; (c) a `lambda` protocol value by ADR | multi-protocol | No |
 | OQ-feature-catalog-11 | Is faster JSON decoding a catalog feature, and which decoder would it need? | (a) Keep the row, met by a faster decoder with a tech stack catalog row (proposed); (b) Not planned | tech-stack-and-libraries | No |
-| OQ-feature-catalog-15 | Should SSO for Ruralz Console move earlier than M5? | (a) Keep Planned (M5); (b) OIDC at M4 and SAML at M5; (c) all of it at M4 | control-plane-and-gitops | No |
-| OQ-feature-catalog-16 | Should the A2A-aware gateway (agent cards, per-skill authorization, usage attribution) move earlier than M5? A2A over plain HTTP and SSE Routes is served either way | (a) Keep Planned (M5); (b) move to M4; (c) ship A2A-aware features as Plugins first | ai-llm-gateway | No |
 | OQ-feature-catalog-17 | Should Ruralz add an out-of-process extension point beside WASM Plugins and CEL? | (a) Not planned; (b) a registered Policy type; (c) a Plugin Host Function | wasm-plugin-system | No |
 | OQ-feature-catalog-19 | Pack section 1, P1 and vision product non-goal 8 promise one feature set in every public build, including the FIPS build, while pack section 8.4 turns HTTP/3 off in FIPS builds (OQ-tech-stack-and-libraries-9). Which rule wins? | (a) Amend the pack, P1 and non-goal 8 to exempt HTTP/3 from the FIPS build; (b) ship HTTP/3 in the FIPS build with a caveat (OQ-tech-stack-and-libraries-9 option (b)) | ruralz-core | Yes, for the FIPS build, Planned (M5) |

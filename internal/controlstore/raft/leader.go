@@ -23,11 +23,11 @@ import (
 // once it applied every entry committed before the election do leader
 // services start (ADR-0006 "Consensus").
 func (s *Store) leadershipLoop() {
+	defer s.endLeadership()
 	ch := s.r.LeaderCh()
 	for {
 		select {
 		case <-s.ctx.Done():
-			s.endLeadership()
 			return
 		case isLeader := <-ch:
 			gen := s.endLeadership()
@@ -68,18 +68,26 @@ func (s *Store) becomeLeader(gen uint64) {
 	if s.r.State() != hraft.Leader || s.r.CurrentTerm() != term {
 		return
 	}
-	s.mu.Lock()
-	if s.leadGen != gen || s.halted != nil || s.closed {
-		s.mu.Unlock()
+	lead := s.publish(gen, term)
+	if lead == nil {
 		return
 	}
-	lead := &leadState{term: term, barrier: s.machine.Index(), lost: make(chan struct{})}
-	s.lead = lead
-	close(s.leadChanged)
-	s.leadChanged = make(chan struct{})
-	s.mu.Unlock()
 	s.log.Info("leader services start")
 	s.leaderServices(lead)
+}
+
+// publish publishes the leadership of a term, unless it ended since gen, or the
+// store did.
+func (s *Store) publish(gen, term uint64) *leadState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.leadGen != gen || s.halted != nil || s.closed {
+		return nil
+	}
+	s.lead = &leadState{term: term, barrier: s.machine.Index(), lost: make(chan struct{})}
+	close(s.leadChanged)
+	s.leadChanged = make(chan struct{})
+	return s.lead
 }
 
 // leadership returns the published leadership, or nil.
@@ -93,11 +101,7 @@ func (s *Store) leadership() *leadState {
 // Control Store version of a new store, this replica's status report, the
 // audit retention and the optional timed soak.
 func (s *Store) leaderServices(lead *leadState) {
-	// Reports a previous term received are stale; this term collects its
-	// own.
-	s.mu.Lock()
-	clear(s.live)
-	s.mu.Unlock()
+	s.ClearReports()
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.wg.Go(func() {
 		select {
@@ -118,10 +122,7 @@ func (s *Store) leaderServices(lead *leadState) {
 		}
 	}
 	signal(s.reportCh)
-	s.wg.Go(func() { s.auditLoop(ctx) })
-	if s.cfg.TimedFinalizeAudit != nil {
-		s.wg.Go(func() { s.timedSoakLoop(ctx) })
-	}
+	s.wg.Go(func() { s.Lead(ctx) })
 }
 
 // AwaitLeadership blocks until this replica leads after its Barrier and
@@ -164,6 +165,10 @@ func (s *Store) Leader() (controlstore.ServerID, string) {
 
 // electionTimeout returns raft's election timeout.
 func (s *Store) electionTimeout() time.Duration { return s.r.ReloadableConfig().ElectionTimeout }
+
+// StaleAfter returns how long a replica is fresh without word from a leader,
+// which is one election timeout.
+func (s *Store) StaleAfter() time.Duration { return s.electionTimeout() }
 
 // Freshness returns this replica's fencing state: fresh while it leads or
 // heard from a leader within one election timeout, measured on raft's own
@@ -210,20 +215,25 @@ func (s *Store) MayServe(a controlstore.Assignment, nodeHasActive bool) bool {
 		return false
 	}
 	var accepted, latest bool
-	s.machine.View(func(v controlstore.View) {
-		accepted = v.Accepted(a)
-		la, ok := v.LatestAssignment(a.Cluster)
-		latest = ok && la.Fence == a.Fence
-	})
+	s.machine.View(func(v controlstore.View) { accepted, latest = v.Accepted(a), v.Latest(a) })
 	if !accepted {
 		return false
 	}
-	if !s.content.has(a.Digest) {
+	if !s.content.Has(a.Digest) {
 		signal(s.fetchCh)
 		return false
 	}
 	f, _ := s.Freshness()
 	return controlstore.MayServeAssignment(f, latest, nodeHasActive)
+}
+
+// checkLeader returns nil while this replica leads after its Barrier, else
+// RZ-CP-004 with the leader's address.
+func (s *Store) checkLeader() error {
+	if s.leadership() == nil {
+		return s.notLeader()
+	}
+	return nil
 }
 
 // notLeader returns RZ-CP-004 with the leader's address.
@@ -250,9 +260,26 @@ func (s *Store) TransferLeadership(ctx context.Context, from controlstore.Server
 	if from != s.id || s.leadership() == nil {
 		return s.notLeader()
 	}
-	if len(s.otherVoters()) == 0 {
-		return controlstore.Errorf(controlstore.ErrNoLeader, "%w", errNoOtherVoter)
+	return s.handOver(ctx)
+}
+
+// StepDown hands leadership to another voter when this replica leads and one
+// exists, like TransferLeadership. It tries once, so a Shutdown after it waits
+// for nobody.
+func (s *Store) StepDown(ctx context.Context) error {
+	if s.r.State() != hraft.Leader || len(s.otherVoters()) == 0 || s.steppedDown.Swap(true) {
+		return nil
 	}
+	err := s.handOver(ctx)
+	if hook := s.afterStepDown.Load(); hook != nil {
+		(*hook)(err)
+	}
+	return err
+}
+
+// handOver hands leadership to another voter within TransferWait on the store's
+// clock; RZ-CP-004 when none took over by then, or there is none.
+func (s *Store) handOver(ctx context.Context) error {
 	tctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	t := s.clk.AfterFunc(controlstore.TransferWait, cancel)
@@ -355,8 +382,8 @@ func (s *Store) transferLeadership(ctx context.Context) error {
 // connection, and whether that is within one election timeout, the window in
 // which a follower still counts the leader fresh.
 func (s *Store) contact(id controlstore.ServerID) (at time.Time, ok bool) {
-	at, ok = s.trans.lastHeard(id)
-	return at, ok && s.trans.rclk.Since(at) < s.electionTimeout()
+	at, ok = s.net.LastHeard(id)
+	return at, ok && s.net.Since(at) < s.electionTimeout()
 }
 
 // inContact reports whether the leader is in contact with voter id.
@@ -379,8 +406,8 @@ func (s *Store) RemoveVoter(ctx context.Context, id controlstore.ServerID, audit
 	if err := id.Validate(); err != nil {
 		return err
 	}
-	if s.leadership() == nil {
-		return s.notLeader()
+	if err := s.checkLeader(); err != nil {
+		return err
 	}
 	if id == s.id {
 		return controlstore.Errorf(controlstore.ErrRemoveRefused, "server %s is the leader; transfer leadership first", id)

@@ -78,10 +78,8 @@ func (f facade) again(data []byte, maxFrame int, m dialect.Memory) ([]*dialect.E
 func (f facade) outcome() *dialect.Outcome        { return f.t.Outcome() }
 func (f facade) complete() bool                   { return f.t.Outcome().Complete() }
 func (f facade) kept() int64                      { return f.t.Kept() }
+func (f facade) sent(e *dialect.Event)            { f.t.Sent(e) }
 func (f facade) problem(p problem.Problem) []byte { return f.t.Problem(p) }
-
-// The events of Chat Completions have no numbers.
-func (facade) sent(*dialect.Event) {}
 
 // given reads the events of a stream that the client gets as they are: every
 // Policy has read them, and one may have made something of them that the API does

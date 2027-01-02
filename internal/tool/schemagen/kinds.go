@@ -21,6 +21,13 @@ type version struct {
 	// conversion"). The Node's serve check reads resources in that form, so
 	// the served-feature table holds this version's paths alone.
 	hub bool
+	// storable is set once a minor release before this one serves the
+	// version, so that whoever goes back to that release still reads what the
+	// API server stores. The CustomResourceDefinitions store objects in the
+	// newest such version, whichever one is the hub's
+	// (docs/engineering/04-release-versioning-and-compatibility.md "Control
+	// plane and data plane version skew").
+	storable bool
 	// resources are the ten kinds in the canonical resource order, and
 	// configs the config type of every Policy type; each carries a
 	// +ruralz:policyType marker naming its type.
@@ -39,6 +46,7 @@ func v1alpha1Version() version {
 		name:       "v1alpha1",
 		apiVersion: v1alpha1.APIVersion,
 		hub:        true,
+		storable:   true,
 		known: wellKnown{
 			duration:      reflect.TypeFor[v1alpha1.Duration](),
 			byteSize:      reflect.TypeFor[v1alpha1.ByteSize](),
@@ -97,6 +105,7 @@ func v1beta1Version() version {
 	return version{
 		name:       "v1beta1",
 		apiVersion: v1beta1.APIVersion,
+		storable:   true,
 		known: wellKnown{
 			duration:      reflect.TypeFor[v1beta1.Duration](),
 			byteSize:      reflect.TypeFor[v1beta1.ByteSize](),

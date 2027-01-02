@@ -133,6 +133,11 @@ func landing(r *Request, err error) func(text string) string {
 				add("stored ID")
 			}
 		}
+		for _, item := range r.Items {
+			if item.ID == text {
+				add("item ID")
+			}
+		}
 		if len(in) == 0 {
 			return nowhere
 		}

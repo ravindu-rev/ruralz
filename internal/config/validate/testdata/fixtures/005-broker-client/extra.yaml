@@ -1,0 +1,79 @@
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: balanced}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}], loadBalancing: {algorithm: round-robin}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: breaker}
+spec: {protocol: mqtt, endpoints: [{address: "mqtt.shop.svc:1883"}], circuitBreaker: {maxConnections: 1, maxPendingRequests: 0}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: defaults}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092", weight: 1}], loadBalancing: {}, healthCheck: {passive: {}}, circuitBreaker: {}, retries: {}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: discovered}
+spec: {protocol: kafka, discovery: {type: dns, service: kafka.shop.svc}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: empty}
+spec: {protocol: mqtt}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: hashed}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], loadBalancing: {algorithm: ring-hash, hashKey: request.path}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: pinged}
+spec: {protocol: mqtt, endpoints: [{address: "mqtt.shop.svc:1883"}], healthCheck: {pingTimeout: 1s}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: probed}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}], healthCheck: {active: {service: kafka}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: probed-by-default}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], healthCheck: {active: {}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: repeated}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}], retries: {attempts: 3, perTryTimeout: 1s, retryOn: 'error != null'}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: retried}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], retries: {attempts: 3, perTryTimeout: 1s, retryOn: 'error != null'}, circuitBreaker: {consecutiveFailures: 3, openDuration: 5s, failureWhen: 'error != null'}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: stalled}
+spec: {protocol: mqtt, endpoints: [{address: "mqtt.shop.svc:1883"}], healthCheck: {stallTimeout: 2s}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: versioned}
+spec: {protocol: mqtt, endpoints: [{address: "mqtt.shop.svc:1883"}], httpVersion: h2c}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: watched}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], healthCheck: {passive: {consecutiveErrors: 1}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: watched-longer}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}], healthCheck: {passive: {ejectionTime: 31s}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: weighted}
+spec: {protocol: nats, endpoints: [{address: "nats-0.shop.svc:4222", weight: 2}, {address: "nats-1.shop.svc:4222"}, {address: "nats-2.shop.svc:4222", weight: 0}]}

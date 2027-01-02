@@ -63,7 +63,7 @@ func (r *Rejection) Error() string {
 
 // Result is the outcome of one applied entry.
 type Result struct {
-	// Index is the Raft index of the entry.
+	// Index is the log index of the entry.
 	Index uint64
 	// Rejected is nil when the entry was accepted.
 	Rejected *Rejection
@@ -114,6 +114,17 @@ const (
 	HaltSnapshot = "snapshot_predates_advance"
 	// HaltReport: the leader rejected this replica's status report.
 	HaltReport = "report_rejected"
+	// HaltDatabase: the database of the postgres driver does not hold what
+	// this replica applied, as after a failover to a standby that lagged.
+	HaltDatabase = "database_diverged"
+	// HaltRemoved: this replica was removed from the deployment.
+	HaltRemoved = "removed"
+	// HaltKey: this replica's key-encryption key does not open the keys the
+	// Control Store holds.
+	HaltKey = "key_encryption_key"
+	// HaltHistory: the deployment lost the history of the state from which this
+	// relay served. It serves from the one that there is once it starts again.
+	HaltHistory = "history_lost"
 )
 
 // Machine is the deterministic Control Store state machine: both drivers
@@ -121,17 +132,45 @@ const (
 // identical (ADR-0006). Apply runs on one goroutine; View may run on any.
 type Machine struct {
 	binary Version
+	// clusterOf is the option ClusterOf.
+	clusterOf func(bucket string, value []byte) string
 
 	mu sync.RWMutex
 	st *state
+	// log is what the machine remembers of the entries it applied last.
+	log *changeLog
 	// changed is closed and replaced after every applied index.
 	changed chan struct{}
 }
 
+// MachineOption is an option of NewMachine.
+type MachineOption func(*Machine)
+
+// KeepChanges has the machine remember the last n changes in place of
+// ChangesKept; zero leaves these.
+func KeepChanges(n int) MachineOption {
+	return func(m *Machine) {
+		if n > 0 {
+			m.log = newChangeLog(n)
+		}
+	}
+}
+
+// ClusterOf has the machine note the Cluster of a record that an entry changes
+// or deletes, where the keys of its bucket do not name it: fn returns the
+// Cluster from the record's value, and "" for every other bucket.
+func ClusterOf(fn func(bucket string, value []byte) string) MachineOption {
+	return func(m *Machine) { m.clusterOf = fn }
+}
+
 // NewMachine returns an empty machine for a binary of version binary: it
 // halts on anything newer.
-func NewMachine(binary Version) *Machine {
-	return &Machine{binary: binary, st: newState(), changed: make(chan struct{})}
+func NewMachine(binary Version, opts ...MachineOption) *Machine {
+	m := &Machine{binary: binary, st: newState(), log: newChangeLog(ChangesKept), changed: make(chan struct{})}
+	for _, o := range opts {
+		o(m)
+	}
+	return m
 }
 
 // Binary returns the binary version the machine runs.
@@ -149,7 +188,7 @@ func (m *Machine) Changed() <-chan struct{} {
 func (m *Machine) View(fn func(View)) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	fn(View{st: m.st})
+	fn(View{st: m.st, log: m.log})
 }
 
 // Index returns the last applied index.
@@ -185,9 +224,10 @@ func (m *Machine) Apply(index uint64, data []byte) (Result, error) {
 			return Result{}, &HaltError{Reason: HaltVersion, Err: fmt.Errorf("entry %d sets the Control Store version %s, above this binary's %s", index, v.Version, m.binary)}
 		}
 	}
+	entry := Sum(data)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	t := &txn{st: m.st, index: index, cmd: cmd}
+	t := &txn{st: m.st, index: index, cmd: cmd, clusterOf: m.clusterOf}
 	res := Result{Index: index}
 	for i, op := range cmd.Ops {
 		if rej := t.apply(op); rej != nil {
@@ -196,6 +236,7 @@ func (m *Machine) Apply(index uint64, data []byte) (Result, error) {
 			res.Rejected = rej
 			res.AuditSeqs = nil
 			m.st.index = index
+			m.log.add(index, entry, nil)
 			m.notifyLocked()
 			return res, nil
 		}
@@ -204,6 +245,11 @@ func (m *Machine) Apply(index uint64, data []byte) (Result, error) {
 	res.Released = t.released()
 	res.Advanced = slices.ContainsFunc(cmd.Ops, func(op Op) bool { return op.OpType() == OpAdvanceVersion })
 	m.st.index = index
+	if t.reopened {
+		m.log.forget(index)
+		t.changes = nil
+	}
+	m.log.add(index, entry, t.changes)
 	m.notifyLocked()
 	return res, nil
 }
@@ -231,6 +277,10 @@ func (m *Machine) SetConfiguration(index uint64, members []Member) {
 	}
 	if index > m.st.index {
 		m.st.index = index
+		m.log.add(index, membersDigest(ms), []Change{{Part: Part{Kind: PartMembers}}})
+	} else {
+		// The change has no index of its own, so nobody can be told of it.
+		m.log.forget(m.st.index)
 	}
 	m.notifyLocked()
 }
@@ -247,16 +297,10 @@ func (m *Machine) CheckRun(snapshotIndex uint64) error {
 	if !m.st.versionSet {
 		return nil
 	}
-	v := m.st.version
-	switch c := m.binary.Compare(v); {
-	case c < 0:
-		return &HaltError{Reason: HaltVersion, Err: fmt.Errorf("the Control Store version %s is above this binary's %s", v, m.binary)}
-	case c == 0:
-		return nil
-	case !m.binary.Succeeds(v):
-		return &HaltError{Reason: HaltSkippedMinor, Err: fmt.Errorf("this binary's %s is more than one minor above the Control Store version %s", m.binary, v)}
+	if err := m.st.version.CheckBinary(m.binary); err != nil {
+		return err
 	}
-	if m.st.advance != nil && snapshotIndex < m.st.advance.Index {
+	if m.binary != m.st.version && m.st.advance != nil && snapshotIndex < m.st.advance.Index {
 		return &HaltError{Reason: HaltSnapshot, Err: fmt.Errorf("the local snapshot at index %d predates the version-advance entry at %d", snapshotIndex, m.st.advance.Index)}
 	}
 	return nil

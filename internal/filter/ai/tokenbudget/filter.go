@@ -62,6 +62,7 @@ type Filter struct {
 
 var (
 	_ filter.Consumptive = (*Filter)(nil)
+	_ filter.Withdrawer  = (*Filter)(nil)
 	_ filter.Finisher    = (*Filter)(nil)
 )
 
@@ -239,6 +240,10 @@ func (flt *Filter) send(s *statestore.Settlement) {
 		flt.enqueue.Enqueue(statestore.ClassSettle, &statestore.Write{Kind: statestore.OpSettle, Timeout: flt.timeout, Settle: s})
 	}
 }
+
+// Withdraw settles the reservation of a request that leaves no trace, which has no
+// onLog (filter.Withdrawer).
+func (flt *Filter) Withdraw(_ context.Context, x filter.Exchange) { flt.settle(x) }
 
 // Finish counts the decision that a follower took over, when the Policy it
 // follows took it after Prepare, and gives the reqState back

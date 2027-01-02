@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
@@ -71,6 +72,14 @@ type Error struct {
 	Upstream string
 	Endpoint string
 	Attempts int
+	// Answer is the status of the Upstream's answer for which Step failed, and
+	// RetryAfter the time that its Retry-After asks for; zero unless the code is
+	// CodeStepStatus.
+	Answer     int
+	RetryAfter time.Duration
+	// Final says that the message broker of Step refused its message for good
+	// (upstream.LegError.Final).
+	Final bool
 	// Err is the coded error.
 	Err error
 }

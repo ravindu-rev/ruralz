@@ -70,7 +70,7 @@ func newLoop(t *testing.T, content string, asJSON bool, req launch.Request) *loo
 	lo := o.launchOptions()
 	req.Source = writeFile(t, t.TempDir(), "bundle.yaml", content)
 	l.runner = &runner{
-		sio: command.NewIO(l.stdout, l.stderr, nil, epoch, "linux"), clock: l.clk, lo: lo, ws: ws, src: req.Source,
+		sio: command.NewIO(l.stdout, l.stderr, nil, epoch, "linux"), clock: l.clk, ws: ws, src: req.Source,
 		json: asJSON, readyTimeout: launch.DefaultReadyTimeout,
 		out: command.NewLineWriter(l.stdout), errw: command.NewLineWriter(l.stderr),
 		sup:      launch.NewSupervisor(ws, "ruralzd", lo, nil, nil),
@@ -255,8 +255,8 @@ func TestCheckActivation(t *testing.T) {
 		timeout  = launch.DefaultReadyTimeout
 		rejected = "rejected, still serving <active>"
 	)
-	unserved := refusal(ofTheSwap, "t2", "RZ-CFG-040", `field "topic" is not served by this release (Planned (M4))`, false)
-	const unservedText = `: RZ-CFG-040 field "topic" is not served by this release (Planned (M4))`
+	unserved := refusal(ofTheSwap, "t2", "RZ-CFG-040", `field "example" is not served by this release (Planned (M5))`, false)
+	const unservedText = `: RZ-CFG-040 field "example" is not served by this release (Planned (M5))`
 	for _, tc := range []struct {
 		name string
 		// before is lastRejected at the swap, and hidden says that ruralzd did
@@ -602,6 +602,24 @@ func tlsBundle() string {
 		"            privateKey: {secretRef: {provider: env, name: RURALZ_SECRET_KEY}}\n", 1)
 }
 
+// deviceBundle is helloBundle with listeners for devices beside the listener http.
+func deviceBundle() string {
+	devices := strings.NewReplacer("    - name: http\n", "    - name: meters\n      protocol: mqtt\n      port: 1883\n      mqtt: {authentication: key}\n"+
+		"    - name: sensors\n      protocol: mqtts\n      port: 8883\n      mqtt: {authentication: key}\n      tls:\n        certificates:\n"+
+		"          - name: main\n            certificate: {secretRef: {provider: env, name: RURALZ_SECRET_CERT}}\n"+
+		"            privateKey: {secretRef: {provider: env, name: RURALZ_SECRET_KEY}}\n    - name: http\n")
+	return devices.Replace(helloBundle) + "---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata:\n  name: key\nspec:\n  type: auth.api-key\n  config: {}\n"
+}
+
+// topicBundle is helloBundle with a topic in place of its listener.
+func topicBundle() string {
+	return strings.NewReplacer(
+		"  listeners:\n    - name: http\n      protocol: http\n      port: 8080\n",
+		"  eventSources:\n    - name: orders\n      upstream: events\n      topics: [orders]\n      group: shop\n",
+		"  match:\n    path: {prefix: /}\n", "  eventSources: [orders]\n  match:\n    topic: orders\n",
+	).Replace(helloBundle) + "---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: events\nspec:\n  protocol: kafka\n  endpoints:\n    - address: \"127.0.0.1:9092\"\n"
+}
+
 // redisBundle is helloBundle with a redis State Store whose URL is in the
 // variable name.
 func redisBundle(name string) string {
@@ -656,6 +674,20 @@ func TestActiveURLs(t *testing.T) {
 			name: "a listener's protocol, rewritten", req: ephemeral(), before: helloBundle, after: tlsBundle(), loads: true,
 			want: "listener http: https://127.0.0.1:<http>\n",
 		},
+		{
+			name: "listeners for devices, rewritten", req: ephemeral(), before: helloBundle, after: deviceBundle(), loads: true,
+			want: "listener meters: mqtt://127.0.0.1:<meters>\nlistener sensors: mqtts://127.0.0.1:<sensors>\nmeters: 1883 -> <meters>\nsensors: 8883 -> <sensors>\nhttp: 8080 -> <http>\nadmin: 9901 -> <admin>\n",
+		},
+		{
+			name: "listeners for devices", req: fixed, before: helloBundle, after: deviceBundle(), loads: true,
+			want: "listener meters: mqtt://127.0.0.1:1883\nlistener sensors: mqtts://127.0.0.1:8883\n",
+		},
+		{
+			name: "topics in place of the last listener, rewritten", req: ephemeral(), before: helloBundle, after: topicBundle(), loads: true,
+			want: "admin: 9901 -> <admin>\n",
+		},
+		{name: "topics in place of the last listener", req: fixed, before: helloBundle, after: topicBundle(), loads: true},
+		{name: "the first listener", req: fixed, before: topicBundle(), after: helloBundle, loads: true, want: "listener http: http://127.0.0.1:8080\n"},
 		{name: "no port, rewritten", req: ephemeral(), before: helloBundle, after: otherBundle("9001"), loads: true},
 		{name: "a listener's port", req: fixed, before: helloBundle, after: httpPort(helloBundle, 8081), loads: true, want: "listener http: http://127.0.0.1:8081\n"},
 		{name: "a new listener", req: fixed, before: helloBundle, after: twoListeners(), loads: true, want: "listener second: http://127.0.0.1:8090\n"},
@@ -718,6 +750,17 @@ func TestActiveWithoutALoadInEvents(t *testing.T) {
 	}
 	if want := []eventPort{{Name: "http", Port: 8081, TestPort: listener}, {Name: "admin", Port: 9901, TestPort: admin}}; !slices.Equal(ev.Ports, want) {
 		t.Errorf("ports %+v, want %+v", ev.Ports, want)
+	}
+}
+
+// TestEventsWithoutListeners: the event of a Gateway that only reads topics has an
+// empty list of listeners, and the port of the admin API alone.
+func TestEventsWithoutListeners(t *testing.T) {
+	l := newLoop(t, helloBundle, true, ephemeral())
+	l.serves(l.change(topicBundle()))
+	out := l.poll(launch.ReadyInterval)
+	if want := `"listeners":[],"ports":[{"name":"admin","port":9901,"testPort":` + strconv.Itoa(l.active.Admin.TestPort) + `}]`; !strings.Contains(out, want) {
+		t.Errorf("the event is %s, want %s in it", out, want)
 	}
 }
 

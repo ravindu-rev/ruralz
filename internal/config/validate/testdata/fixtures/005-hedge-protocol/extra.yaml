@@ -1,0 +1,98 @@
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: websocket}
+spec:
+  protocol: websocket
+  endpoints: [{address: "a.shop.svc:8080"}]
+  retries: {hedgeDelay: 80ms}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: ai}
+spec:
+  protocol: ai
+  ai: {models: [{name: support-chat}]}
+  retries: {attempts: 0, hedgeDelay: 0s}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: kafka}
+spec:
+  protocol: kafka
+  endpoints: [{address: "a.shop.svc:8080"}]
+  messaging: {topic: orders}
+  retries: {hedgeDelay: 80ms}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: nats}
+spec:
+  protocol: nats
+  endpoints: [{address: "a.shop.svc:8080"}]
+  messaging: {topic: orders}
+  retries: {hedgeDelay: 80ms}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: mqtt}
+spec:
+  protocol: mqtt
+  endpoints: [{address: "a.shop.svc:8080"}]
+  messaging: {topic: orders}
+  retries: {hedgeDelay: 80ms}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: grpc}
+spec:
+  protocol: grpc
+  endpoints: [{address: "a.shop.svc:8080"}]
+  retries: {hedgeDelay: 80ms}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: grpc-without-descriptors}
+spec:
+  protocol: grpc
+  endpoints: [{address: "a.shop.svc:8080"}]
+  grpc: {}
+  retries: {hedgeDelay: 0s}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: grpc-with-descriptors}
+spec:
+  protocol: grpc
+  endpoints: [{address: "a.shop.svc:8080"}]
+  grpc: {descriptors: {file: protos/cart.binpb, digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}}
+  retries: {hedgeDelay: 80ms}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: http}
+spec:
+  protocol: http
+  endpoints: [{address: "a.shop.svc:8080"}]
+  retries: {hedgeDelay: 80ms}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: graphql}
+spec:
+  protocol: graphql
+  endpoints: [{address: "a.shop.svc:8080"}]
+  retries: {hedgeDelay: 80ms}
+---
+apiVersion: ruralz/v1beta1
+kind: AIProvider
+metadata: {name: openai}
+spec:
+  dialect: openai
+  credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_OPENAI}}}
+---
+apiVersion: ruralz/v1beta1
+kind: AIModel
+metadata: {name: support-chat}
+spec:
+  strategy: fallback
+  candidates: [{name: primary, provider: openai, model: gpt-4.1}]

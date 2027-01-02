@@ -130,13 +130,15 @@ func startDialects(t *testing.T) *dialectNode {
 		return s
 	}
 	for d, model := range map[v1alpha1.AIDialect]string{
-		v1alpha1.AIDialectOpenAI: "gpt-of-acme", v1alpha1.AIDialectAnthropic: "claude-of-acme", v1alpha1.AIDialectGemini: "gemini-of-acme",
+		v1alpha1.AIDialectOpenAI: "gpt-of-acme", v1alpha1.AIDialectAnthropic: "claude-of-acme",
+		// From this version on a model refuses its own call without the signature of it.
+		v1alpha1.AIDialectGemini: "gemini-3-of-acme",
 		// The names of Bedrock have characters that a path can hold in two ways.
 		v1alpha1.AIDialectBedrock: "eu.anthropic.claude-of-acme-20260101-v1:0",
 		v1alpha1.AIDialectMistral: "mistral-of-acme", v1alpha1.AIDialectOllama: "llama-of-acme:70b",
 	} {
 		a := &dialectAccount{model: model, auth: mockai.AuthKey, fields: []string{"Authorization"}}
-		cfg := mockai.Config{Dialect: d, TLS: trusted}
+		cfg := mockai.Config{Dialect: d, TLS: trusted, Account: string(d)}
 		switch d {
 		case v1alpha1.AIDialectGemini:
 			a.auth = mockai.AuthToken
@@ -231,14 +233,18 @@ func (n *dialectNode) bundle() []byte {
 	}
 	upstream(facadeName, "openai", "", all...)
 	route(facadeName, facadeName)
-	var steps strings.Builder
-	for _, d := range []v1alpha1.AIDialect{v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectAnthropic} {
+	for _, d := range twoModels() {
 		name := string(d)
 		doc("Policy", "choose-"+name, "\n  type: transform.request\n  config:\n    set:\n      - {target: body, name: model, valueExpression: \"'"+name+"'\"}")
 		upstream("ask-"+name, "openai", "\n  policies:\n    - name: choose-"+name, name)
-		steps.WriteString("\n      - {name: " + name + ", upstream: ask-" + name + ", path: \"/v1/chat/completions?\", group: " + name + "}")
 	}
-	doc("Route", "steps", "\n  match:\n    hosts: ["+stepsHost+"]\n    path: {exact: /digest}\n    methods: [POST]\n  composition:\n    mode: aggregate\n    steps:"+steps.String())
+	for _, a := range digestAPIs() {
+		steps := ""
+		for _, d := range twoModels() {
+			steps += "\n      - {name: " + string(d) + ", upstream: ask-" + string(d) + ", path: \"" + a.path + "?\", group: " + string(d) + "}"
+		}
+		doc("Route", a.name, "\n  match:\n    hosts: ["+stepsHost+"]\n    path: {exact: /"+a.name+"}\n    methods: [POST]\n  composition:\n    mode: aggregate\n    steps:"+steps)
+	}
 	b.WriteString(stepDocuments())
 	b.WriteString(pictureDocuments(n))
 	return []byte(b.String())
@@ -275,6 +281,12 @@ func (n *dialectNode) called(t testing.TB, d v1alpha1.AIDialect) mockai.Call {
 		// allowedBetas names values, in whichever of the two fields a client has them.
 		allowed = append(allowed, "Openai-Beta", "Anthropic-Beta", "Anthropic-Version")
 	default:
+	}
+	if d == v1alpha1.AIDialectBedrock {
+		// InvokeModel has in its header what Converse has in its body.
+		for _, name := range []string{"Accept", "Trace", "Guardrailidentifier", "Guardrailversion", "Performanceconfig-Latency", "Service-Tier", "Request-Metadata"} {
+			allowed = append(allowed, "X-Amzn-Bedrock-"+name)
+		}
 	}
 	for name, values := range c.Header {
 		if !slices.Contains(allowed, name) {
@@ -327,6 +339,8 @@ type nativeCall struct {
 	path, body string
 	// asks is what the client writes for %c, and sent what the provider has to get there.
 	asks, sent string
+	// header are the header fields of the operation, which the provider gets as they are.
+	header [][2]string
 	// stream reports a call whose answer streams, and usage one of Chat Completions whose
 	// client has asked for the usage in it.
 	stream, usage bool
@@ -348,6 +362,7 @@ func nativeCalls() []nativeCall {
 		maxTokens, nodeTokens        = `"max_tokens":` + clientCap, `"max_tokens":` + nodeCap
 		completionTokens, askedUsage = `"max_completion_tokens":` + nodeCap, `"stream_options":{"include_usage":true}`
 		texts                        = `{"input":["one two","three"], "model":"%m"}`
+		version                      = `"anthropic_version": "bedrock-2023-05-31"`
 	)
 	return []nativeCall{
 		{name: "chat of openai", dialect: openai, op: generate, path: chat, body: `{ ` + said + `, "model":"%m","added_later":{"b":1,"a":[2]},%c }`, asks: maxTokens, sent: completionTokens},
@@ -381,6 +396,23 @@ func nativeCalls() []nativeCall {
 			asks: `"inferenceConfig":{"maxTokens":` + clientCap + `}, "additionalModelRequestFields":{"anthropic_beta":["` + allowedBeta + `", "other-beta"]}`,
 			sent: `"inferenceConfig":{"maxTokens":` + nodeCap + `}, "additionalModelRequestFields":{"anthropic_beta":["` + allowedBeta + `"]}`,
 		},
+		{
+			name: "invoke", dialect: bedrock, op: generate, path: "/model/%m/invoke", body: `{ ` + version + `, ` + said + `,"fallbacks":null,%c,"metadata":{"user_id":"7"}}`,
+			asks: maxTokens + `, "anthropic_beta":["` + allowedBeta + `", "other-beta"]`, sent: nodeTokens + `, "anthropic_beta":["` + allowedBeta + `"]`,
+			header: [][2]string{
+				{"X-Amzn-Bedrock-Trace", "ENABLED"},
+				{"X-Amzn-Bedrock-GuardrailIdentifier", "abc123"},
+				{"X-Amzn-Bedrock-GuardrailVersion", "DRAFT"},
+				{"X-Amzn-Bedrock-PerformanceConfig-Latency", "optimized"},
+				{"X-Amzn-Bedrock-Service-Tier", "flex"},
+				{"X-Amzn-Bedrock-Request-Metadata", `{"b": "1", "a": "2"}`},
+			},
+		},
+		{
+			name: "invoke, streamed", dialect: bedrock, op: generate, path: "/model/%m/invoke-with-response-stream", stream: true,
+			body: `{` + said + `, ` + version + `%c}`, sent: `,` + nodeTokens,
+			header: [][2]string{{"X-Amzn-Bedrock-Accept", "application/json"}, {"X-Amzn-Bedrock-Service-Tier", "priority"}},
+		},
 		{name: "chat of mistral", dialect: mistral, op: generate, path: chat, body: `{` + said + `, "model":"%m","safe_prompt":false,%c}`, asks: maxTokens, sent: nodeTokens},
 		{name: "chat of mistral, streamed", dialect: mistral, op: generate, path: chat, stream: true, body: `{` + said + `,"stream":true,"model":"%m"%c}`, sent: `,` + nodeTokens},
 		{name: "embeddings of mistral", dialect: mistral, op: embed, path: "/v1/embeddings", body: texts},
@@ -408,7 +440,7 @@ func written(text, model, limit string) string {
 
 // request returns the call as a client sends it that asks for the AIModel model.
 func (c nativeCall) request(model string, header ...[2]string) request {
-	r := request{Method: c.method(), Target: written(c.path, model, ""), Host: string(c.dialect) + modelsHost, Header: slices.Clone(header)}
+	r := request{Method: c.method(), Target: written(c.path, model, ""), Host: string(c.dialect) + modelsHost, Header: slices.Concat(c.header, header)}
 	if c.op != mockai.ListModels {
 		r.Header, r.Body = append(r.Header, [2]string{"Content-Type", "application/json"}), []byte(written(c.body, model, c.asks))
 	}
@@ -424,6 +456,17 @@ func accountOnly() http.Header {
 	return http.Header{
 		"Openai-Organization": {"org-of-the-account"}, "Anthropic-Organization-Id": {"org-of-the-account"}, "X-Ratelimit-Remaining-Tokens": {"17"},
 		"Anthropic-Ratelimit-Tokens-Remaining": {"17"}, "Set-Cookie": {"__cf_bm=of-the-account"}, "Server": {"a-proxy"}, "X-Internal": {"1"},
+	}
+}
+
+// answerFields are the header fields of an answer that a client gets as the provider has
+// them: the type of the content, and what InvokeModel says of the events in a stream, of
+// how the model has served the request and of the tokens that it has counted.
+func answerFields() []string {
+	return []string{
+		"Content-Type", "X-Amzn-Bedrock-Content-Type", "X-Amzn-Bedrock-Performanceconfig-Latency", "X-Amzn-Bedrock-Service-Tier",
+		"X-Amzn-Bedrock-Input-Token-Count", "X-Amzn-Bedrock-Output-Token-Count", "X-Amzn-Bedrock-Invocation-Latency",
+		"X-Amzn-Bedrock-Cache-Read-Input-Token-Count", "X-Amzn-Bedrock-Cache-Write-Input-Token-Count",
 	}
 }
 
@@ -462,7 +505,11 @@ func (n *dialectNode) recorded(t testing.TB, c nativeCall) (answer mockai.Answer
 		t.Fatalf("the twin answers %d %s (%v) to %s", resp.StatusCode, b, err, r.Body)
 	}
 	answer = mockai.Answer{Raw: &mockai.Raw{Writes: slices.Collect(slices.Chunk(b, 97))}, Header: accountOnly()}
-	answer.Header.Set("Content-Type", resp.Header.Get("Content-Type"))
+	for _, name := range answerFields() {
+		if of := resp.Header.Get(name); of != "" {
+			answer.Header.Set(name, of)
+		}
+	}
 	answer.Header.Set("X-Request-Id", "req-of-the-provider")
 	if !c.stream || c.usage || c.dialect != v1alpha1.AIDialectOpenAI || !strings.Contains(c.path, "chat") {
 		return answer, b
@@ -491,6 +538,11 @@ func TestDialects(t *testing.T) {
 		{"façade", facadeDoc, caseFacadeCalls},
 		{"tools through the façade", facadeDoc, caseFacadeTools},
 		{"embeddings and models through the façade", facadeDoc, caseFacadeOthers},
+		{"a guardrail through the façade", facadeDoc, caseFacadeGuardrail},
+		{"Responses through the façade", facadeDoc, caseResponsesCalls},
+		{"the bytes of openai through the façade", facadeDoc, caseResponsesBytes},
+		{"an agent that holds its conversation", reasoningDoc, caseResponsesAgent},
+		{"what OpenAI alone can answer", facadeDoc, caseResponsesRefused},
 		{"a stream as it comes", modelStreamsDoc, caseStreamWaits},
 		{"a stream that breaks off", modelErrorsDoc, caseStreamBreaks},
 		{"a document that breaks off", modelErrorsDoc, caseDocumentBreaks},
@@ -526,8 +578,10 @@ func caseNativeCalls(t *testing.T, n *dialectNode) {
 				if r.Status != http.StatusOK || r.Broken != nil || r.WasReset || !bytes.Equal(r.Body, want) {
 					t.Fatalf("response %v, want %s", r, brief(want))
 				}
-				if got := r.Header.Get("Content-Type"); got != answer.Header.Get("Content-Type") {
-					t.Errorf("the client gets a %q, want a %q", got, answer.Header.Get("Content-Type"))
+				for _, name := range answerFields() {
+					if got := r.Header.Get(name); got != answer.Header.Get(name) {
+						t.Errorf("the client gets %s: %q, want %q", name, got, answer.Header.Get(name))
+					}
 				}
 				if got := r.Header.Get("X-Request-Id"); got != "req-of-the-provider" {
 					t.Errorf("the client gets the request ID %q, want that of the provider", got)
@@ -544,8 +598,10 @@ func caseNativeCalls(t *testing.T, n *dialectNode) {
 				if sent := written(c.body, model, c.sent); string(got.Body) != sent {
 					t.Errorf("the provider reads\n%s, want\n%s", got.Body, sent)
 				}
-				if got := got.Header.Get("Accept"); got != "application/json" {
-					t.Errorf("the provider gets Accept: %q, want that of the client", got)
+				for _, f := range append([][2]string{{"Accept", "application/json"}}, c.header...) {
+					if values := got.Header.Values(f[0]); !slices.Equal(values, []string{f[1]}) {
+						t.Errorf("the provider gets %s: %q, want %q of the client", f[0], values, f[1])
+					}
 				}
 			})
 		})
@@ -572,6 +628,8 @@ func caseNativeCalls(t *testing.T, n *dialectNode) {
 		{dialect: v1alpha1.AIDialectMistral, op: mockai.ListModels, path: "/v1/models?limit=5"},
 		{dialect: v1alpha1.AIDialectMistral, op: mockai.ListModels, path: "/v1/models?model=a&model=b"},
 		{dialect: v1alpha1.AIDialectOpenAI, op: mockai.ListModels, path: "/v1/models?lifecycle[]=active"},
+		{dialect: v1alpha1.AIDialectBedrock, op: mockai.Generate, path: "/model/%m/invoke?trace=ENABLED"},
+		{dialect: v1alpha1.AIDialectBedrock, op: mockai.Generate, path: "/model/%m/invoke-with-bidirectional-stream"},
 	} {
 		t.Run("refused "+string(c.dialect)+" "+strings.ReplaceAll(c.path, n.secret, "secret"), func(t *testing.T) {
 			before := n.count(c.dialect)
@@ -579,6 +637,8 @@ func caseNativeCalls(t *testing.T, n *dialectNode) {
 			case c.op == mockai.ListModels:
 			case c.dialect == v1alpha1.AIDialectAnthropic:
 				c.body = `{"model":"%m","max_tokens":5,"messages":[{"role":"user","content":"Say hello."}]}`
+			case c.dialect == v1alpha1.AIDialectBedrock:
+				c.body = `{"anthropic_version":"bedrock-2023-05-31","max_tokens":5,"messages":[{"role":"user","content":"Say hello."}]}`
 			default:
 				c.body = `{"contents":[{"parts":[{"text":"Say hello."}]}]}`
 			}
@@ -592,7 +652,16 @@ func caseNativeCalls(t *testing.T, n *dialectNode) {
 	// operator. The client learns which one it is.
 	const said, blocks = `"messages":[{"role":"user","content":"Say hello."}]`, `"messages":[{"role":"user","content":[{"text":"Say hello."}]}]`
 	const contents = `"contents":[{"parts":[{"text":"Say hello."}]}]`
+	// invoking returns a request of InvokeModel with the members.
+	invoking := func(members string) nativeCall {
+		return nativeCall{dialect: v1alpha1.AIDialectBedrock, path: "/model/%m/invoke", body: `{"max_tokens":5,` + members + `}`}
+	}
+	const version = `"anthropic_version":"bedrock-2023-05-31",`
 	for field, c := range map[string]nativeCall{
+		"anthropic_version": invoking(said),
+		"model":             invoking(version + said + `,"model":"claude-of-the-client"`),
+		"stream":            invoking(version + said + `,"stream":true`),
+		"prompt":            invoking(version + `"prompt":"\n\nHuman: Say hello.\n\nAssistant:"`),
 		"background":        {dialect: v1alpha1.AIDialectOpenAI, path: "/v1/responses", body: `{"model":"%m","input":"Say hello.","background":true}`},
 		"moderation.model":  {dialect: v1alpha1.AIDialectOpenAI, path: "/v1/chat/completions", body: `{"model":"%m",` + said + `,"moderation":{"model":"moderation-of-the-client"}}`},
 		"tools[0].model":    {dialect: v1alpha1.AIDialectOpenAI, path: "/v1/responses", body: `{"model":"%m","input":"Say hello.","tools":[{"type":"image_generation","model":"image-of-the-client"}]}`},
@@ -738,6 +807,9 @@ func capIn(t testing.TB, d v1alpha1.AIDialect, body []byte) string {
 		var o map[string]json.RawMessage
 		if err := json.Unmarshal(body, &o); err != nil {
 			t.Fatalf("%v in %s", err, body)
+		}
+		if _, responses := o["input"]; responses {
+			name = "max_output_tokens"
 		}
 		body = o[name]
 	}
@@ -905,41 +977,76 @@ func caseFacadeOthers(t *testing.T, n *dialectNode) {
 	})
 }
 
-// caseTwoModels checks a composition whose steps ask a model each, of two providers: one
-// request of the client gets both answers in one document, on every client protocol. A step
-// has no stream, so a request for one is refused.
-func caseTwoModels(t *testing.T, n *dialectNode) {
-	both := []v1alpha1.AIDialect{v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectAnthropic}
-	ask := func(more string) request {
-		return request{
-			Method: http.MethodPost, Target: "/digest", Host: stepsHost, Header: append(n.burden(), [2]string{"Content-Type", "application/json"}),
-			Body: []byte(`{"messages":[{"role":"user","content":"Say hello."}],"max_tokens":` + clientCap + more + `}`),
-		}
+// twoModels returns the dialects of the two models of a composition.
+func twoModels() []v1alpha1.AIDialect {
+	return []v1alpha1.AIDialect{v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectAnthropic}
+}
+
+// digestAPI is an API of the façade in which the steps of a composition ask two models.
+type digestAPI struct {
+	// name is that of the Route and its path, and path the one of the operation.
+	name, path string
+	// body is the request of the client without its end.
+	body string
+	// read returns the text of an answer of the provider of dialect d.
+	read func(t testing.TB, d v1alpha1.AIDialect, r *response) string
+}
+
+// digestAPIs returns both APIs of the façade that have a completion.
+func digestAPIs() []digestAPI {
+	return []digestAPI{
+		{
+			"digest", "/v1/chat/completions", `{"messages":[{"role":"user","content":"Say hello."}],"max_tokens":` + clientCap,
+			func(t testing.TB, _ v1alpha1.AIDialect, r *response) string { return readChat(t, r, false).text },
+		},
+		{
+			"digest-of-responses", "/v1/responses", `{"input":"Say hello.","max_output_tokens":` + clientCap,
+			func(t testing.TB, d v1alpha1.AIDialect, r *response) string {
+				return readResponse(t, d, r, false).Text()
+			},
+		},
 	}
-	eachProto(t, servedProtos(), func(t *testing.T, p proto) {
-		for _, d := range both {
-			n.enqueue(t, d, mockai.Generate, mockai.Answer{Text: []string{"Hello from " + string(d)}})
-		}
-		r := n.do(t, p, ask(""))
-		var got map[string]json.RawMessage
-		if err := json.Unmarshal(r.Body, &got); err != nil || r.Status != http.StatusOK || len(got) != len(both) {
-			t.Fatalf("response %v (%v), want the answers of two models", r, err)
-		}
-		for _, d := range both {
-			answer := readChat(t, &response{Status: r.Status, Header: r.Header, Body: got[string(d)]}, false)
-			if want := "Hello from " + string(d); answer.text != want {
-				t.Errorf("the client reads %+v of %s, want %q", answer, d, want)
-			}
-			if c := n.called(t, d); c.Model != n.accounts[d].model || capIn(t, d, c.Body) != nodeCap {
-				t.Errorf("the provider is asked for %q with %s, want %q and %s tokens", c.Model, c.Body, n.accounts[d].model, nodeCap)
+}
+
+// caseTwoModels checks a composition whose steps ask a model each, of two providers: one
+// request of the client gets both answers in one document, on every client protocol and in
+// both APIs of the façade. A step has no stream, so a request for one is refused.
+func caseTwoModels(t *testing.T, n *dialectNode) {
+	both := twoModels()
+	for _, a := range digestAPIs() {
+		ask := func(more string) request {
+			return request{
+				Method: http.MethodPost, Target: "/" + a.name, Host: stepsHost, Header: append(n.burden(), [2]string{"Content-Type", "application/json"}),
+				Body: []byte(a.body + more + `}`),
 			}
 		}
-	})
-	t.Run("a stream", func(t *testing.T) {
-		before := n.count(both[0]) + n.count(both[1])
-		wantProblem(t, n.do(t, h2c, ask(`,"stream":true`)), http.StatusBadRequest, "RZ-AI-002")
-		if got := n.count(both[0]) + n.count(both[1]) - before; got != 0 {
-			t.Errorf("the providers have got %d calls", got)
-		}
-	})
+		t.Run(a.name, func(t *testing.T) {
+			eachProto(t, servedProtos(), func(t *testing.T, p proto) {
+				for _, d := range both {
+					n.enqueue(t, d, mockai.Generate, mockai.Answer{Text: []string{"Hello from " + string(d)}})
+				}
+				r := n.do(t, p, ask(""))
+				var got map[string]json.RawMessage
+				if err := json.Unmarshal(r.Body, &got); err != nil || r.Status != http.StatusOK || len(got) != len(both) {
+					t.Fatalf("response %v (%v), want the answers of two models", r, err)
+				}
+				for _, d := range both {
+					answer := a.read(t, d, &response{Status: r.Status, Header: r.Header, Body: got[string(d)]})
+					if want := "Hello from " + string(d); answer != want {
+						t.Errorf("the client reads %q of %s, want %q", answer, d, want)
+					}
+					if c := n.called(t, d); c.Model != n.accounts[d].model || capIn(t, d, c.Body) != nodeCap {
+						t.Errorf("the provider is asked for %q with %s, want %q and %s tokens", c.Model, c.Body, n.accounts[d].model, nodeCap)
+					}
+				}
+			})
+			t.Run("a stream", func(t *testing.T) {
+				before := n.count(both[0]) + n.count(both[1])
+				wantProblem(t, n.do(t, h2c, ask(`,"stream":true`)), http.StatusBadRequest, "RZ-AI-002")
+				if got := n.count(both[0]) + n.count(both[1]) - before; got != 0 {
+					t.Errorf("the providers have got %d calls", got)
+				}
+			})
+		})
+	}
 }

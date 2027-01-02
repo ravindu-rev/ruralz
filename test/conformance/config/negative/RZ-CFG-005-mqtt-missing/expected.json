@@ -1,0 +1,21 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 7,
+    "column": 7,
+    "resource": {
+      "kind": "Gateway",
+      "name": "edge"
+    },
+    "path": [
+      "spec",
+      "listeners",
+      {
+        "name": "devices"
+      }
+    ],
+    "message": "missing required field mqtt"
+  }
+]

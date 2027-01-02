@@ -21,7 +21,7 @@ type failure struct {
 // Unwrap returns the error itself.
 func (f *failure) Unwrap() error { return f.error }
 
-// Failure returns err as the failure of a fetch for reason, an emit.AIRefresh*
+// Failure returns err as the failure of a fetch for reason, an emit.Refresh*
 // value (Holder.Reasons). It reads as err does.
 func Failure(reason int, err error) error { return &failure{error: err, reason: reason} }
 
@@ -32,11 +32,11 @@ func Failure(reason int, err error) error { return &failure{error: err, reason: 
 func ReasonOfStatus(status int) int {
 	switch {
 	case status == http.StatusRequestTimeout, status == http.StatusTooManyRequests, status >= http.StatusInternalServerError:
-		return emit.AIRefreshUnavailable
+		return emit.RefreshUnavailable
 	case status >= http.StatusBadRequest:
-		return emit.AIRefreshDenied
+		return emit.RefreshDenied
 	default:
-		return emit.AIRefreshInvalid
+		return emit.RefreshInvalid
 	}
 }
 
@@ -49,10 +49,10 @@ func reasonOf(err error) int {
 		return f.reason
 	}
 	if errors.Is(err, egress.ErrRedirect) || errors.Is(err, egress.ErrBodyTooLarge) {
-		return emit.AIRefreshInvalid
+		return emit.RefreshInvalid
 	}
 	if t, ok := errors.AsType[net.Error](err); ok && t.Timeout() {
-		return emit.AIRefreshTimeout
+		return emit.RefreshTimeout
 	}
-	return emit.AIRefreshConnect
+	return emit.RefreshConnect
 }

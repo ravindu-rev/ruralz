@@ -1,0 +1,6 @@
+extra.yaml:7:14 error RZ-CFG-005 Route/both spec.listeners: a message comes from an event source or from a listener, and this Route sets eventSources and listeners (remove one of the two: the messages of brokers and those of devices have a Route each)
+extra.yaml:15:17 error RZ-CFG-005 Route/without-topic spec.eventSources: eventSources gives a Route messages, which match.topic matches, and this Route has no match.topic
+extra.yaml:23:24 error RZ-CFG-005 Route/over-http spec.listeners[item=http]: listener "http" has protocol http, and a Route with match.topic takes messages, which come over mqtt and mqtts listeners (name the event sources of a broker in eventSources)
+extra.yaml:23:30 error RZ-CFG-005 Route/over-http spec.listeners[item=https]: listener "https" has protocol https, and a Route with match.topic takes messages, which come over mqtt and mqtts listeners (name the event sources of a broker in eventSources)
+extra.yaml:31:15 error RZ-CFG-005 Route/from-devices spec.listeners[item=devices]: listener "devices" has protocol mqtt, which takes the messages of devices, and this Route has no match.topic
+extra.yaml:31:30 error RZ-CFG-005 Route/from-devices spec.listeners[item=devices-tls]: listener "devices-tls" has protocol mqtts, which takes the messages of devices, and this Route has no match.topic

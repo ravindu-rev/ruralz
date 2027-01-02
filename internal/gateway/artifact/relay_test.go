@@ -83,7 +83,7 @@ func (r *relayRig) store(t *testing.T, dir string, v *signing.SigstoreVerifier, 
 	t.Helper()
 	cfg := Config{
 		DataDir: dir, Verifier: v, Registry: signing.RegistryOptions{UserAgent: "ruralzd/test", Clock: r.clk},
-		Relay: &Relay{Address: r.control.Address, Transport: r.client(t, r.control.Certificate(t, r.node)).Transport},
+		Relay: &Relay{Address: func() string { return r.control.Address }, Transport: r.client(t, r.control.Certificate(t, r.node)).Transport},
 	}
 	for _, e := range edit {
 		e(&cfg)
@@ -322,7 +322,7 @@ func TestRetainKept(t *testing.T) {
 func TestNewRefusesRelay(t *testing.T) {
 	for name, relay := range map[string]*Relay{
 		"no address":   {Transport: func() *http.Transport { return &http.Transport{} }},
-		"no transport": {Address: "control.example:8091"},
+		"no transport": {Address: func() string { return "control.example:8091" }},
 	} {
 		if _, err := New(Config{DataDir: t.TempDir(), Relay: relay}); !errors.Is(err, ErrConfig) {
 			t.Errorf("%s: New = %v, want ErrConfig", name, err)

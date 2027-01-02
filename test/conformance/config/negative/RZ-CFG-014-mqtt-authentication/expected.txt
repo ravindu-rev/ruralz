@@ -1,0 +1,1 @@
+ruralz.yaml:19:9 error RZ-CFG-014 Policy/device-key spec.when: CEL Policy.spec.when: undeclared reference to 'response' (Policy.spec.when has request, source, route, consumer, auth, now, region) (attached at ruralz.yaml:11:25)

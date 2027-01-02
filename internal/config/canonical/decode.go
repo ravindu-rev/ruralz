@@ -605,7 +605,8 @@ func resourcePath(i int, name string) diag.Path {
 
 // newerWalk walks the metadata and spec of a resource with the hub schema
 // and reports every member the schema does not know (an undeclared member
-// of a closed object) or whose x-ruralz-since exceeds the served level. A
+// of a closed object) or whose x-ruralz-since exceeds the served level, and
+// every enum value whose x-ruralz-since-values does. A
 // value whose shape does not fit its schema otherwise, such as an object
 // where the schema wants a string, is stage F's (RZ-CFG-005) and is not
 // judged here; open content is not either, and neither is a value outside
@@ -662,11 +663,15 @@ func (w *newerWalk) node(n *tree.Node, s *schemaidx.Node) {
 		}
 		for i, x := range n.Items {
 			w.y.charge(siteWalkItem, 1)
-			if x.Kind != tree.KindMap && x.Kind != tree.KindList {
+			if x.Kind != tree.KindMap && x.Kind != tree.KindList && !w.newerValue(x, it) {
 				continue
 			}
 			w.frames = append(w.frames, frame{list: s, item: x, i: i})
-			w.node(x, it)
+			if x.Kind == tree.KindMap || x.Kind == tree.KindList {
+				w.node(x, it)
+			} else if w.out.takeNewer() {
+				w.reportAt(w.path(0), x.Pos, w.newerValueText(x, it))
+			}
 			w.frames = w.frames[:len(w.frames)-1]
 		}
 	default:
@@ -703,16 +708,35 @@ func (w *newerWalk) member(m *tree.Member, s *schemaidx.Node) {
 		w.frames = append(w.frames, frame{name: m.Key})
 		w.node(m.Value, c)
 		w.frames = w.frames[:len(w.frames)-1]
+	case w.newerValue(m.Value, c):
+		w.report(m, w.newerValueText(m.Value, c))
 	default:
-		// A scalar holds no member to judge.
+		// Any other scalar belongs to every level.
 	}
+}
+
+// newerValue reports whether the scalar n, of schema s, is an enum value of
+// a schema level above the served one.
+func (w *newerWalk) newerValue(n *tree.Node, s *schemaidx.Node) bool {
+	return n.Kind == tree.KindString && s.ValueSince(n.Text) > w.d.level
+}
+
+// newerValueText says so.
+func (w *newerWalk) newerValueText(n *tree.Node, s *schemaidx.Node) string {
+	return "value is at schema level " + strconv.Itoa(s.ValueSince(n.Text)) + ", above this release's level " + strconv.Itoa(w.d.level)
 }
 
 // report records a finding at member m of the current object, its path
 // bounded (boundElem).
 func (w *newerWalk) report(m *tree.Member, msg string) {
-	id, base := w.who.get()
-	p := make(diag.Path, 0, len(base)+len(w.frames)+1)
+	w.reportAt(append(w.path(1), diag.Field(clip(m.Key))), m.KeyPos, msg)
+}
+
+// path returns the path of the current object or list item, its elements
+// bounded (boundElem), with room for more elements.
+func (w *newerWalk) path(more int) diag.Path {
+	_, base := w.who.get()
+	p := make(diag.Path, 0, len(base)+len(w.frames)+more)
 	p = append(p, base...)
 	for i := range w.frames {
 		f := &w.frames[i]
@@ -726,8 +750,13 @@ func (w *newerWalk) report(m *tree.Member, msg string) {
 		}
 		p = append(p, *f.elem)
 	}
-	p = append(p, diag.Field(clip(m.Key)))
-	w.out.newer = append(w.out.newer, finding(CodeNewer, w.in.location(m.KeyPos), id, p, msg))
+	return p
+}
+
+// reportAt records a finding at pos, which path leads to.
+func (w *newerWalk) reportAt(path diag.Path, pos tree.Pos, msg string) {
+	id, _ := w.who.get()
+	w.out.newer = append(w.out.newer, finding(CodeNewer, w.in.location(pos), id, path, msg))
 }
 
 // form re-encodes a resource and records where its bytes differ from the

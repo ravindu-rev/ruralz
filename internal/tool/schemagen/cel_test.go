@@ -5,6 +5,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -21,6 +22,12 @@ const (
 	KindCELEmptyDefault Kind = "CELEmptyDefault"
 	KindCELMapOfLists   Kind = "CELMapOfLists"
 )
+
+// CELLevels is a struct of CEL fields whose markers each test writes.
+type CELLevels struct {
+	When      string            `json:"when,omitempty"`
+	Variables map[string]string `json:"variables,omitempty"`
+}
 
 // CELGood holds CEL fields.
 type CELGood struct {
@@ -141,6 +148,51 @@ func TestCELMarkerRefusals(t *testing.T) {
 		_, err := generate(fixtureInput(info, c.typ), rendered)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want %q", c.typ.Name(), err, c.want)
+		}
+	}
+}
+
+// TestCELSinceMarker checks +ruralz:celSince: the level of each variable that a later
+// level gave to the expression stands beside x-ruralz-cel, on a map beside that of its
+// values (docs/architecture/02-configuration-model.md "Schema keywords that drive
+// tooling"), and a marker that says nothing true is refused.
+func TestCELSinceMarker(t *testing.T) {
+	def := func(when, variables string) (schema, error) {
+		src := "// CELLevels has levels.\ntype CELLevels struct {\n" + when + "\tWhen string `json:\"when,omitempty\"`\n" +
+			variables + "\tVariables map[string]string `json:\"variables,omitempty\"`\n}\n"
+		g := &generator{in: fixtureInput(parseTemp(t, src)), pkg: reflect.TypeFor[CELLevels]().PkgPath(), defs: map[string]schema{}, building: map[string]bool{}}
+		_, err := g.structDef(reflect.TypeFor[CELLevels]())
+		return g.defs["CELLevels"], err
+	}
+	const (
+		cel   = "\t// +ruralz:cel=request,now,region:bool\n"
+		since = "\t// +ruralz:since=2\n"
+	)
+	s, err := def(since+cel+"\t// +ruralz:celSince=region:4,now:3\n", cel+"\t// +ruralz:celSince=region:1\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.Marshal(s["properties"])
+	want := `{"variables":{"additionalProperties":{"minLength":1,"type":"string","x-ruralz-cel":{"result":"bool","variables":["request","now","region"]},"x-ruralz-since-variables":{"region":1}},"type":"object"},` +
+		`"when":{"minLength":1,"type":"string","x-ruralz-cel":{"result":"bool","variables":["request","now","region"]},"x-ruralz-since":2,"x-ruralz-since-variables":{"now":3,"region":4}}}`
+	if err != nil || string(got) != want {
+		t.Errorf("properties = %s, %v, want %s", got, err, want)
+	}
+	if s, err = def(cel, ""); err != nil || strings.Contains(fmt.Sprint(s), "since-variables") {
+		t.Errorf("without the marker: %v, %v", s, err)
+	}
+	for _, c := range []struct{ name, markers, want string }{
+		{"no expression", "\t// +ruralz:celSince=region:4\n", "+ruralz:celSince needs +ruralz:cel beside it"},
+		{"no level", cel + "\t// +ruralz:celSince=region\n", "+ruralz:celSince=region: want <variable>:<level>, with a level of 1 or more"},
+		{"level 0", cel + "\t// +ruralz:celSince=region:0\n", "with a level of 1 or more"},
+		{"a level that is no integer", cel + "\t// +ruralz:celSince=region:1.5\n", "with a level of 1 or more"},
+		{"a variable the field lacks", cel + "\t// +ruralz:celSince=consumer:4\n", `+ruralz:cel gives the field no variable "consumer"`},
+		{"a variable twice", cel + "\t// +ruralz:celSince=region:4,region:5\n", "names region twice"},
+		{"a variable that came with the field", since + cel + "\t// +ruralz:celSince=region:2\n", "the field came at level 2, and region with it"},
+		{"a field without a level", "\t// +ruralz:since=x\n" + cel + "\t// +ruralz:celSince=region:2\n", "+ruralz:since=x: want a level of 1 or more"},
+	} {
+		if _, err := def(c.markers, ""); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want %q", c.name, err, c.want)
 		}
 	}
 }

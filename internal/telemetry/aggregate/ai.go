@@ -475,7 +475,7 @@ type aiPlan struct {
 	// AIProvider, models by AIModel, AIProvider and model, and fallbacks by
 	// AIModel.
 	providers   map[string]*emit.AIProviderMetrics
-	credentials map[string]*emit.AICredentialMetrics
+	credentials map[string]*emit.CredentialMetrics
 	models      map[string]*emit.AIModelCallMetrics
 	fallbacks   map[string]*emit.AIFallbackMetrics
 	// folded are the handles of a call whose label sets of a Route are
@@ -495,7 +495,7 @@ func newAIPlan(a *aiShape) *aiPlan {
 	p := &aiPlan{
 		a:           a,
 		providers:   make(map[string]*emit.AIProviderMetrics, len(a.providers)),
-		credentials: make(map[string]*emit.AICredentialMetrics, len(a.credentials)),
+		credentials: make(map[string]*emit.CredentialMetrics, len(a.credentials)),
 		models:      make(map[string]*emit.AIModelCallMetrics),
 		fallbacks:   make(map[string]*emit.AIFallbackMetrics, len(a.models)),
 		folded:      make(map[string]*emit.AICallMetrics),
@@ -507,7 +507,7 @@ func newAIPlan(a *aiShape) *aiPlan {
 		p.providers[joinLabels(v.provider, v.model)] = emit.NoopAIProvider()
 	}
 	for _, name := range a.credentials {
-		p.credentials[name] = emit.NoopAICredential()
+		p.credentials[name] = emit.NoopCredential()
 	}
 	for i := range a.models {
 		m := &a.models[i]
@@ -678,16 +678,16 @@ func (p *aiPlan) model(route, aimodel string) *emit.AIModelMetrics {
 
 // credential returns the handles of the credentials that the Node fetches for
 // the AIProvider provider.
-func (p *aiPlan) credential(provider string) *emit.AICredentialMetrics {
+func (p *aiPlan) credential(provider string) *emit.CredentialMetrics {
 	if m := p.credentials[provider]; m != nil {
 		return m
 	}
-	return emit.NoopAICredential()
+	return emit.NoopCredential()
 }
 
 // wireAICredential stores the handles of a family of the credentials that the
 // Node fetches for an AIProvider.
-func wireAICredential(m *emit.AICredentialMetrics, name string, hs handleSet) {
+func wireAICredential(m *emit.CredentialMetrics, name string, hs handleSet) {
 	switch name {
 	case catalog.AIProviderTokenAgeSeconds:
 		m.Age = hs.gauge(0)

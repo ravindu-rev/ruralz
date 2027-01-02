@@ -36,6 +36,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/testrun"
 	"github.com/ravindu-rev/ruralz/internal/cli/trust"
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
@@ -86,7 +87,7 @@ type Options struct {
 	// Options, its Serves from what the build serves.
 	Plugin plugin.Options
 	// Control holds those of ruralz control serve and join; its Clock
-	// comes from these Options.
+	// comes from these Options, its Serving from what the build serves.
 	Control control.Options
 }
 
@@ -113,7 +114,7 @@ func registry(o Options, s milestone.Serving) []command.Spec {
 	specs = append(specs, plugin.Specs(po)...)
 	specs = append(specs, trust.Specs(trust.Options{Clock: o.Clock})...)
 	co := o.Control
-	co.Clock = o.Clock
+	co.Clock, co.Serving = o.Clock, &s
 	specs = append(specs, control.Specs(co)...)
 	specs = append(specs, rollout.Specs(rollout.Options{Clock: o.Clock})...)
 	specs = append(specs, ai.Specs(ai.Options{Clock: o.Clock, Stdin: o.Stdin, Serving: &s})...)
@@ -128,10 +129,17 @@ func registry(o Options, s milestone.Serving) []command.Spec {
 // usage and errors go to stderr. The first SIGINT or SIGTERM cancels the
 // command, which exits 130 after SIGINT and 143 after SIGTERM; a second
 // SIGINT restores the default handling, so a third Ctrl-C kills the
-// process.
+// process. A panic, on whatever goroutine, ends with the message of an
+// internal error and exit code 2.
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	ctx, stop := command.SignalContext(ctx)
-	defer stop()
+	return run(ctx, args, stdout, stderr, command.SignalContext)
+}
+
+// run is Run under the context that signals returns with its stop function.
+func run(ctx context.Context, args []string, stdout, stderr io.Writer, signals func(context.Context) (context.Context, context.CancelFunc)) (code int) {
 	sio := command.NewIO(stdout, stderr, os.Environ(), clock.Real().Now, "")
+	defer goroutine.Catch(func(f goroutine.Fault) { code = command.InternalError(sio, Program, f) })
+	ctx, stop := signals(ctx)
+	defer stop()
 	return command.Execute(ctx, sio, Program, Registry(Options{}), args)
 }

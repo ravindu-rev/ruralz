@@ -102,6 +102,21 @@ linters:
             - k8s.io/apimachinery
             - k8s.io/client-go
             - k8s.io/klog/v2
+            # M4 modules; each has a Tech stack catalog row. The pgx rule below
+            # confines the client of PostgreSQL, and the kafka, nats and paho
+            # rules those of message brokers; natsserver the server that their
+            # tests embed and what signs its JWTs. klauspost/compress and lz4
+            # unpack the batches of Kafka.
+            - github.com/eclipse/paho.golang/packets
+            - github.com/eclipse/paho.golang/paho
+            - github.com/jackc/pgx/v5
+            - github.com/klauspost/compress
+            - github.com/nats-io/jwt/v2
+            - github.com/nats-io/nats-server/v2
+            - github.com/nats-io/nats.go
+            - github.com/nats-io/nkeys
+            - github.com/pierrec/lz4/v4
+            - github.com/twmb/franz-go
         banned:
           list-mode: lax
           files: ["$all"]
@@ -171,11 +186,33 @@ linters:
           deny:
             - pkg: github.com/coder/websocket
               desc: WebSocket framing is confined to the sessions of internal/gateway/websocket and the cases of internal/cli/testrun
+        paho:
+          files: ["$all", "!**/internal/gateway/messaging/mqtt/**", "!**/internal/gateway/mqtt/*_test.go", "!**/test/integration/mqtt/**", "!**/test/integration/messaging/**"]
+          deny:
+            - pkg: github.com/eclipse/paho.golang
+              desc: paho.golang is wrapped by internal/gateway/messaging/mqtt; the MQTT server of internal/gateway/mqtt is Ruralz code, and paho.golang the client of its tests (ADR-0013)
         quic:
           files: ["$all", "!**/internal/gateway/listener/**", "!**/internal/gateway/upstream/**", "!**/internal/testkit/**", "!**/test/conformance/protocol/**", "!**/test/integration/**"]
           deny:
             - pkg: github.com/quic-go
               desc: quic-go breaks its API on minor releases, so the HTTP/3 listener and the Upstream transport alone wrap it (ADR-0009)
+        kafka:
+          files: ["$all", "!**/internal/gateway/messaging/kafka/**", "!**/internal/cli/testrun/events_integration_test.go", "!**/test/integration/kafka/**", "!**/test/integration/messaging/**"]
+          deny:
+            - pkg: github.com/twmb/franz-go
+              desc: franz-go is wrapped by internal/gateway/messaging/kafka, and the suites and the test of the events example read back what that published (ADR-0013)
+        nats:
+          files: ["$all", "!**/internal/gateway/messaging/nats/**", "!**/test/integration/nats/**", "!**/test/integration/messaging/**"]
+          deny:
+            - pkg: github.com/nats-io
+              desc: nats.go is wrapped by internal/gateway/messaging/nats (ADR-0013)
+        natsserver:
+          files: ["$all", "!$test"]
+          deny:
+            - pkg: github.com/nats-io/nats-server
+              desc: the server of NATS is for tests, never linked into a binary
+            - pkg: github.com/nats-io/jwt
+              desc: a Node has the JWT of its user from a credentials file; tests sign their own
         tokenizer:
           files: ["$all", "!**/internal/ai/estimate/**"]
           deny:
@@ -256,10 +293,10 @@ linters:
             - pkg: github.com/cedar-policy/cedar-go
               desc: cedar-go is confined to internal/filter/authz/cedar and its check
         awssigner:
-          files: ["$all", "!**/internal/filter/auth/upstreamsigv4/**", "!**/internal/control/signer/awskms/**"]
+          files: ["$all", "!**/internal/filter/auth/upstreamsigv4/**", "!**/internal/gateway/messaging/kafka/**", "!**/internal/control/signer/awskms/**"]
           deny:
             - pkg: github.com/aws
-              desc: aws-sdk-go-v2 is confined to the auth.upstream-sigv4 Filter, which only ruralzd links, and Ruralz Control's aws-kms signer
+              desc: aws-sdk-go-v2 is confined to the auth.upstream-sigv4 Filter and the Kafka client, which only ruralzd links, and Ruralz Control's aws-kms signer
         gcpsigner:
           files: ["$all", "!**/internal/control/signer/gcpkms/**"]
           deny:
@@ -272,15 +309,18 @@ linters:
           deny:
             - pkg: github.com/Azure/azure-sdk-for-go
               desc: the Azure SDK is confined to Ruralz Control's azure-key-vault signer
-        # The Filter imports the signer and its credential type alone, so
-        # aws-sdk-go-v2 links no service client, credential chain or
-        # smithy-go package beyond the signer's own.
+        # The Filter and the Kafka client import the signer and its credential
+        # type alone, so aws-sdk-go-v2 links no service client, credential
+        # chain or smithy-go package beyond the signer's own.
         awspackages:
           list-mode: strict
-          files: ["**/internal/filter/auth/upstreamsigv4/**"]
+          files: ["**/internal/filter/auth/upstreamsigv4/**", "**/internal/gateway/messaging/kafka/**"]
           allow:
             - $gostd
             - github.com/ravindu-rev/ruralz
+            - github.com/twmb/franz-go
+            - github.com/klauspost/compress
+            - github.com/pierrec/lz4/v4
             - github.com/aws/aws-sdk-go-v2/aws$
             - github.com/aws/aws-sdk-go-v2/aws/signer/v4$
         jwxpackages:
@@ -315,16 +355,18 @@ linters:
             - pkg: golang.org/x/net
               desc: x/net/http2 Framer is for the protocol conformance suite only
         testcontainers:
-          files: ["$all", "!$test", "!**/internal/statestore/statestoretest/redisserver/**", "!**/internal/testkit/ociregistry/**"]
+          files: ["$all", "!$test", "!**/internal/statestore/statestoretest/redisserver/**", "!**/internal/controlstore/controlstoretest/postgresserver/**", "!**/internal/testkit/ociregistry/**"]
           deny:
             - pkg: github.com/testcontainers
               desc: test tooling, never linked into a binary
         testsupport:
-          files: ["$all", "!$test", "!**/internal/testkit/**", "!**/test/**", "!**/internal/statestore/statestoretest/**", "!**/internal/filter/filtertest/**", "!**/internal/filter/authz/geoip/geoiptest/**", "!**/internal/clock/clocktest/**", "!**/internal/cel/celtest/**", "!**/internal/gateway/handler/handlertest/**", "!**/internal/signing/signingtest/**", "!**/internal/pluginhost/pluginhosttest/**", "!**/internal/cli/launch/launchtest/**", "!**/internal/grpc/descriptor/descriptortest/**", "!**/internal/ai/modelcall/modelcalltest/**"]
+          files: ["$all", "!$test", "!**/internal/testkit/**", "!**/test/**", "!**/internal/statestore/statestoretest/**", "!**/internal/controlstore/controlstoretest/**", "!**/internal/filter/filtertest/**", "!**/internal/filter/authz/geoip/geoiptest/**", "!**/internal/clock/clocktest/**", "!**/internal/goroutine/goroutinetest/**", "!**/internal/cel/celtest/**", "!**/internal/gateway/handler/handlertest/**", "!**/internal/gateway/messaging/messagingtest/**", "!**/internal/gateway/messaging/wire/wiretest/**", "!**/internal/gateway/ingress/ingresstest/**", "!**/internal/gateway/device/devicetest/**", "!**/internal/signing/signingtest/**", "!**/internal/pluginhost/pluginhosttest/**", "!**/internal/cli/launch/launchtest/**", "!**/internal/grpc/descriptor/descriptortest/**", "!**/internal/ai/modelcall/modelcalltest/**", "!**/internal/portlimit/portlimittest/**"]
           deny:
             - pkg: github.com/ravindu-rev/ruralz/internal/testkit
               desc: test support is imported by tests only
             - pkg: github.com/ravindu-rev/ruralz/internal/statestore/statestoretest
+              desc: test support is imported by tests only
+            - pkg: github.com/ravindu-rev/ruralz/internal/controlstore/controlstoretest
               desc: test support is imported by tests only
             - pkg: github.com/ravindu-rev/ruralz/internal/filter/filtertest
               desc: test support is imported by tests only
@@ -334,9 +376,19 @@ linters:
               desc: test support is imported by tests only
             - pkg: github.com/ravindu-rev/ruralz/internal/clock/clocktest
               desc: test support is imported by tests only
+            - pkg: github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest
+              desc: test support is imported by tests only
             - pkg: github.com/ravindu-rev/ruralz/internal/cel/celtest
               desc: test support is imported by tests only
             - pkg: github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest
+              desc: test support is imported by tests only
+            - pkg: github.com/ravindu-rev/ruralz/internal/gateway/messaging/messagingtest
+              desc: test support is imported by tests only
+            - pkg: github.com/ravindu-rev/ruralz/internal/gateway/messaging/wire/wiretest
+              desc: test support is imported by tests only
+            - pkg: github.com/ravindu-rev/ruralz/internal/gateway/ingress/ingresstest
+              desc: test support is imported by tests only
+            - pkg: github.com/ravindu-rev/ruralz/internal/gateway/device/devicetest
               desc: test support is imported by tests only
             - pkg: github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest
             - pkg: github.com/ravindu-rev/ruralz/internal/signing/signingtest
@@ -346,6 +398,8 @@ linters:
             - pkg: github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest
               desc: test support is imported by tests only
             - pkg: github.com/ravindu-rev/ruralz/internal/ai/modelcall/modelcalltest
+              desc: test support is imported by tests only
+            - pkg: github.com/ravindu-rev/ruralz/internal/portlimit/portlimittest
               desc: test support is imported by tests only
         secretresolver:
           files: ["**/internal/cli/**", "!**/internal/cli/ai/**", "**/internal/config/**", "**/internal/control/**", "**/internal/filter/**"]
@@ -397,6 +451,11 @@ linters:
               desc: raft's logs reach slog in internal/controlstore/raft
             - pkg: github.com/hashicorp/go-metrics
               desc: raft's metrics reach internal/telemetry handles in internal/controlstore/raft
+        pgx:
+          files: ["$all", "!**/internal/controlstore/postgres/**"]
+          deny:
+            - pkg: github.com/jackc
+              desc: the PostgreSQL client is wrapped by internal/controlstore/postgres
         gateway:
           files: ["**/internal/gateway/**"]
           deny:
@@ -471,6 +530,8 @@ linters:
         SPDX-License-Identifier: Apache-2.0
     misspell:
       locale: US
+      # Eclipse Mosquitto, whose client publishes in the MQTT tests.
+      ignore-rules: [mosquitto]
     sloglint:
       no-global: all
       context: scope

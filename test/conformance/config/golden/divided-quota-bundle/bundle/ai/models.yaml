@@ -1,0 +1,20 @@
+apiVersion: ruralz/v1beta1
+kind: AIModel
+metadata:
+  name: support-chat
+spec:
+  strategy: fallback
+  candidates:
+    - name: primary
+      provider: anthropic-prod
+      model: claude-sonnet-4-5
+  limits: {maxInputTokens: 32000, maxOutputTokens: 2048}
+---
+apiVersion: ruralz/v1beta1
+kind: AIProvider
+metadata:
+  name: anthropic-prod
+spec:
+  dialect: anthropic
+  credentials:
+    apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_ANTHROPIC_KEY}}

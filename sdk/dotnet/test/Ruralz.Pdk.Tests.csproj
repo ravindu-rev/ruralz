@@ -1,0 +1,26 @@
+<!-- Copyright 2027 Revington -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+<!--
+  The tests of the C# PDK that need no gateway: a program that runs on the .NET
+  runtime of the SDK, with a host of its own in the place of the Host Functions.
+  It compiles the sources of the package, all but those imports, and runs the
+  generator. It needs no package.
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Ruralz.Pdk.Tests</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <UseAppHost>false</UseAppHost>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../src/Ruralz.Pdk/**/*.cs" Exclude="../src/Ruralz.Pdk/Imports.cs" LinkBase="Ruralz.Pdk" />
+    <ProjectReference Include="../src/Ruralz.Pdk.Generators/Ruralz.Pdk.Generators.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="Microsoft.CodeAnalysis" HintPath="$(RoslynTargetsPath)/bincore/Microsoft.CodeAnalysis.dll" />
+    <Reference Include="Microsoft.CodeAnalysis.CSharp" HintPath="$(RoslynTargetsPath)/bincore/Microsoft.CodeAnalysis.CSharp.dll" />
+  </ItemGroup>
+</Project>

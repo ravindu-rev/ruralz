@@ -168,9 +168,8 @@ func packStates(doc string) (next map[fleet.RolloutState][]fleet.RolloutState, t
 // TestRolloutTable ties the two documents of the Rollout states together:
 // the state diagram has the states and every transition of the pack's
 // table, and beside them only what the pack says in words, that resume
-// continues where the Rollout was paused, and what it lacks, the
-// transitions to failed (OQ-control-plane-and-gitops-15) and those of a
-// record that is made or discarded.
+// continues where the Rollout was paused, and the transitions of a record that
+// is made or discarded.
 func TestRolloutTable(t *testing.T) {
 	table := readRolloutTable(t)
 	next, terminal, err := packStates(readDoc(t, packDoc))
@@ -206,8 +205,6 @@ func TestRolloutTable(t *testing.T) {
 	want := map[arrow]bool{
 		{noRollout, fleet.RolloutPending}: true, {fleet.RolloutPending, noRollout}: true,
 		{fleet.RolloutPaused, fleet.RolloutCanary}: true, {fleet.RolloutPaused, fleet.RolloutProgressing}: true,
-		{fleet.RolloutCanary, fleet.RolloutFailed}: true, {fleet.RolloutProgressing, fleet.RolloutFailed}: true,
-		{fleet.RolloutPaused, fleet.RolloutFailed}: true,
 	}
 	if !maps.Equal(rest, want) {
 		t.Errorf("beside the pack's table the state diagram has %v, want %v", sortedArrows(rest), sortedArrows(want))

@@ -38,6 +38,13 @@ func TestDecodeRefuses(t *testing.T) {
 		return request{path: "/v1/responses", body: `{"model":"chat","input":"Say hello."` + more + `}`, principal: "alice"}
 	}
 	const image = `"messages":[{"role":"user","content":[{"type":"text","text":"What is this?"},{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]}]`
+	// invoke is a request of InvokeModel for the model name, with more members.
+	invoke := func(name, more string) request {
+		return request{
+			path: "/model/" + name + "/invoke", principal: "alice",
+			body: `{"anthropic_version":"bedrock-2023-05-31","max_tokens":9,"messages":[{"role":"user","content":"Say hello."}]` + more + `}`,
+		}
+	}
 	for _, tc := range []struct {
 		name    string
 		native  v1alpha1.AIDialect
@@ -61,7 +68,7 @@ func TestDecodeRefuses(t *testing.T) {
 			status: 400, code: "RZ-AI-002", detail: "not strict JSON",
 		},
 		{
-			name: "a path that the façade does not have", q: request{path: "/v1/responses", body: chat("")},
+			name: "a path that the façade does not have", q: request{path: "/v1/completions", body: chat("")},
 			status: 400, code: "RZ-AI-002",
 		},
 		{
@@ -92,6 +99,28 @@ func TestDecodeRefuses(t *testing.T) {
 			status: 404, code: "RZ-AI-001", detail: "path names no model of this Route",
 		},
 		{
+			name: "a model of no Upstream in the path of InvokeModel", native: v1alpha1.AIDialectBedrock, q: invoke("other", ""),
+			status: 404, code: "RZ-AI-001", detail: "path names no model of this Route",
+		},
+		{
+			name: "a model in the body of InvokeModel", native: v1alpha1.AIDialectBedrock, q: invoke("chat", `,"model":"claude-of-the-client"`),
+			status: 400, code: "RZ-AI-002", detail: "model is no field of InvokeModel, whose path names the model",
+		},
+		{
+			name: "a stream in the body of InvokeModel", native: v1alpha1.AIDialectBedrock, q: invoke("chat", `,"stream":true`),
+			status: 400, code: "RZ-AI-002", detail: "stream is no field of InvokeModel, whose path asks for a stream",
+		},
+		{
+			name: "the body of another family of models", native: v1alpha1.AIDialectBedrock,
+			q:      request{path: "/model/chat/invoke", body: `{"inputText":"Say hello.","textGenerationConfig":{"maxTokenCount":9}}`},
+			status: 400, code: "RZ-AI-002", detail: "anthropic_version is missing, and only the body of a Claude model, which has it, goes with InvokeModel",
+		},
+		{
+			name: "the older body of a Claude model", native: v1alpha1.AIDialectBedrock,
+			q:      request{path: "/model/chat/invoke", body: `{"anthropic_version":"bedrock-2023-05-31","prompt":"Human: Say hello.","max_tokens_to_sample":9}`},
+			status: 400, code: "RZ-AI-002", detail: "is a field of Text Completions, which the Node does not forward",
+		},
+		{
 			name: "a model of another Region", spec: v1alpha1.AIModelSpec{AllowedRegions: []v1alpha1.RegionName{"us-east-1", "us-west-2"}},
 			q: request{body: chat("")}, status: 403, code: "RZ-AI-015",
 		},
@@ -110,6 +139,15 @@ func TestDecodeRefuses(t *testing.T) {
 		{
 			name: "a tool that the provider runs under a Token Budget", native: v1alpha1.AIDialectOpenAI, options: Options{Budgeted: true},
 			q: responses(`,"tools":[{"type":"web_search"}]`), status: 400, code: "RZ-AI-002", field: "tools[0]",
+		},
+		{
+			name: "an input by reference in InvokeModel under a Token Budget", native: v1alpha1.AIDialectBedrock, options: Options{Budgeted: true},
+			q:      invoke("chat", `,"system":[{"type":"document","source":{"type":"url","url":"https://example.com/a.pdf"}}]`),
+			status: 400, code: "RZ-AI-002", detail: "system[0].source",
+		},
+		{
+			name: "a tool that the provider runs in InvokeModel under a Token Budget", native: v1alpha1.AIDialectBedrock, options: Options{Budgeted: true},
+			q: invoke("chat", `,"tools":[{"type":"web_search_20250305","name":"web_search"}]`), status: 400, code: "RZ-AI-002", detail: "tools[0]",
 		},
 		{
 			name: "stored state without a tag", native: v1alpha1.AIDialectOpenAI, options: Options{Isolated: true},
@@ -141,6 +179,67 @@ func TestDecodeRefuses(t *testing.T) {
 			name: "stored state on a Node without a key", native: v1alpha1.AIDialectOpenAI, options: Options{Isolated: true}, keyless: true,
 			q:      responses(`,"previous_response_id":"` + tagged(t, "resp_1", "alice", "acme") + `"`),
 			status: 400, code: "RZ-AI-002", field: "previous_response_id", detail: "no key",
+		},
+		// The Responses API of the façade keeps to the same rules.
+		{
+			name: "Responses whose body is not JSON", q: request{path: "/v1/responses", body: `{"model":"chat"`},
+			status: 400, code: "RZ-AI-002",
+		},
+		{
+			name: "Responses for a model of no Upstream", q: request{path: "/v1/responses", body: `{"model":"other","input":"Say hello."}`},
+			status: 404, code: "RZ-AI-001", field: "model", detail: "model names no model of this Route",
+		},
+		{
+			name: "Responses without a model", q: request{path: "/v1/responses", body: `{"input":"Say hello."}`},
+			status: 400, code: "RZ-AI-002", field: "model",
+		},
+		{
+			name: "Responses in the background", q: responses(`,"background":true`),
+			status: 400, code: "RZ-AI-002", field: "background", detail: "background asks for an answer that comes later",
+		},
+		{
+			name: "Responses with another model for images", q: responses(`,"tools":[{"type":"image_generation","model":"image-of-the-client"}]`),
+			status: 400, code: "RZ-AI-002", field: "tools[0].model", detail: "chooses another model",
+		},
+		{
+			name: "Responses with more input than the model takes", spec: limits(v1alpha1.AIModelLimits{MaxInputTokens: ptr(int64(2))}),
+			q: responses(""), status: 400, code: "RZ-AI-003", detail: "more than the 2 tokens",
+		},
+		{
+			name: "Responses with an input by reference under a Token Budget", options: Options{Budgeted: true},
+			q:      request{path: "/v1/responses", body: `{"model":"chat","input":[{"role":"user","content":[{"type":"input_image","image_url":"https://example.com/a.png"}]}]}`},
+			status: 400, code: "RZ-AI-002", field: "input[0].content[0].image_url",
+		},
+		{
+			name: "Responses with a tool that the provider runs under a Token Budget", options: Options{Budgeted: true},
+			q: responses(`,"tools":[{"type":"web_search"}]`), status: 400, code: "RZ-AI-002", field: "tools[0]",
+		},
+		{
+			name: "stored Responses without a tag", options: Options{Isolated: true}, q: responses(`,"previous_response_id":"resp_1"`),
+			status: 400, code: "RZ-AI-002", field: "previous_response_id", detail: "without the tag",
+		},
+		{
+			name: "stored Responses of another caller", options: Options{Isolated: true},
+			q:      responses(`,"previous_response_id":"` + tagged(t, "resp_1", "mallory", "acme") + `"`),
+			status: 400, code: "RZ-AI-002", field: "previous_response_id", detail: "without the tag",
+		},
+		{
+			name: "stored Responses for nobody", options: Options{Isolated: true},
+			q:      request{path: "/v1/responses", body: `{"model":"chat","input":"hi","previous_response_id":"` + tagged(t, "resp_1", "alice", "acme") + `"}`},
+			status: 400, code: "RZ-AI-002", field: "previous_response_id", detail: "without a principal",
+		},
+		{
+			name: "stored Responses on a Node without a key", options: Options{Isolated: true}, keyless: true,
+			q:      responses(`,"previous_response_id":"` + tagged(t, "resp_1", "alice", "acme") + `"`),
+			status: 400, code: "RZ-AI-002", field: "previous_response_id", detail: "no key",
+		},
+		{
+			name: "a stored item of another caller", options: Options{Isolated: true},
+			q: request{
+				path: "/v1/responses", principal: "alice",
+				body: `{"model":"chat","input":[{"type":"item_reference","id":"` + tagged(t, "msg_1", "mallory", "acme") + `"}]}`,
+			},
+			status: 400, code: "RZ-AI-002", field: "input[0].id", detail: "without the tag",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -192,6 +291,7 @@ func TestRequestsKeepToTheConfiguration(t *testing.T) {
 	const (
 		responses = `{"model":"chat","input":"Say hello."`
 		messages  = `{"model":"chat","max_tokens":9,"messages":[{"role":"user","content":"Say hello."}]`
+		invoke    = `{"anthropic_version":"bedrock-2023-05-31","max_tokens":9,"messages":[{"role":"user","content":"Say hello."}]`
 		contents  = `{"contents":[{"role":"user","parts":[{"text":"Say hello."}]}]`
 		chats     = `{"model":"chat","messages":[{"role":"user","content":"Say hello."}]`
 	)
@@ -303,6 +403,24 @@ func TestRequestsKeepToTheConfiguration(t *testing.T) {
 			"a bucket of an account", v1alpha1.AIDialectBedrock, "/model/chat/converse", blocks,
 			`,"system":[{"guardContent":{"image":{"format":"png","source":{"s3Location":{"uri":"s3://b/c","bucketOwner":"111122223333"}}}}}]`, `,"system":[]`,
 			"system[0].guardContent.image.source.s3Location.bucketOwner names an account", "",
+		},
+		{
+			"fallbacks of InvokeModel", v1alpha1.AIDialectBedrock, "/model/chat/invoke", invoke,
+			`,"fallbacks":[{"model":"claude-of-the-client"}]`, `,"fallbacks":null`, "fallbacks names other models", "",
+		},
+		{
+			"another model as the advisor of InvokeModel", v1alpha1.AIDialectBedrock, "/model/chat/invoke", invoke,
+			`,"tools":[{"type":"advisor_20260301","name":"advisor","model":"claude-of-the-client"}]`, `,"tools":[{"type":"bash_20250124","name":"bash"}]`,
+			"tools[0].model chooses another model", "",
+		},
+		{
+			"another payer of InvokeModel", v1alpha1.AIDialectBedrock, "/model/chat/invoke", invoke,
+			`,"billing_policy":{"type":"billing_policy","bill_to":"user_profile"}`, `,"billing_policy":{"type":"billing_policy","bill_to":"self"}`,
+			"billing_policy.bill_to names another payer", "",
+		},
+		{
+			"a place for a model of InvokeModel with allowedRegions", v1alpha1.AIDialectBedrock, "/model/chat/invoke", invoke,
+			`,"inference_geo":"global"`, `,"inference_geo":null`, "inference_geo chooses where the provider runs the model", "eu",
 		},
 		{
 			"another model for a guardrail", v1alpha1.AIDialectMistral, "/v1/chat/completions", chats,
@@ -437,10 +555,15 @@ func TestStateOfTheAccount(t *testing.T) {
 			"a cache of the project", v1alpha1.AIDialectGemini, "/v1beta/models/chat:generateContent", contents,
 			`"cachedContent":"projects/7/locations/eu/cachedContents/8"`, "cachedContent",
 		},
+		{
+			"a container of InvokeModel", v1alpha1.AIDialectBedrock, "/model/chat/invoke",
+			`{"anthropic_version":"bedrock-2023-05-31","max_tokens":9,"messages":[{"role":"user","content":"Say hello."}],`,
+			`"container":"container_7"`, "container",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newRig(t)
-			g.provider("acme", tc.dialect).Store("projects/7/locations/eu/cachedContents/8")
+			g.provider("acme", tc.dialect).Store("projects/7/locations/eu/cachedContents/8", "container_7")
 			models := []*modelcall.Model{g.model("chat", capped(), "acme")}
 			q := request{path: tc.path, header: http.Header{"Anthropic-Version": {"2023-06-01"}}, body: tc.body + tc.names + "}", principal: "alice"}
 			s := g.send(g.route(setup{native: tc.dialect, options: Options{Isolated: true}, models: models}), q)
@@ -594,9 +717,11 @@ func TestDecodeVars(t *testing.T) {
 	g := newRig(t)
 	g.provider("acme", v1alpha1.AIDialectOpenAI)
 	g.provider("claude", v1alpha1.AIDialectAnthropic)
+	g.provider("bedrock", v1alpha1.AIDialectBedrock)
 	capped := limits(v1alpha1.AIModelLimits{MaxOutputTokens: ptr(int64(500))})
 	facade := g.route(setup{options: Options{Estimated: true}, models: []*modelcall.Model{g.model("chat", capped, "acme"), g.model("open", v1alpha1.AIModelSpec{}, "acme")}})
 	native := g.route(setup{native: v1alpha1.AIDialectAnthropic, models: []*modelcall.Model{g.model("chat", capped, "claude")}})
+	invoke := g.route(setup{native: v1alpha1.AIDialectBedrock, models: []*modelcall.Model{g.model("chat", capped, "bedrock")}})
 	for _, tc := range []struct {
 		name   string
 		route  *Route
@@ -609,6 +734,9 @@ func TestDecodeVars(t *testing.T) {
 		{"a larger cap is lowered", facade, request{body: chat(`"max_completion_tokens":9000`)}, expr.AI{Model: "chat", EstimatedInputTokens: -1, MaxOutputTokens: 500}, false},
 		{"a stream", facade, request{body: chat(`"stream":true`)}, expr.AI{Model: "chat", EstimatedInputTokens: -1, MaxOutputTokens: 500, Stream: true}, true},
 		{"no cap at all", facade, request{body: strings.Replace(chat(""), `"chat"`, `"open"`, 1)}, expr.AI{Model: "open", EstimatedInputTokens: -1}, false},
+		{"Responses without a cap of the client", facade, respond(""), expr.AI{Model: "chat", EstimatedInputTokens: -1, MaxOutputTokens: 500}, false},
+		{"Responses with a smaller cap", facade, respond(`"max_output_tokens":20`), expr.AI{Model: "chat", EstimatedInputTokens: -1, MaxOutputTokens: 20}, false},
+		{"a stream of Responses with a larger one", facade, respond(`"max_output_tokens":9000,"stream":true`), expr.AI{Model: "chat", EstimatedInputTokens: -1, MaxOutputTokens: 500, Stream: true}, true},
 		{"embeddings", facade, request{path: "/v1/embeddings", body: `{"model":"open","input":"Some words."}`}, expr.AI{Model: "open", EstimatedInputTokens: -1}, false},
 		{"the model list of the façade", facade, request{method: http.MethodGet, path: "/v1/models"}, expr.AI{}, false},
 		{
@@ -616,6 +744,15 @@ func TestDecodeVars(t *testing.T) {
 			request{
 				path: "/v1/messages", header: http.Header{"Anthropic-Version": {"2023-06-01"}},
 				body: `{"model":"chat","max_tokens":600,"stream":true,"messages":[{"role":"user","content":"hi"}]}`,
+			},
+			expr.AI{Model: "chat", MaxOutputTokens: 500, Stream: true},
+			true,
+		},
+		{
+			"a model and a stream in the path", invoke,
+			request{
+				path: "/model/chat/invoke-with-response-stream",
+				body: `{"anthropic_version":"bedrock-2023-05-31","max_tokens":600,"messages":[{"role":"user","content":"hi"}]}`,
 			},
 			expr.AI{Model: "chat", MaxOutputTokens: 500, Stream: true},
 			true,

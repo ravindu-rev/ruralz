@@ -1,0 +1,19 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 21,
+    "column": 20,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "messaging",
+      "maxValueBytes"
+    ],
+    "message": "messaging.maxValueBytes 0 is below 1 byte"
+  }
+]

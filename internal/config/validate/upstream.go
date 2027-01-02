@@ -6,6 +6,7 @@ package validate
 import (
 	"strconv"
 
+	"github.com/ravindu-rev/ruralz/internal/brokermsg"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/netaddr"
@@ -15,20 +16,24 @@ import (
 // upstream checks the Upstream rules the Upstream layer would otherwise
 // refuse at activation (Traffic management "Service discovery"), each
 // RZ-CFG-005: an Endpoint source, Endpoint addresses, dns and kubernetes
-// discovery, the client TLS pair and the fields that belong to some
+// discovery, the client TLS pair, retries and the fields that belong to some
 // protocols only (protocolFields). The address, name and port rules are
 // internal/netaddr's, which the Upstream layer applies too. ring-hash
-// without hashKey is the schema's (stage F). An Upstream of protocol ai also
-// keeps the rules of aiUpstream.
+// without hashKey is the schema's (stage F). An Upstream of a message broker
+// also keeps the rules of broker, and one of protocol ai those of aiUpstream.
 func (u *unit) upstream() {
 	up, ok := hub.Object[v1alpha1.Upstream](u.r)
 	if !ok || up == nil {
 		return
 	}
 	sp := &up.Spec
+	broker := brokermsg.IsBroker(sp.Protocol)
 	if sp.Discovery == nil && len(sp.Endpoints) == 0 && sp.Protocol != v1alpha1.UpstreamProtocolAI {
-		u.report(CodeSchema, specPath(diag.Field("endpoints")),
-			"an Upstream needs endpoints unless it sets discovery or has protocol ai", "", nil)
+		needs := "an Upstream needs endpoints unless it sets discovery or has protocol ai"
+		if broker {
+			needs = "an Upstream of protocol " + string(sp.Protocol) + " needs endpoints, the addresses of its brokers"
+		}
+		u.report(CodeSchema, specPath(diag.Field("endpoints")), needs, "", nil)
 	}
 	for _, e := range sp.Endpoints {
 		u.w.charge(1)
@@ -37,7 +42,7 @@ func (u *unit) upstream() {
 				"endpoint address "+quote(e.Address)+": "+err.Error(), "", nil)
 		}
 	}
-	if d := sp.Discovery; d != nil {
+	if d := sp.Discovery; d != nil && !broker {
 		switch d.Type {
 		case v1alpha1.DiscoveryTypeDNS:
 			u.dns(d)
@@ -49,7 +54,9 @@ func (u *unit) upstream() {
 		u.clientPair(specPath(diag.Field("tls")), sp.TLS.ClientCertificate, sp.TLS.ClientKey)
 	}
 	u.protocolFields(sp)
+	u.broker(sp)
 	u.aiUpstream(sp)
+	u.retries(up)
 }
 
 // dns checks dns discovery: a service DNS name and a port that is a

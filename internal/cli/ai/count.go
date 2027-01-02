@@ -16,7 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/ai/provider"
@@ -27,6 +27,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamoauth2"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -68,25 +69,19 @@ type meter struct {
 func (m *meter) measure(ctx context.Context, accounts []*account) error {
 	// The registry obtains the tokens of credentials.oauth2 while it runs.
 	registry := upstreamcred.NewRegistry(upstreamcred.Options{Clock: m.clock})
-	rctx, stop := context.WithCancel(ctx)
-	var running sync.WaitGroup
-	running.Go(func() { _ = registry.Run(rctx) })
-	defer running.Wait()
-	defer stop()
+	tokens, obtaining := goroutine.NewGroup(ctx)
+	defer tokens.Stop()
+	tokens.Go(func() { _ = registry.Run(obtaining) })
 
-	next := make(chan *account)
-	var workers sync.WaitGroup
+	workers, counting := goroutine.NewGroup(obtaining)
+	var taken atomic.Int64
 	for range min(maxAccounts, len(accounts)) {
 		workers.Go(func() {
-			for a := range next {
-				m.account(ctx, registry, a)
+			for i := int(taken.Add(1)); i <= len(accounts); i = int(taken.Add(1)) {
+				m.account(counting, registry, accounts[i-1])
 			}
 		})
 	}
-	for _, a := range accounts {
-		next <- a
-	}
-	close(next)
 	workers.Wait()
 	return context.Cause(ctx)
 }

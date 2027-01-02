@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,6 +18,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
@@ -158,8 +158,9 @@ func TestEndingWithoutController(t *testing.T) {
 // TestPanickingControllerIsContained logs a panic from a connection
 // whose handler broke the Unpin contract instead of crashing the Node.
 func TestPanickingControllerIsContained(t *testing.T) {
-	logs := &logRecords{}
-	x := newHarness(t, Config{K: 1, Logger: slog.New(logs)}, true)
+	const msg = "ending callback panicked"
+	logger, logs := goroutinetest.NewLog()
+	x := newHarness(t, Config{K: 1, Logger: logger}, true)
 	x.publish(newSnap("a", nil))
 	var cancels atomic.Int32
 	rec := &snapshot.PinnedRequest{Cancel: func() { cancels.Add(1) }, RC: http.NewResponseController(&deadlineWriter{panicOnRead: true})}
@@ -167,7 +168,8 @@ func TestPanickingControllerIsContained(t *testing.T) {
 	cleanup := toEnding(t, x)
 	defer cleanup()
 	waitFor(t, "cancel after panic", func() bool { return cancels.Load() == 1 })
-	waitFor(t, "panic logged", func() bool { return logs.has("ending callback panicked") })
+	waitFor(t, "panic logged", func() bool { return len(logs.Records(msg)) != 0 })
+	logs.Fault(t, msg)
 	x.h.Unpin(s, 0, rec)
 }
 

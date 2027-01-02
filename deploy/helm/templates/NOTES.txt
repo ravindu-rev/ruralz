@@ -1,7 +1,9 @@
 {{- $release := .Release.Name }}
 {{- $namespace := .Release.Namespace }}
 {{- $mode := include "ruralz.nodesMode" . }}
-{{- $subject := printf "%s/%s-nodes" $namespace $release -}}
+{{- $subject := printf "%s/%s-nodes" $namespace $release }}
+{{- $relay := and .Values.control.enabled (include "ruralz.relay" .) }}
+{{- $relays := include "ruralz.relayValues" . | fromJson -}}
 Ruralz {{ .Chart.AppVersion }}, release {{ $release }} in namespace {{ $namespace }}.
 
 SECRETS
@@ -11,11 +13,22 @@ starts without an optional one and mounts it once it exists. After adding or
 removing a key of an -admin, -files or -env Secret run helm upgrade: what the
 chart sets in the pods depends on it.
 {{ if .Values.control.enabled }}
+{{- if $relay }}
+  {{ $release }}-control-files
+    The files control.config names under /etc/ruralz/files: credentials of
+    registries and certificate authorities. A relay has no key of the
+    deployment, so none belongs here.
+{{- if $relays.api }}
+  {{ $release }}-control-replacement
+    Keys token and ca.crt: what calls the home Region, below.
+{{- end }}
+{{- else }}
   {{ $release }}-control-files (required)
     The files control.config names under /etc/ruralz/files; the
     ruralz-control pods wait for them.
   {{ $release }}-control-replacement
     Key token: the API token that replaces a lost volume, below.
+{{- end }}
   {{ $release }}-control-admin
     Admin port 9902: keys token, metrics-token, tls.crt, tls.key, ca.crt.
   {{ $release }}-control-env
@@ -37,7 +50,55 @@ chart sets in the pods depends on it.
     Admin port 9901: keys token, metrics-token, tls.crt, tls.key, ca.crt.
   {{ $release }}-nodes-env
     Environment variables of ruralzd.
-{{- if .Values.control.enabled }}
+{{- if $relay }}
+
+RELAYS
+
+The relays join the deployment of the home Region, whose replicas
+control.config.relay.peers names. Each pod waits for a join token of its own.
+{{- if $relays.api }}
+The CronJob {{ $release }}-control-replacement gets the tokens from the address of
+control.relay.home.api, replaces a relay that lost its volume, and keeps the
+fingerprints current that the Nodes enroll with. It takes an API token that an
+admin of the home Region issues without expiry for the operations trust.get,
+replicas.list, replicas.create and replicas.delete, and the CA of the
+certificate that the address shows:
+
+  kubectl -n {{ $namespace }} create secret generic {{ $release }}-control-replacement \
+    --from-file=token=TOKEN_FILE --from-file=ca.crt=CA_FILE
+
+Without the Secret its Jobs fail while a relay waits. By hand an admin of the
+home Region does the same in these steps, the first two again for a pod that
+lost its volume:
+{{- else }}
+Without control.relay.home.api an admin of the home Region gives it to them in
+these steps, the first two again for a pod that lost its volume:
+{{- end }}
+
+1. Get one token per pod from Ruralz Console, or from POST /api/v1/replicas with
+
+     {"role": "relay", "clusters": {{ (get .Values.control.config "relay" | default dict).clusters | default (list "CLUSTER") | toJson }}}
+
+2. Write each answer to a file and, within the hour that the tokens are valid,
+
+     kubectl -n {{ $namespace }} create secret generic {{ $release }}-control-join \
+{{- range until (int (include "ruralz.controlReplicas" .)) }}
+       --from-file={{ $release }}-control-{{ . }}=ANSWER_{{ . }} \
+{{- end }}
+       --dry-run=client -o yaml | kubectl apply -f -
+
+3. Write the fingerprints that GET /api/v1/trust reports, for which the Nodes wait:
+
+     kubectl -n {{ $namespace }} create configmap {{ $release }}-enrollment-pins \
+       --from-literal=serverCaSha256=sha256:HEX \
+       --from-literal=trustRootSha256=sha256:HEX
+
+UPGRADES
+
+The replicas of the home Region go first, these relays next and the Nodes last:
+pin nodes.image.tag to the version that the Nodes run until the home Region has
+finalized the upgrade, for which it waits until each relay runs the new version.
+{{- else if .Values.control.enabled }}
 
 FIRST ADMINISTRATORS
 
@@ -66,15 +127,24 @@ commands print the same fingerprint:
 {{- end }}
 
 LOST VOLUMES
-
+{{ if include "ruralz.onPostgres" . }}
+A pod that lost its volume starts as a new replica. The CronJob
+{{ $release }}-control-replacement removes the one that the pod ran before,
+which finalize would wait for, with an API token an admin issues without expiry
+for the operations trust.get, replicas.list and replicas.delete:
+{{- else }}
 The CronJob {{ $release }}-control-replacement replaces a replica that lost its
 volume, with an API token an admin issues without expiry for the operations
 trust.get, replicas.list, replicas.create and replicas.delete:
+{{- end }}
 
   kubectl -n {{ $namespace }} create secret generic {{ $release }}-control-replacement \
     --from-file=token=TOKEN_FILE
-
+{{ if include "ruralz.onPostgres" . }}
+Without the token, remove it with DELETE /api/v1/replicas/SERVER_ID of port 8090.
+{{- else }}
 Without the token its Jobs fail while a replica waits.
+{{- end }}
 {{- if and (include "ruralz.conversionWebhook" .) (get .Values.control.config "crd" | default dict).bindings }}
 
 CUSTOM RESOURCE DEFINITIONS
@@ -91,23 +161,54 @@ within a minute. GET /api/v1/sources of port 8090 says how each of them stands.
 {{- if include "ruralz.cleanupJob" . }}
 When this release is uninstalled, the Job {{ $release }}-control-cleanup takes that
 name out again. If helm uninstall reports that the Job failed, do it by hand: until
-then objects are read in their stored version alone.
+then nothing converts an object, and those of a kind that are not all stored in one
+version cannot be listed.
 {{- else }}
-Once this release is uninstalled, objects are read in their stored version alone
-until the definitions name no webhook:
+Once this release is uninstalled, nothing converts an object, and those of a kind
+that are not all stored in one version cannot be listed until the definitions name
+no webhook:
 {{- end }}
 
   kubectl replace -f ruralz-crds.yaml
 {{- end }}
+{{- if include "ruralz.multiRegion" . }}
+
+OTHER REGIONS
+
+A release with control.role relay serves the Nodes of another Region. It reaches
+three Services of this one, each through a load balancer of yours:
+
+  {{ $release }}-control-relays
+    Port 8092, for its relays, which control.config.relay.peers tells there.
+  {{ $release }}-control-stream
+    Port 8091, for its Nodes while they have no relay: control.relay.home.stream.
+  {{ $release }}-control-api
+    Port 8090, for its Job that gets join tokens: control.relay.home.api.
+
+Ports 8092 and 8091 take TCP passthrough alone, since both ends of a connection
+show certificates of this deployment. Port 8090 needs a certificate that names
+the address the Job calls, from control.config.api.tlsCertFile or an Ingress.
+Upgrade these replicas before the relays of any Region, and finalize after them.
+{{- end }}
+{{- end }}
+{{- if .Values.control.enabled }}
 {{- $admitted := false }}
 {{- range (get .Values.control.config "enrollment" | default dict).serviceAccounts }}
 {{- if has $subject .subjects }}
 {{- $admitted = true }}
 {{- end }}
 {{- end }}
-{{- if and (eq $mode "control") (not $admitted) }}
+{{- if and (eq $mode "control") (or $relay (not $admitted)) }}
 
 ENROLLMENT
+{{- if $relay }}
+
+The leader in the home Region admits the Nodes of this release only when an
+entry of its own control.config.enrollment.serviceAccounts does, beside the one
+of these relays.
+{{- end }}
+{{- end }}
+{{- if and (eq $mode "control") (not $admitted) }}
 
 No entry of control.config.enrollment.serviceAccounts admits the Nodes of
 this release, so none can enroll. Add one with your Cluster and the issuer
@@ -125,14 +226,45 @@ of this Kubernetes cluster:
 
 STARTING OVER
 
+{{ if $relay -}}
+Uninstalling keeps the volumes, and the home Region keeps the relays on record,
+where finalize waits for each. Read their server IDs
+{{- if $relays.api }}, which outlive the release:
+
+  kubectl -n {{ $namespace }} get configmap {{ $release }}-control-relay-ids \
+    -o jsonpath='{.data}'
+{{- else }} while the pods run:
+
+  kubectl -n {{ $namespace }} get pods \
+    -l app.kubernetes.io/instance={{ $release }},app.kubernetes.io/component=control \
+    -o jsonpath='{.items[*].status.initContainerStatuses[*].state.terminated.message}'
+{{- end }}
+
+After the uninstall an admin of the home Region removes each with
+DELETE /api/v1/replicas/SERVER_ID of its port 8090. Then delete the rest here:
+
+  kubectl -n {{ $namespace }} delete pvc \
+    -l app.kubernetes.io/name=ruralz,app.kubernetes.io/instance={{ $release }}
+  kubectl -n {{ $namespace }} delete --ignore-not-found \
+    secret/{{ $release }}-control-join configmap/{{ $release }}-enrollment-pins \
+    configmap/{{ $release }}-control-relay-ids
+{{- else if include "ruralz.onPostgres" . -}}
+Uninstalling keeps the database, the volumes and what the Jobs wrote. To begin
+with an empty Control Store, uninstall the release, then delete all three, and
+replace the token of {{ $release }}-control-replacement after the next install.
+In the database that is the statement DROP SCHEMA ruralz CASCADE; the rest:
+{{- else -}}
 Uninstalling keeps the volumes and what the Jobs wrote. To begin with an
 empty Control Store, uninstall the release, then delete both, and replace
 the token of {{ $release }}-control-replacement after the next install:
+{{- end }}
+{{- if not $relay }}
 
   kubectl -n {{ $namespace }} delete pvc \
     -l app.kubernetes.io/name=ruralz,app.kubernetes.io/instance={{ $release }}
   kubectl -n {{ $namespace }} delete configmap,secret \
     -l app.kubernetes.io/instance={{ $release }},app.kubernetes.io/managed-by=ruralz-control-kube
+{{- end }}
 {{- else if eq $mode "control" }}
 
 ENROLLMENT

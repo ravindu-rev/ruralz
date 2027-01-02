@@ -9,6 +9,8 @@
 // Service, namespace and port names of kubernetes discovery, the OTLP
 // collector endpoint, and the server hosts of the State Store zone maps
 // (docs/architecture/02-configuration-model.md "Semantic validation").
+// SourceOf names whom the limits per source address of Ruralz Control count
+// (docs/architecture/04-control-plane-and-gitops.md "Port limits").
 //
 // The package is a leaf: it imports only the standard library and keeps
 // no state. Its errors state the rule a value breaks without quoting the
@@ -70,6 +72,13 @@ func ParseHostPort(address string) (HostPort, error) {
 		return HostPort{}, fmt.Errorf("the host is neither an IP address nor a DNS name: %w", err)
 	}
 	return HostPort{Host: h, Port: port}, nil
+}
+
+// Loopback reports whether p names the loopback interface without asking DNS: an
+// address in 127.0.0.0/8, an IPv4-mapped one included, the address ::1, or the name
+// localhost in any letter case. A resolver may send any other name elsewhere.
+func (p HostPort) Loopback() bool {
+	return p.Addr.IsLoopback() || strings.EqualFold(p.Host, "localhost")
 }
 
 // CanonicalHost returns the comparison form of a host as a URL names it or

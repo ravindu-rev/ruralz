@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/statestore/postcommit"
@@ -155,9 +157,7 @@ func (h *Handle) Release() {
 		return
 	}
 	m := h.m
-	m.mu.Lock()
-	m.countLocked(h, -1)
-	m.mu.Unlock()
+	m.uncount(h)
 	h.e.drop()
 	m.refresh()
 }
@@ -587,10 +587,13 @@ type Manager struct {
 	stopWatch context.CancelFunc
 	watchDone chan struct{}
 	finished  chan struct{}
+	// running takes the faults of the Manager's goroutines, the queue's and the
+	// drivers', which go on in Run.
+	running goroutine.Group
 }
 
 // New returns a Manager and starts its post-commit writers and status
-// poll, which Close stops. ctx supplies values only.
+// poll, which Close stops; Run watches them. ctx supplies values only.
 func New(ctx context.Context, cfg Config) *Manager {
 	deps := cfg.Deps
 	if deps.Clock == nil {
@@ -617,11 +620,20 @@ func New(ctx context.Context, cfg Config) *Manager {
 		drained: make(chan struct{}), cancels: map[uint64]context.CancelFunc{},
 		watchDone: make(chan struct{}), finished: make(chan struct{}),
 	}
-	m.queue = postcommit.New(ctx, deps, cfg.Queue)
+	m.deps.Fault = m.running.Fail
+	m.queue = postcommit.New(ctx, m.deps, cfg.Queue)
 	wctx, stop := context.WithCancel(context.WithoutCancel(ctx))
 	m.stopWatch = stop
-	go m.watch(wctx)
+	goroutine.Go(func() { m.watch(wctx) }, m.running.Fail)
 	return m
+}
+
+// Run watches the goroutines of the Manager, of the post-commit queue and of
+// the drivers until ctx ends and returns nil. A panic of one that works for no
+// single call goes on in Run. They end with Close, not with ctx.
+func (m *Manager) Run(ctx context.Context) error {
+	m.running.Watch(ctx)
+	return nil
 }
 
 // Acquire returns new handles for one snapshot of spec: each handle holds
@@ -629,19 +641,31 @@ func New(ctx context.Context, cfg Config) *Manager {
 // open is shared; another is opened through its opener, which never
 // dials. On error no reference is left held.
 func (m *Manager) Acquire(ctx context.Context, spec Spec) (Handles, error) {
+	hs, unused, err := m.acquire(ctx, spec)
+	if unused != nil {
+		unused.drop() //nolint:contextcheck // A last reference starts the driver's close on a goroutine the Manager owns, which no call's context bounds.
+	}
+	if err == nil || unused != nil {
+		m.refresh()
+	}
+	return hs, err
+}
+
+// acquire is Acquire without the refresh. On an error it also returns the
+// connection that it took a reference of, which the caller drops.
+func (m *Manager) acquire(ctx context.Context, spec Spec) (Handles, *entry, error) {
 	mainCfg := spec.Main
 	mainCfg.Role = statestore.RoleMain
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.closed {
-		m.mu.Unlock()
-		return Handles{}, ErrClosed
+		return Handles{}, nil, ErrClosed
 	}
 	m.acquires++
 	seq := m.acquires
 	me, err := m.entryLocked(ctx, mainCfg, sourceOf(spec.MainURL, spec.Secrets), seq)
 	if err != nil {
-		m.mu.Unlock()
-		return Handles{}, err
+		return Handles{}, nil, err
 	}
 	ce := me
 	var cacheSet settings
@@ -650,10 +674,7 @@ func (m *Manager) Acquire(ctx context.Context, spec Spec) (Handles, error) {
 		cacheCfg.Role = statestore.RoleCache
 		cacheSet = settingsOf(cacheCfg)
 		if ce, err = m.entryLocked(ctx, cacheCfg, sourceOf(spec.CacheURL, spec.Secrets), seq); err != nil {
-			m.mu.Unlock()
-			me.drop() //nolint:contextcheck // A last reference starts the driver's close on a goroutine the Manager owns, which no call's context bounds.
-			m.refresh()
-			return Handles{}, err
+			return Handles{}, me, err
 		}
 	}
 	main := &Handle{
@@ -672,9 +693,7 @@ func (m *Manager) Acquire(ctx context.Context, spec Spec) (Handles, error) {
 	if hs.Cache != main {
 		m.countLocked(hs.Cache, 1)
 	}
-	m.mu.Unlock()
-	m.refresh()
-	return hs, nil
+	return hs, nil, nil
 }
 
 // sourceOf returns the URL source of ref in secrets, zero without ref.
@@ -692,6 +711,13 @@ func sourceOf(ref *secret.Ref, secrets secret.Store) urlSource {
 func sameDeployment(main, cache *entry) bool {
 	a, b := main.key, cache.key
 	return a.driver == statestore.DriverRedis && b.driver == statestore.DriverRedis && a.topology == b.topology && a.url == b.url
+}
+
+// uncount takes the released handle h out of the counters.
+func (m *Manager) uncount(h *Handle) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.countLocked(h, -1)
 }
 
 // countLocked adds d, 1 for an acquired handle and -1 for a released one, to
@@ -806,28 +832,38 @@ func (m *Manager) rotate(e *entry, v secret.Value) error {
 	b := v.Reveal()
 	u := string(bytes.Trim(b, " \t\r\n"))
 	clear(b)
-	m.mu.Lock()
-	if m.closed || e.retired || e.gen.Load() == nil {
-		m.mu.Unlock()
-		return nil
+	// The watch has no caller context; the opener reads values only.
+	ctx := context.Background()
+	g, old, err := m.replace(ctx, e, u)
+	if g == nil {
+		return err
 	}
-	old := e.gen.Load()
-	if u == old.url {
-		m.mu.Unlock()
-		return nil
+	m.log.InfoContext(ctx, "state store url rotated: a new driver serves the connection", slog.String("store", g.id),
+		slog.String("replaces", old.id), slog.String("driver", driverName(e.cfg.Driver)), slog.String("topology", topologyName(e.cfg.Topology)))
+	old.Release()
+	m.refresh()
+	return nil
+}
+
+// replace opens a driver for e on the URL u and has it serve the connection in
+// place of old. It returns no driver when u is the URL in use or e is gone, and
+// with the error of an opener that refuses u.
+func (m *Manager) replace(ctx context.Context, e *entry, u string) (g, old *generation, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	old = e.gen.Load()
+	if m.closed || e.retired || old == nil || u == old.url {
+		return nil, nil, nil
 	}
 	if u == "" {
-		m.mu.Unlock()
-		return ErrEmptyURL
+		return nil, nil, ErrEmptyURL
 	}
 	open := m.openerOf(e.cfg.Driver)
 	if open == nil {
-		m.mu.Unlock()
-		return fmt.Errorf("%w %s", ErrNoOpener, driverName(e.cfg.Driver))
+		return nil, nil, fmt.Errorf("%w %s", ErrNoOpener, driverName(e.cfg.Driver))
 	}
-	// The watch has no caller context; the opener reads values only.
-	ctx := context.Background()
 	e.heldMu.Lock()
+	defer e.heldMu.Unlock()
 	cfg := e.cfg
 	cfg.URL, cfg.Zones, cfg.Nodes = u, e.held.zones, e.held.nodes
 	d, err := open(ctx, cfg, m.deps)
@@ -840,16 +876,13 @@ func (m *Manager) rotate(e *entry, v secret.Value) error {
 		// The resolver logs the refusal, counts it in
 		// ruralz_config_secret_rotation_failures_total and raises
 		// secret_rotation_failed until a value opens.
-		e.heldMu.Unlock()
-		m.mu.Unlock()
-		return err
+		return nil, nil, err
 	}
-	g := m.newGenLocked(cfg, d)
+	g = m.newGenLocked(cfg, d)
 	if len(e.uses) > 0 {
 		setSemantic(d, e.uses) // before a call reaches it
 	}
 	e.gen.Store(g)
-	e.heldMu.Unlock()
 	e.cfg.URL = u
 	if m.entries[e.key] == e {
 		delete(m.entries, e.key)
@@ -858,12 +891,7 @@ func (m *Manager) rotate(e *entry, v secret.Value) error {
 	if m.entries[e.key] == nil {
 		m.entries[e.key] = e
 	}
-	m.mu.Unlock()
-	m.log.InfoContext(ctx, "state store url rotated: a new driver serves the connection", slog.String("store", g.id),
-		slog.String("replaces", old.id), slog.String("driver", driverName(cfg.Driver)), slog.String("topology", topologyName(cfg.Topology)))
-	old.Release()
-	m.refresh()
-	return nil
+	return g, old, nil
 }
 
 // openerOf returns the opener of driver d, or nil.
@@ -915,16 +943,17 @@ func (m *Manager) closeGen(g *generation) {
 }
 
 // closeLocked starts closing g's driver on a goroutine the Manager owns;
-// Close cuts every close short when its context ends.
+// Close cuts every close short when its context ends. A panic of the driver is
+// a failed close.
 func (m *Manager) closeLocked(parent context.Context, g *generation) {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
 	id := m.nextCancel
 	m.nextCancel++
 	m.cancels[id] = cancel
-	go func() {
-		err := g.driver.Close(ctx)
+	goroutine.Go(func() {
+		err := goroutine.Try(func() error { return g.driver.Close(ctx) })
 		if err != nil {
-			m.log.WarnContext(ctx, "state store driver close failed", slog.String("store", g.id), slog.String(catalog.KeyError, err.Error()))
+			m.log.WarnContext(ctx, "state store driver close failed", append([]any{"store", g.id, catalog.KeyError, err.Error()}, faultlog.Of(err)...)...)
 		} else {
 			m.log.InfoContext(ctx, "state store driver closed", slog.String("store", g.id))
 		}
@@ -940,7 +969,7 @@ func (m *Manager) closeLocked(parent context.Context, g *generation) {
 		if m.shut && m.live == 0 {
 			m.drainLocked()
 		}
-	}()
+	}, m.running.Fail)
 }
 
 // drainLocked closes drained once.
@@ -1054,12 +1083,13 @@ func (m *Manager) watch(ctx context.Context) {
 func (m *Manager) refresh() {
 	m.statusMu.Lock()
 	defer m.statusMu.Unlock()
+	nodes := m.deps.Nodes()
 	m.mu.Lock()
 	if m.shut {
 		m.mu.Unlock()
 		return
 	}
-	v := status{fallback: m.fallback > 0, shared: m.shared > 0, nodes: m.deps.Nodes()}
+	v := status{fallback: m.fallback > 0, shared: m.shared > 0, nodes: nodes}
 	list := m.scratch[:0]
 	for e := range m.conns {
 		v.memory = v.memory || (e.key.driver == statestore.DriverMemory && e.key.role == statestore.RoleMain)

@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -276,6 +277,48 @@ func TestRevocationAck(t *testing.T) {
 	}
 	if err := (RevocationAck{Nonce: []byte{1}, Sequence: 42}).Validate(); !errors.Is(err, ErrContent) {
 		t.Errorf("Validate with a nonce of one byte = %v, want ErrContent", err)
+	}
+}
+
+// TestRenewalProof: a Node signs the digest of its certificate request and the
+// time of asking, which a proof of another request or without a time does not
+// pass for; nor does an answer to a RevocationUpdate, which the same key signs.
+func TestRenewalProof(t *testing.T) {
+	k := newKey(t)
+	keys := map[string]*ecdsa.PublicKey{}
+	sign := func(content any) Envelope {
+		env, err := Sign(t.Context(), KeySigner{Key: k}, content)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys[env.KeyID] = &k.PublicKey
+		return env
+	}
+	proof := RenewalProofOf([]byte("a request"), time.Unix(100, 5))
+	env := sign(proof)
+	if want := fmt.Sprintf(`{"csrDigest":"sha256:%x","time":"1970-01-01T00:01:40.000000005Z"}`, sha256.Sum256([]byte("a request"))); string(env.Payload) != want {
+		t.Errorf("a proof signs %s, want %s", env.Payload, want)
+	}
+	var got RenewalProof
+	if err := Open(env, keys, &got); err != nil || got.Validate() != nil || got.CSRDigest != proof.CSRDigest || !got.Time.Equal(time.Unix(100, 5)) {
+		t.Errorf("Open = %+v, %v", got, err)
+	}
+	if RenewalProofOf([]byte("another"), time.Unix(100, 5)).CSRDigest == proof.CSRDigest {
+		t.Error("two requests have one digest")
+	}
+	if err := (RenewalProof{CSRDigest: proof.CSRDigest}).Validate(); !errors.Is(err, ErrContent) {
+		t.Errorf("a proof without a time: %v", err)
+	}
+	if err := (RenewalProof{Time: at(100)}).Validate(); !errors.Is(err, ErrContent) {
+		t.Errorf("a proof without a digest: %v", err)
+	}
+	var mixed RenewalProof
+	if err := Open(sign(RevocationAck{Nonce: bytes.Repeat([]byte{7}, 16), Sequence: 42}), keys, &mixed); err != nil || !errors.Is(mixed.Validate(), ErrContent) {
+		t.Errorf("the answer to a RevocationUpdate passes for a proof: %+v, %v", mixed, err)
+	}
+	var ack RevocationAck
+	if err := Open(env, keys, &ack); err != nil || !errors.Is(ack.Validate(), ErrContent) {
+		t.Errorf("a proof passes for the answer to a RevocationUpdate: %+v, %v", ack, err)
 	}
 }
 

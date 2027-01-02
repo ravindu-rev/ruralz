@@ -1,0 +1,17 @@
+apiVersion: ruralz/v1beta1
+kind: Environment
+metadata:
+  name: prod-eu
+spec:
+  overlay: prod
+  variables:
+    PARTNER_ACME_DAILY_REQUESTS: "600000"    # 60% of a 1,000,000 global allowance
+---
+apiVersion: ruralz/v1beta1
+kind: Environment
+metadata:
+  name: prod-us
+spec:
+  overlay: prod
+  variables:
+    PARTNER_ACME_DAILY_REQUESTS: "400000"

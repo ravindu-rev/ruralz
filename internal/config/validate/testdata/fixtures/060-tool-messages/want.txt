@@ -1,0 +1,1 @@
+extra.yaml:10:34 error RZ-CFG-060 Policy/shop-tools spec.config.tools[name=telemetry].route: Route "telemetry" cannot serve a tool: match.topic takes messages, and a call is an HTTP request (declared in extra.yaml:31:18)

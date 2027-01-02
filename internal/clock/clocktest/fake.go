@@ -8,6 +8,7 @@ import (
 	"context"
 	"slices"
 	"sync"
+	"testing/synctest"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
@@ -109,6 +110,22 @@ func (f *Fake) Set(t time.Time) {
 	}
 }
 
+// Pass is Advance as time passes in a bubble of testing/synctest, in which the
+// caller is: each deadline comes only once every goroutine of the bubble is at
+// rest, and so are they all when Pass returns. A goroutine that a timer woke
+// sees the time that it was woken at, and no time is up for work that takes none.
+func (f *Fake) Pass(d time.Duration) {
+	end := f.Now().Add(max(d, 0))
+	for synctest.Wait(); ; synctest.Wait() {
+		at, armed := f.Next()
+		if !armed || at.After(end) {
+			break
+		}
+		f.Set(at)
+	}
+	f.Set(end)
+}
+
 // Jump moves time forward by d at once, as after a stall: the clock reads
 // the new time before the timers due by then fire, in deadline order, so a
 // goroutine a timer wakes, or a callback, sees only the end of the jump,
@@ -142,6 +159,19 @@ func (f *Fake) Pending() int {
 	return len(f.timers)
 }
 
+// Next returns when the first armed timer is due; false while none is armed. A
+// test that advances from one deadline to the next, and lets the goroutines a
+// timer woke come to rest in between, has each of them see the time it was
+// woken at.
+func (f *Fake) Next() (time.Time, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.timers) == 0 {
+		return time.Time{}, false
+	}
+	return slices.MinFunc(f.timers, func(a, b *fakeTimer) int { return a.at.Compare(b.at) }).at, true
+}
+
 // BlockUntil blocks until exactly n timers are armed, the count Pending
 // returns, or until ctx is done, returning ctx.Err() then. A test calls it
 // before Advance to wait until the goroutines it drives have armed the
@@ -149,23 +179,7 @@ func (f *Fake) Pending() int {
 // never races a goroutine that is still running, as advancing after a
 // real-time sleep does.
 func (f *Fake) BlockUntil(ctx context.Context, n int) error {
-	for {
-		f.mu.Lock()
-		if len(f.timers) == n {
-			f.mu.Unlock()
-			return nil
-		}
-		if f.changed == nil {
-			f.changed = make(chan struct{})
-		}
-		changed := f.changed
-		f.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-changed:
-		}
-	}
+	return f.blockUntil(ctx, func() bool { return len(f.timers) == n })
 }
 
 // BlockUntilDue blocks until a timer due at at is armed, or until ctx is
@@ -182,15 +196,43 @@ func (f *Fake) BlockUntilDue(ctx context.Context, at time.Time) error {
 // goroutines arm one each for the same time, the first timer says nothing
 // about the others: an Advance would leave those behind.
 func (f *Fake) BlockUntilAllDue(ctx context.Context, at time.Time, n int) error {
-	for {
-		f.mu.Lock()
+	return f.blockUntil(ctx, func() bool {
 		due := 0
 		for _, ft := range f.timers {
 			if ft.at.Equal(at) {
 				due++
 			}
 		}
-		if due >= n {
+		return due >= n
+	})
+}
+
+// BlockUntilAwaited is BlockUntilDue for a timer with a channel, which a
+// goroutine waits for. An AfterFunc timer due at the same time, such as
+// one that bounds log lines, says nothing about that goroutine.
+func (f *Fake) BlockUntilAwaited(ctx context.Context, at time.Time) error {
+	return f.blockUntil(ctx, func() bool {
+		return slices.ContainsFunc(f.timers, func(ft *fakeTimer) bool { return ft.ch != nil && ft.at.Equal(at) })
+	})
+}
+
+// Awaited reports whether a goroutine waits for a time from first to last, both
+// included. As with BlockUntilAwaited, an AfterFunc timer says nothing about that. A
+// clock that moved while the goroutine read it leaves a test with such a span.
+func (f *Fake) Awaited(first, last time.Time) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.ContainsFunc(f.timers, func(ft *fakeTimer) bool {
+		return ft.ch != nil && !ft.at.Before(first) && !ft.at.After(last)
+	})
+}
+
+// blockUntil blocks until ok holds, which it asks with f.mu held after
+// every change of the armed timers, or until ctx is done.
+func (f *Fake) blockUntil(ctx context.Context, ok func() bool) error {
+	for {
+		f.mu.Lock()
+		if ok() {
 			f.mu.Unlock()
 			return nil
 		}
@@ -207,8 +249,8 @@ func (f *Fake) BlockUntilAllDue(ctx context.Context, at time.Time, n int) error 
 	}
 }
 
-// changedLocked wakes the BlockUntil, BlockUntilDue and BlockUntilAllDue
-// callers after the armed timers changed; the caller holds f.mu.
+// changedLocked wakes the callers of blockUntil after the armed timers
+// changed; the caller holds f.mu.
 func (f *Fake) changedLocked() {
 	if f.changed != nil {
 		close(f.changed)

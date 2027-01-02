@@ -20,10 +20,12 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clientaddr"
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
 	"github.com/ravindu-rev/ruralz/internal/gateway/reuseport"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -59,6 +61,9 @@ var (
 type Options struct {
 	// Handler serves every request of every client listener; required.
 	Handler http.Handler
+	// Devices serves every connection of the mqtt and mqtts listeners. A Set
+	// without it refuses a Revision that has one.
+	Devices Devices
 	// Conns is the Node-wide client connection ceiling shared by every
 	// client listener (admission.DefaultConnections); required.
 	Conns *admission.ConnLimiter
@@ -76,7 +81,7 @@ type Options struct {
 	ErrorLog slog.Handler
 	// Logger receives listener lifecycle records; nil discards them.
 	Logger *slog.Logger
-	// Status, when set, receives the number of http listeners, the
+	// Status, when set, receives the number of http and mqtt listeners, the
 	// cleartext client hops (ruralz_security_cleartext_hops{hop="client"}).
 	Status emit.NodeStatus
 	// Hosts are the hosts every listener binds, one socket per host on the
@@ -104,7 +109,8 @@ type Set struct {
 	errLog *slog.Logger
 	errH   slog.Handler
 
-	wg sync.WaitGroup
+	// running are the goroutines of the Set.
+	running goroutine.Group
 
 	// hosts are the hosts each listener binds, Options.Hosts or the one
 	// empty host of every interface.
@@ -117,6 +123,10 @@ type Set struct {
 	turn atomic.Uint64
 	// handshakes counts the QUIC handshakes under way, on every listener.
 	handshakes atomic.Int64
+	// serveDevice has Options.Devices serve a connection, until it ended or
+	// cutDevices was called, which ends all of them at once.
+	serveDevice func(rec *Conn, conn net.Conn)
+	cutDevices  context.CancelFunc
 
 	mu     sync.Mutex
 	active map[snapshot.ListenerKey]*endpoint
@@ -173,7 +183,7 @@ func New(o Options) (*Set, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &Set{
+	s := &Set{
 		opts:      o,
 		clk:       o.Clock,
 		log:       log,
@@ -188,7 +198,11 @@ func New(o Options) (*Set, error) {
 		lingering: make(map[*endpoint]struct{}),
 		servers:   make(map[*server]struct{}),
 		steer:     o.Steer,
-	}, nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.cutDevices = cancel
+	s.serveDevice = func(rec *Conn, conn net.Conn) { o.Devices.Serve(ctx, rec, conn) }
+	return s, nil
 }
 
 // checkHosts returns the hosts a Set or the admin port binds: hosts, each
@@ -212,6 +226,16 @@ func checkHosts(hosts []string) ([]string, error) {
 	return slices.Clone(hosts), nil
 }
 
+// Run returns when ctx ends, and panics as soon as a goroutine of the Set did,
+// such as an accept loop, whose listener then takes no connection any more: the
+// supervisor drains the Node (docs/architecture/03-data-plane.md
+// "Goroutines"). A panic in the work on one connection ends that connection
+// and goes no further.
+func (s *Set) Run(ctx context.Context) error {
+	s.running.Watch(ctx)
+	return nil
+}
+
 // stripe returns the stripe of a new connection.
 func (s *Set) stripe() emit.Stripe {
 	if s.opts.ConnStripe != nil {
@@ -233,7 +257,8 @@ type Plan struct {
 type update struct {
 	ep      *endpoint
 	metrics *emit.ListenerMetrics
-	tls     *tlsState // nil when the TLS settings did not change
+	mqtt    *snapshot.ListenerMQTT // nil on a listener of HTTP
+	tls     *tlsState              // nil when the TLS settings did not change
 	// http3 is whether the listener serves HTTP/3 from now on; quic is its
 	// HTTP/3 side, bound and not serving, when it did not before.
 	http3 bool
@@ -300,9 +325,12 @@ func (s *Set) Prepare(ctx context.Context, next *snapshot.Snapshot, secrets secr
 
 // newUpdateLocked returns what l changes on ep, which keeps its sockets.
 func (s *Set) newUpdateLocked(ctx context.Context, ep *endpoint, l *snapshot.Listener, secrets secret.Store) (update, error) {
-	u := update{ep: ep, metrics: metricsOf(l), http3: l.HTTP3}
-	if cur := ep.tls.Load(); ep.https && !cur.same(l.TLS) {
-		st, err := newTLSState(l.TLS, secrets)
+	u := update{ep: ep, metrics: metricsOf(l), mqtt: l.MQTT, http3: l.HTTP3}
+	if ep.mqtt.Load() != nil && l.MQTT == nil {
+		return update{}, noDevices(l)
+	}
+	if cur := ep.tls.Load(); ep.overTLS && !cur.same(l.TLS) {
+		st, err := newTLSState(l, secrets)
 		if err != nil {
 			return update{}, fmt.Errorf("listener %q: %w", l.Name, err)
 		}
@@ -359,7 +387,13 @@ func checkPorts(next *snapshot.Snapshot) error {
 // several hundred in a row for one protocol, which the attempts walk through.
 const freePortAttempts = 1024
 
-// newEndpoint builds the endpoint of l: its TLS state on https, then one
+// noDevices returns the error of a listener of devices that nobody serves, or that
+// says nothing of how.
+func noDevices(l *snapshot.Listener) error {
+	return errcode.Errorf(codeSchema, "listener %q: protocol %q needs mqtt, and a Node that serves devices", l.Name, l.Protocol)
+}
+
+// newEndpoint builds the endpoint of l: its TLS state on https and mqtts, then one
 // socket per host of the Set, each bound without listening where the
 // platform can (Linux), else listening. In the lock holder (steer) a host
 // and port with none of the Set's sockets is first probe-bound without
@@ -374,17 +408,23 @@ func (s *Set) newEndpoint(ctx context.Context, l *snapshot.Listener, secrets sec
 	ep := &endpoint{s: s, key: l.Key(), stopped: make(chan struct{}), unlinger: make(chan struct{})}
 	ep.metrics.Store(metricsOf(l))
 	switch l.Protocol {
-	case v1alpha1.ListenerProtocolHTTP:
-	case v1alpha1.ListenerProtocolHTTPS:
-		st, err := newTLSState(l.TLS, secrets)
+	case v1alpha1.ListenerProtocolHTTP, v1alpha1.ListenerProtocolHTTPS:
+	case v1alpha1.ListenerProtocolMQTT, v1alpha1.ListenerProtocolMQTTS:
+		if s.opts.Devices == nil || l.MQTT == nil {
+			return nil, noDevices(l)
+		}
+		ep.mqtt.Store(l.MQTT)
+	default:
+		return nil, errcode.Errorf(codeSchema, "listener %q: protocol %q is not http, https, mqtt or mqtts", l.Name, l.Protocol)
+	}
+	if hub.OverTLS(l.Protocol) {
+		st, err := newTLSState(l, secrets)
 		if err != nil {
 			return nil, fmt.Errorf("listener %q: %w", l.Name, err)
 		}
-		ep.https = true
+		ep.overTLS = true
 		ep.tls.Store(st)
 		ep.tlsCfg = tlsconf.Server(tlsconf.ServerOptions{State: ep.handshakeState})
-	default:
-		return nil, errcode.Errorf(codeSchema, "listener %q: protocol %q is not http or https", l.Name, l.Protocol)
 	}
 	for attempt := 1; ; attempt++ {
 		err := s.bindLocked(ctx, ep, l.Port)
@@ -448,9 +488,10 @@ func portOfAddr(a net.Addr) int {
 
 // Commit applies the plan right after the snapshot swap: new sockets
 // listen and serve and their ports are steered to them, kept endpoints
-// take the new snapshot's metric handles and TLS states and start or stop
-// serving HTTP/3, removed listeners stop accepting and their Servers shut
-// down, and sockets replaced on the same port linger first. A socket that
+// take the new snapshot's metric handles, mqtt settings and TLS states and start
+// or stop serving HTTP/3, removed listeners stop accepting and their Servers shut
+// down, and sockets replaced on the same port linger first. The connections of
+// devices are Options.Devices' to end, a removed listener's too. A socket that
 // fails to listen is closed and its error returned, RZ-CFG-039; the rest of
 // the plan still applies, the TCP side of a listener whose HTTP/3 side fails
 // included.
@@ -527,7 +568,8 @@ func (p *Plan) releaseLocked() {
 
 // startLocked makes ep listen and serve: every socket listens, takes the
 // ceiling and PROXY v2 wrappers and its place in its reuseport group; then
-// ep's first group of Server shards and one dispatching accept loop per
+// ep's first group of Server shards, which a listener of devices has none of, and
+// one dispatching accept loop per
 // socket start, and its HTTP/3 side does. A socket that cannot listen closes
 // every socket of ep.
 func (s *Set) startLocked(ep *endpoint) error {
@@ -574,10 +616,11 @@ func (s *Set) startLocked(ep *endpoint) error {
 	if s.steer {
 		s.pinLocked(port)
 	}
-	ep.group.Store(s.newGroupLocked(ep))
+	if ep.mqtt.Load() == nil {
+		ep.group.Store(s.newGroupLocked(ep))
+	}
 	for _, sk := range ep.socks {
-		s.wg.Add(1)
-		go sk.acceptLoop()
+		s.running.Go(sk.acceptLoop)
 	}
 	s.log.Info("listener serving", catalog.KeyListener, ep.key.Name)
 	if ep.quic != nil {
@@ -603,10 +646,14 @@ func (s *Set) serveQUICLocked(ep *endpoint, q *quicEndpoint) error {
 // socket and shuts the previous group down, so connections negotiated
 // under the old mode end (Security and identity, "Mutual TLS"); the HTTP/3
 // shards change the same way. An endpoint that serves HTTP/3 no more keeps
-// its TCP sockets and connections.
+// its TCP sockets and connections. One of devices has no shards: the change is
+// one of the listener, over which Options.Devices ends its connections.
 func (s *Set) updateLocked(u update) error {
 	ep := u.ep
 	ep.metrics.Store(u.metrics)
+	if u.mqtt != nil {
+		ep.mqtt.Store(u.mqtt)
+	}
 	if !u.http3 && ep.quic != nil {
 		s.leaveQUICLocked(context.Background(), ep.quic)
 		ep.quic = nil
@@ -614,7 +661,7 @@ func (s *Set) updateLocked(u update) error {
 	if u.tls != nil {
 		if old := ep.tls.Swap(u.tls); old != nil {
 			old.close()
-			if old.mtls != u.tls.mtls {
+			if old.mtls != u.tls.mtls && ep.group.Load() != nil {
 				s.replaceGroupsLocked(ep)
 			}
 		}
@@ -641,9 +688,7 @@ func (s *Set) replaceGroupsLocked(ep *endpoint) {
 func (s *Set) lingerLocked(ep *endpoint) {
 	s.lingering[ep] = struct{}{}
 	t := s.clk.NewTimer(Linger)
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	s.running.Go(func() {
 		defer t.Stop()
 		select {
 		case <-t.C():
@@ -652,7 +697,7 @@ func (s *Set) lingerLocked(ep *endpoint) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.stopLocked(context.Background(), ep, true)
-	}()
+	})
 }
 
 // stopLocked closes ep's sockets once, which closes their dispatching
@@ -752,8 +797,7 @@ func (s *Set) newGroupLocked(ep *endpoint) *shardGroup {
 		}
 		g.shards[i] = sv
 		s.servers[sv] = struct{}{}
-		s.wg.Add(1)
-		go s.serve(sv)
+		s.running.Go(func() { s.serve(sv) })
 	}
 	return g
 }
@@ -769,13 +813,7 @@ func (s *Set) shutdownGroupLocked(ctx context.Context, g *shardGroup) {
 // closes with it, so the dispatching listener never waits on a shard that
 // stopped serving.
 func (s *Set) serve(sv *server) {
-	defer s.wg.Done()
 	defer func() { _ = sv.ln.Close() }()
-	defer func() {
-		if v := recover(); v != nil {
-			s.log.Error("listener server panicked", catalog.KeyListener, sv.ep.key.Name, catalog.KeyError, fmt.Sprint(v))
-		}
-	}()
 	if err := sv.http.Serve(sv.ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		s.log.Error("listener server stopped", catalog.KeyListener, sv.ep.key.Name, catalog.KeyError, err.Error())
 	}
@@ -806,9 +844,7 @@ func (s *Set) shutdownLocked(ctx context.Context, sv *server) {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	sv.cancel = cancel
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	s.running.Go(func() {
 		defer close(sv.done)
 		defer cancel()
 		if err := srv.Shutdown(ctx); err != nil {
@@ -821,17 +857,17 @@ func (s *Set) shutdownLocked(ctx context.Context, sv *server) {
 			sv.quic.live--
 			s.settleQUICLocked(sv.quic)
 		}
-	}()
+	})
 }
 
-// reportHopsLocked reports the http listeners as cleartext client hops.
+// reportHopsLocked reports the http and mqtt listeners as cleartext client hops.
 func (s *Set) reportHopsLocked() {
 	if s.opts.Status == nil {
 		return
 	}
 	n := 0
 	for _, ep := range s.active {
-		if !ep.https {
+		if !ep.overTLS {
 			n++
 		}
 	}
@@ -979,7 +1015,8 @@ func (s *Set) Bound() bool {
 
 // StopAccepting closes every socket, lingering ones included, and so
 // every dispatching listener, while the Server shards keep serving their
-// connections; a pending Plan is aborted and Prepare then fails. A UDP
+// connections, and Options.Devices those of devices; a pending Plan is aborted
+// and Prepare then fails. A UDP
 // socket carries its connections, so it refuses new ones and closes after
 // its last shard, but at once, with its connections, when its port was
 // steered to another socket. StopAccepting is the Drain's stop-accepting
@@ -1003,7 +1040,8 @@ func (s *Set) StopAccepting() {
 // nothing. The Drain calls it for each i across its jitter window, after
 // StopAccepting, so clients reconnect in Shards waves; on a Set still
 // accepting, the dispatching listener passes a shut down shard's turn to
-// the next shard still serving.
+// the next shard still serving. A device hears of the Drain from
+// Options.Devices, each at a time of its own in the same window.
 func (s *Set) ShutdownShard(i int) {
 	if i < 0 || i >= Shards {
 		return
@@ -1058,22 +1096,21 @@ func (s *Set) endpointsLocked() []*endpoint {
 
 // Shutdown is the Drain deadline's listener step: every socket closes,
 // every Server shard not shutting down yet shuts down (HTTP/2 GOAWAY,
-// idle connections closed, Connection: close on busy HTTP/1.1 ones), and
+// idle connections closed, Connection: close on busy HTTP/1.1 ones), and so do
+// the connections of devices (Devices.Shutdown), and
 // it waits until every connection has ended or ctx is done; then it closes
 // the remaining connections and returns ctx's error.
 func (s *Set) Shutdown(ctx context.Context) error {
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return ErrStopped
+	done, err := s.shutdownAll(ctx)
+	if err != nil {
+		return err
 	}
-	s.stopAllLocked(ctx, true)
-	done := make([]chan struct{}, 0, len(s.servers))
-	for sv := range s.servers {
-		s.shutdownLocked(ctx, sv)
-		done = append(done, sv.done)
+	// The shards shut down meanwhile, each on a goroutine of its own.
+	if s.opts.Devices != nil {
+		if err = s.opts.Devices.Shutdown(ctx); err != nil {
+			s.cutDevices()
+		}
 	}
-	s.mu.Unlock()
 	for _, d := range done {
 		select {
 		case <-d:
@@ -1091,32 +1128,58 @@ func (s *Set) Shutdown(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
-	return nil
+	return err
+}
+
+// shutdownAll closes every socket, starts the shutdown of every Server shard
+// and returns the channel of each that is closed when it stopped; ErrStopped
+// after Close.
+func (s *Set) shutdownAll(ctx context.Context) ([]chan struct{}, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, ErrStopped
+	}
+	s.stopAllLocked(ctx, true)
+	done := make([]chan struct{}, 0, len(s.servers))
+	for sv := range s.servers {
+		s.shutdownLocked(ctx, sv)
+		done = append(done, sv.done)
+	}
+	return done, nil
 }
 
 // Close stops everything at once: sockets close, Servers close with their
-// connections, and Close waits for every goroutine the Set started, a
+// connections, as do the connections of devices, and Close waits for every
+// goroutine the Set started, a
 // handshake still running included (net/http bounds it by
 // ReadHeaderTimeout). It is idempotent.
 func (s *Set) Close() error {
-	s.mu.Lock()
-	if !s.closed {
-		s.closed = true
-		s.stopAllLocked(context.Background(), false)
-		for sv := range s.servers {
-			if sv.cancel != nil {
-				sv.cancel()
-			}
-			_ = sv.server().Close()
-		}
-		for q := range s.quics {
-			s.cutQUICLocked(q)
-		}
-		if s.opts.Status != nil {
-			s.opts.Status.SetCleartextHops(catalog.HopClient, 0)
-		}
-	}
-	s.mu.Unlock()
-	s.wg.Wait()
+	s.closeAll()
+	s.running.Wait()
 	return nil
+}
+
+// closeAll is Close without its wait.
+func (s *Set) closeAll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	s.closed = true
+	s.cutDevices()
+	s.stopAllLocked(context.Background(), false)
+	for sv := range s.servers {
+		if sv.cancel != nil {
+			sv.cancel()
+		}
+		_ = sv.server().Close()
+	}
+	for q := range s.quics {
+		s.cutQUICLocked(q)
+	}
+	if s.opts.Status != nil {
+		s.opts.Status.SetCleartextHops(catalog.HopClient, 0)
+	}
 }

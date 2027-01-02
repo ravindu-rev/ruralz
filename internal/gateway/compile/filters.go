@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/config/canonical"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
@@ -87,6 +88,14 @@ func carryOverOf(prev *snapshot.Snapshot) carryOver {
 			add(p)
 		}
 	}
+	for _, l := range prev.Listeners {
+		if l == nil || l.MQTT == nil {
+			continue
+		}
+		for _, p := range l.MQTT.SignIn.Policies {
+			add(p)
+		}
+	}
 	for _, lc := range prev.LegChains {
 		if lc == nil {
 			continue
@@ -128,10 +137,54 @@ func configOf(r *hub.Resource) string {
 // isComparable reports whether v can be compared, so used as a map key.
 func isComparable(v any) bool { return reflect.ValueOf(v).Comparable() }
 
+// BuildingError is the error of a compile whose context ended while it built
+// Filters, which takes long where a Plugin has to start.
+type BuildingError struct {
+	// Policies names the Policies whose Filters were not built by then, with the
+	// Plugin of each, for a message: the first three and the number of the others.
+	Policies string
+	// Err is the context's error.
+	Err error
+}
+
+// Error returns what the compile was building, and the context's error.
+func (e *BuildingError) Error() string {
+	return fmt.Sprintf("compile: building the Filters of %s: %v", e.Policies, e.Err)
+}
+
+// Unwrap returns the context's error.
+func (e *BuildingError) Unwrap() error { return e.Err }
+
+// building returns err, with which ctx ended the builds of the Filters, as a
+// BuildingError when some of them were under way.
+func (b *build) building(err error) error {
+	const named = 3
+	var of []string
+	seen := map[string]bool{}
+	for _, a := range b.atts {
+		if !a.late || seen[a.key.policy] {
+			continue
+		}
+		seen[a.key.policy] = true
+		name := fmt.Sprintf("Policy %q", a.key.policy)
+		if a.pol.Spec.Plugin != "" {
+			name += fmt.Sprintf(" (Plugin %q)", a.pol.Spec.Plugin)
+		}
+		of = append(of, name)
+	}
+	switch n := len(of); {
+	case n == 0:
+		return err
+	case n > named:
+		of = append(of[:named], fmt.Sprintf("%d more", n-named))
+	}
+	return &BuildingError{Policies: strings.Join(of, ", "), Err: err}
+}
+
 // buildFilters builds the Filter of every attachment on the worker pool,
 // with its spec.when and its body needs, and records each refusal. ctx's
-// error, or a fault (a Factory missing for a served type, an error
-// without an RZ code), ends the compile.
+// error, with the Policies that it found under way, or a fault (a Factory
+// missing for a served type, an error without an RZ code), ends the compile.
 func (b *build) buildFilters(ctx context.Context) error {
 	// However the builds end, ctx and a panic included, every Filter they
 	// built is the compile's to close, but one the previous snapshot
@@ -145,7 +198,7 @@ func (b *build) buildFilters(ctx context.Context) error {
 	}()
 	err := parallel(ctx, len(b.atts), b.c.workers, b.c.clk.Now, func(i int) { b.buildOne(ctx, b.atts[i]) })
 	if err != nil {
-		return err
+		return b.building(err)
 	}
 	for _, a := range b.atts {
 		if a.failed != nil {
@@ -232,7 +285,7 @@ func (b *build) buildOne(ctx context.Context, a *attachment) {
 	f, err := fac.Build(ctx, env)
 	switch {
 	case err != nil:
-		a.failed = &refusal{res: a.res, path: specPath("config"), err: err}
+		a.failed, a.late = &refusal{res: a.res, path: specPath("config"), err: err}, ctx.Err() != nil
 	case f == nil:
 		a.failed = &refusal{res: a.res, path: specPath("config"), err: fmt.Errorf("compile: the %s Factory built no Filter for Policy %q", a.pol.Spec.Type, a.key.policy)}
 	default:

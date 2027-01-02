@@ -132,7 +132,8 @@ func (t *target) newClient(p protocol, base *url.URL, cfg *tls.Config) *client {
 		tr.Protocols.SetUnencryptedHTTP2(base.Scheme == "http")
 		// The messages of a call name their own compression.
 		tr.DisableCompression = true
-	case protocolHTTP, protocolSSE:
+	case protocolHTTP, protocolSSE, protocolMQTT, protocolMessage:
+		// The last two send no request (mqtt.go, message.go).
 	}
 	if cfg != nil {
 		tr.TLSClientConfig = cfg

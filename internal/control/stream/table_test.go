@@ -75,13 +75,13 @@ func (t *tabled) sayAs(from controlstore.ServerID, instance string, r report, st
 		nodes = append(nodes, n)
 	}
 	t.clk.Advance(t.late)
-	return t.merge(from, r, nodes, nil)
+	return t.merge(from, told{report: r, nodes: nodes})
 }
 
 // beats reports one heartbeat of a replica that holds one stream.
 func (t *tabled) beats(from controlstore.ServerID, b beatReport) reportAnswer {
 	t.t.Helper()
-	a, _ := t.merge(from, report{Instance: "start-1", Streams: 1}, nil, []beatReport{b})
+	a, _ := t.merge(from, told{report: report{Instance: "start-1", Streams: 1}, beats: []beatReport{b}})
 	return a
 }
 
@@ -314,7 +314,7 @@ func TestTableSteady(t *testing.T) {
 		if moves {
 			want = x.clk.Now()
 		}
-		if got := x.steadySince(); !got.Equal(want) {
+		if got := x.steadySince(prod); !got.Equal(want) {
 			t.Errorf("%s: steady since %s, want %s", name, got, want)
 		}
 	}
@@ -338,6 +338,98 @@ func TestTableSteady(t *testing.T) {
 		x.clk.Advance(lostAfter + time.Second)
 		x.sayAs(replicaB, "2", report{Streams: 3})
 	})
+}
+
+// TestTableSteadyOfARelay: the Nodes of a regional relay that appears, is lost or comes
+// back may be on their way, and no Node of a Cluster that it may not serve. A relay
+// that comes and goes thus holds up what waits for steady streams in its own Clusters
+// alone.
+func TestTableSteadyOfARelay(t *testing.T) {
+	x := newTabled(t)
+	start := x.clk.Now()
+	want := map[string]time.Time{prod: start, other: start}
+	relay := controlstore.ServerID("relay")
+	say := func(streams int, clusters ...string) {
+		t.Helper()
+		x.merge(relay, told{report: report{Instance: "1", Streams: streams}, clusters: clusters})
+	}
+	step := func(name string, fn func(), moved ...string) {
+		t.Helper()
+		x.clk.Advance(2 * time.Second)
+		fn()
+		for _, c := range moved {
+			want[c] = x.clk.Now()
+		}
+		for c, at := range want {
+			if got := x.steadySince(c); !got.Equal(at) {
+				t.Errorf("%s: Cluster %s is steady since %s, want %s", name, c, got, at)
+			}
+		}
+	}
+	silence := func() { x.clk.Advance(lostAfter); x.tick(x.clk.Now()) }
+	step("a relay with streams", func() { say(3, prod) }, prod)
+	step("its next report", func() { say(4, prod) })
+	step("its silence", silence, prod)
+	step("its return", func() { say(4, prod) }, prod)
+	step("a record with another Cluster too", func() { say(4, prod, other) })
+	step("the silence of both", silence, prod, other)
+	step("the sweep", func() { x.keep(nil) })
+	step("a replica with streams", func() { x.sayAs(replicaA, "1", report{Streams: 1}) }, prod, other)
+	if x.keep(nil); len(x.moves) != 0 {
+		t.Errorf("the table keeps %v, which the replica's move outdates", x.moves)
+	}
+}
+
+// TestTableRelayThatLosesACluster: once the record of a regional relay lacks a Cluster
+// its Nodes are no longer connected there, without a word of the relay, which the
+// leader would not take, and they count as on their way. The Nodes of its other Cluster
+// stay, and so do those of the same Cluster elsewhere. A stream that the relay still
+// holds when it has the Cluster again counts again.
+func TestTableRelayThatLosesACluster(t *testing.T) {
+	const nodeTwo, nodeThree = "01J00000000000000000000002", "01J00000000000000000000003"
+	x := newTabled(t)
+	start := x.clk.Now()
+	relay := controlstore.ServerID("relay")
+	say := func(clusters []string, nodes ...nodeReport) {
+		x.merge(relay, told{report: report{Instance: "start-1", Streams: 2}, nodes: nodes, clusters: clusters})
+	}
+	stream := func(node, cluster string, number uint64) nodeReport {
+		return nodeReport{
+			Stream: number, Rev: 1, Interval: milli(controlstream.HeartbeatInterval), Status: fleet.NodeStatus{NodeID: node, Cluster: cluster, Connected: true},
+		}
+	}
+	connected := func(when string, want ...string) {
+		t.Helper()
+		var got []string
+		for _, st := range x.list("") {
+			if st.Connected {
+				got = append(got, st.NodeID)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s the Nodes %v are connected, want %v", when, got, want)
+		}
+	}
+	say([]string{other, prod}, stream(nodeOne, prod, 1), stream(nodeTwo, other, 2))
+	x.say(replicaA, streamOf{node: nodeThree, stream: 1, opened: start})
+	connected("at first", nodeOne, nodeTwo, nodeThree)
+	moved := x.steadySince(other)
+
+	x.clk.Advance(time.Second)
+	say([]string{other})
+	connected("without the Cluster", nodeTwo, nodeThree)
+	if st, now := x.one(), x.clk.Now(); st.Replica != relay || !st.LastSeen.Equal(start) || !x.steadySince(prod).Equal(now) || !x.steadySince(other).Equal(moved) {
+		t.Errorf("the Node that left is %+v, and the Clusters are steady since %s and %s, want %s and %s", st, x.steadySince(prod), x.steadySince(other), now, moved)
+	}
+	x.clk.Advance(time.Second)
+	say([]string{other})
+	if at := x.steadySince(prod); !at.Equal(start.Add(time.Second)) {
+		t.Errorf("the next report moves the Cluster again, at %s", at)
+	}
+
+	x.clk.Advance(time.Second)
+	x.merge(relay, told{report: report{Instance: "start-1", Streams: 2}, clusters: []string{other, prod}, beats: []beatReport{{NodeID: nodeOne, Stream: 1, Interval: milli(controlstream.HeartbeatInterval)}}})
+	connected("with the Cluster again", nodeOne, nodeTwo, nodeThree)
 }
 
 // TestTableSilence: a Node is disconnected once three intervals passed since

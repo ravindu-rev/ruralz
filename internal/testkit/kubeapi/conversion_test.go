@@ -193,6 +193,82 @@ func TestConversionNone(t *testing.T) {
 	}
 }
 
+// A definition that stores the objects in another version changes none that is
+// there: each stays in the version it was written in until somebody writes it
+// again, and is converted for whoever reads the other one.
+func TestStoredVersion(t *testing.T) {
+	s, c, _ := newConverted(t)
+	stored := func() string {
+		var out []string
+		for _, name := range []string{"a", "b", "c"} {
+			if o, ok := s.Custom("routes", "shop", name); ok {
+				out = append(out, fmt.Sprintf("%s %v %s", name, o["apiVersion"], at(o, "metadata", "generation")))
+			}
+		}
+		return strings.Join(out, ", ")
+	}
+	list := func(version string) []Conversion {
+		before := len(s.Conversions())
+		code, out := c.do(http.MethodGet, "/apis/"+version+"/namespaces/shop/routes", nil)
+		if items, _ := out["items"].([]any); code != http.StatusOK || strings.Count(at(out, "items"), `"apiVersion":"`+version+`","kind"`) != len(items) {
+			t.Errorf("a list in %s = %d %v", version, code, out)
+		}
+		return s.Conversions()[before:]
+	}
+	converted := func(name, from, to string) Conversion {
+		return Conversion{Namespace: "gateways", Service: "webhook", Object: "Route " + name, From: from, To: to}
+	}
+	apply(t, s, "kubectl", "shop", routeText("a", "", `{}`), routeText("b", "", `{}`))
+	_, version := conversionOf(t, s)
+	watched, _ := c.watchAt(t, "/apis/"+beta+"/namespaces/shop/routes", version)
+	for range 2 {
+		watched.next()
+	}
+
+	define(t, s, ClientSide, nextVersions())
+	if !watched.ended() {
+		t.Error("a watch goes on after the stored version changed")
+	}
+	if got, want := stored(), "a "+alpha+" 1, b "+alpha+" 1"; got != want {
+		t.Errorf("stored %s, want %s", got, want)
+	}
+	if got := list(alpha); len(got) != 0 {
+		t.Errorf("objects are converted to the version they are stored in: %v", got)
+	}
+	if got, want := list(beta), []Conversion{converted("a", alpha, beta), converted("b", alpha, beta)}; !slices.Equal(got, want) {
+		t.Errorf("a list in the version that is stored now converts %v, want %v", got, want)
+	}
+
+	// What is written, in either version, is stored in the new one, and nothing
+	// else of the object changes with that.
+	apply(t, s, "kubectl", "shop", routeText("b", `"x":"1"`, `{}`), inBeta(routeText("c", "", `{}`)))
+	if code, out := c.patch(t, "control", "", "", condition("Accepted", "True")); code != http.StatusOK || out["apiVersion"] != alpha {
+		t.Errorf("a status in the version that is not stored = %d %v", code, out)
+	}
+	if got, want := stored(), "a "+beta+" 1, b "+beta+" 1, c "+beta+" 1"; got != want {
+		t.Errorf("stored %s, want %s", got, want)
+	}
+	if got := list(beta); len(got) != 0 {
+		t.Errorf("objects are converted to the version they are stored in: %v", got)
+	}
+
+	// Back again, some objects are stored in each.
+	define(t, s, ClientSide, twoVersions())
+	apply(t, s, "kubectl", "shop", routeText("a", `"x":"2"`, `{}`))
+	if got, want := stored(), "a "+alpha+" 1, b "+beta+" 1, c "+beta+" 1"; got != want {
+		t.Errorf("stored %s, want %s", got, want)
+	}
+	if got, want := list(alpha), []Conversion{converted("b", beta, alpha), converted("c", beta, alpha)}; !slices.Equal(got, want) {
+		t.Errorf("a list in %s converts %v, want %v", alpha, got, want)
+	}
+	if got, want := list(beta), []Conversion{converted("a", alpha, beta)}; !slices.Equal(got, want) {
+		t.Errorf("a list in %s converts %v, want %v", beta, got, want)
+	}
+	if o, _ := s.Definition(routes); at(o, "status", "storedVersions") != `["v1alpha1","v1beta1"]` {
+		t.Errorf("storedVersions = %s", at(o, "status", "storedVersions"))
+	}
+}
+
 // The webhook is asked as an API server asks it: one object a call, over TLS
 // with the Service's name and without a client certificate, and only for an
 // object that is stored in another version. Of the metadata it may change
@@ -327,9 +403,8 @@ func TestConversionFailures(t *testing.T) {
 					t.Errorf("%s = %d %q, want 500 with %q", p, code, text, tc.want)
 				}
 			}
-			events, _ := c.watchAt(t, path, from)
-			if got := events.next(); !strings.HasPrefix(got, "ERROR") {
-				t.Errorf("a watch tells %s, want its end", got)
+			if _, code := c.watchAt(t, path, from); code != http.StatusTooManyRequests {
+				t.Errorf("a watch = %d, want 429 until the object converts", code)
 			}
 			if err := s.Apply("kubectl", "shop", inBeta(routeText("z", "", `{}`))); err == nil {
 				t.Error("an object that does not convert is written")
@@ -342,6 +417,54 @@ func TestConversionFailures(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A watch opens in a version once every object of the kind was converted to it,
+// those of other namespaces too, which stays so until the definition changes.
+// An object that does not convert ends it. After a change of the definition a
+// watch starts from a list that was made since.
+func TestConversionOpensWatches(t *testing.T) {
+	s, c, h := newConverted(t)
+	apply(t, s, "kubectl", "pay", routeText("p", "", `{}`))
+	apply(t, s, "kubectl", "shop", routeText("a", "", `{}`))
+	_, from := conversionOf(t, s)
+	watch := func(when, from string, want int) *events {
+		t.Helper()
+		w, code := c.watchAt(t, "/apis/"+beta+"/namespaces/shop/routes", from)
+		if code != want {
+			t.Fatalf("a watch %s = %d, want %d", when, code, want)
+		}
+		return w
+	}
+	fails := func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
+		http.Error(w, "down", http.StatusBadGateway)
+	}
+	h.set(func(w http.ResponseWriter, r *http.Request, review map[string]any) {
+		if strings.Contains(at(review, "request", "objects"), `"namespace":"pay"`) {
+			fails(w, r, review)
+			return
+		}
+		rename(w, r, review)
+	})
+	watch("while an object of another namespace does not convert", from, http.StatusTooManyRequests)
+	h.set(rename)
+	open := watch("once all do", from, http.StatusOK)
+	if got := open.next(); !strings.HasPrefix(got, "ADDED a ") {
+		t.Errorf("event %s, want the object", got)
+	}
+	h.set(fails)
+	apply(t, s, "kubectl", "shop", routeText("a", "", `{"v":1}`))
+	if got := open.next(); got != "ERROR 500" || !open.ended() {
+		t.Errorf("event %s, want the end of the watch", got)
+	}
+	watch("after all did once", from, http.StatusOK)
+
+	define(t, s, ClientSide, nextVersions())
+	watch("after a change of the definition", from, http.StatusTooManyRequests)
+	h.set(rename)
+	watch("from a version before the change", from, http.StatusGone)
+	_, since := conversionOf(t, s)
+	watch("from one since", since, http.StatusOK)
 }
 
 // The API server verifies the webhook's certificate against the bundle of the
@@ -420,7 +543,7 @@ func TestConversionOfAClientThatLeaves(t *testing.T) {
 }
 
 // Watches of either version tell every change in their own version, and end
-// when the definition changes, from where another one goes on.
+// when the definition changes.
 func TestConversionOfWatches(t *testing.T) {
 	s, c, _ := newConverted(t)
 	_, from := conversionOf(t, s)

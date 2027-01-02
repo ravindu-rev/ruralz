@@ -27,7 +27,8 @@ const (
 	// respond ends the Phase with a response: a short-circuit in a request
 	// Phase (the leg's response in onUpstreamRequest).
 	respond
-	// replace replaces the response in a response Phase before commit.
+	// replace replaces the response in a response Phase before commit: with the
+	// answer of the Policy, or after its closed failure.
 	replace
 	// retry asks the Upstream layer to retry the attempt
 	// (onUpstreamResponseHeaders only).
@@ -173,21 +174,23 @@ func (c *cursor) settle(ctx context.Context, p *snapshot.Policy, ph phase.Phase,
 	case r.Outcome == filter.Continue:
 		endSpan(span, emit.OutcomeContinue, wm, 0, "", whenErr)
 		return next, nil
-	case r.Outcome == filter.Respond && ph.CanShortCircuit() && r.Response != nil && validStatus(r.Response.Status):
+	case r.Outcome == filter.Respond && answers(ph) && r.Response != nil && validStatus(r.Response.Status):
 		status := r.Response.Status
 		c.rs.RecordShortCircuit(p, ph, status)
 		if m != nil && m.ShortCircuits[ph] != nil {
 			m.ShortCircuits[ph].Inc(c.stripe, status)
 		}
 		endSpan(span, emit.OutcomeRespond, wm, status, r.Response.Code, whenErr)
-		return respond, r.Response
+		if ph.CanShortCircuit() {
+			return respond, r.Response
+		}
+		return replace, r.Response
 	case r.Outcome == filter.Retry && ph == phase.OnUpstreamResponseHeaders:
 		endSpan(span, emit.OutcomeContinue, wm, 0, "", whenErr)
 		return retry, nil
 	case r.Outcome != filter.CannotDecide:
-		// Respond outside a request Phase or without a final status,
-		// Retry outside onUpstreamResponseHeaders, an unknown
-		// outcome.
+		// Respond after commit or without a final status, Retry outside
+		// onUpstreamResponseHeaders, an unknown outcome.
 		r = filter.Undecided(r.Code, ErrInvalidResult)
 	}
 	return c.fail(ctx, p, ph, r, span, gen)
@@ -296,6 +299,10 @@ func challenge(p *snapshot.Policy, status int) http.Header {
 	}
 	return http.Header{"Www-Authenticate": {v}}
 }
+
+// answers reports whether a Policy may answer in ph: in every Phase before
+// commit (docs/architecture/03-data-plane.md "Short-circuit").
+func answers(ph phase.Phase) bool { return ph <= phase.OnResponse }
 
 // validStatus reports a final HTTP status a Filter may respond with.
 func validStatus(s int) bool { return s >= 200 && s <= 599 }

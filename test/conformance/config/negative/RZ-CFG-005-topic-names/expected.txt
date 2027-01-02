@@ -1,0 +1,4 @@
+ruralz.yaml:39:18 error RZ-CFG-005 Route/beside-text spec.match.topic: topic "orders.v{version}": level 2 "v{version}" has a brace outside a {name} or {name...} that is the whole level (a topic of protocol kafka has "." between its levels)
+ruralz.yaml:49:18 error RZ-CFG-005 Route/empty-level spec.match.topic: topic "orders.{}": level 2 "{}" is not {name} or {name...} with a name matching [A-Za-z_][A-Za-z0-9_]* (a topic of protocol kafka has "." between its levels)
+ruralz.yaml:59:18 error RZ-CFG-005 Route/name-twice spec.match.topic: topic "{event}.{event}" has the name "event" twice (a topic of protocol kafka has "." between its levels)
+ruralz.yaml:69:18 error RZ-CFG-005 Route/rest-first spec.match.topic: topic "{event...}.created" goes on behind {event...}, which takes every level that is left (a topic of protocol kafka has "." between its levels)

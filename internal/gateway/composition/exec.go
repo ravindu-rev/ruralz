@@ -20,14 +20,19 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// headerPartial is the field a response carries when an optional step was
-// left out.
-const headerPartial = "Ruralz-Partial"
+const (
+	// headerPartial is the field a response carries when an optional step was
+	// left out.
+	headerPartial = "Ruralz-Partial"
+	// headerRetryAfter says when an Upstream wants to be asked again.
+	headerRetryAfter = "Retry-After"
+)
 
 // exec runs step i: its target, its leg, and, for a step that gates its
 // body, the body read whole, decoded for later steps and shaped for the
@@ -36,12 +41,10 @@ const headerPartial = "Ruralz-Partial"
 func (r *run) exec(ctx context.Context, i int) {
 	st, res := &r.c.steps[i], &r.res[i]
 	res.executed = true
-	defer func() {
-		if v := recover(); v != nil {
-			r.logPanic(ctx, st, v)
-			r.fail(ctx, i, errcode.Wrap(CodeStepFailed, errPanic), nil, failOwn)
-		}
-	}()
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		r.logPanic(ctx, st, f)
+		r.fail(ctx, i, errcode.Wrap(CodeStepFailed, errPanic), nil, failOwn)
+	})
 	path, query, kind, err := r.target(ctx, st)
 	if err != nil {
 		r.fail(ctx, i, err, nil, kind)
@@ -149,12 +152,10 @@ func (r *run) target(ctx context.Context, st *step) (path, query string, kind fa
 // evalPath evaluates a step's pathExpression; a fault in the evaluation is
 // a runtime error.
 func (r *run) evalPath(ctx context.Context, st *step) (s string, err error) {
-	defer func() {
-		if v := recover(); v != nil {
-			r.logPanic(ctx, st, v)
-			s, err = "", errPanic
-		}
-	}()
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		r.logPanic(ctx, st, f)
+		s, err = "", errPanic
+	})
 	return st.pathExpr.EvalString(&r.vars)
 }
 
@@ -163,7 +164,7 @@ func (r *run) evalPath(ctx context.Context, st *step) (s string, err error) {
 func (r *run) legFailed(ctx context.Context, i int, err error) {
 	res := &r.res[i]
 	if le := (*upstream.LegError)(nil); errors.As(err, &le) {
-		res.upstream, res.endpoint, res.attempts = le.Upstream, le.Endpoint, le.Attempts
+		res.upstream, res.endpoint, res.attempts, res.final = le.Upstream, le.Endpoint, le.Attempts, le.Final
 	}
 	if _, ok := errcode.CodeOf(err); !ok {
 		err = errcode.Wrap(CodeStepFailed, err)
@@ -194,7 +195,7 @@ func (r *run) responded(ctx context.Context, i int, resp *snapshot.UpstreamRespo
 	if !res.ok() {
 		if st.merges {
 			r.drop(res)
-			r.fail(ctx, i, r.statusError(i), r.statusResponse(i), failOwn)
+			r.refused(ctx, i)
 			return
 		}
 		res.deferred = true
@@ -322,7 +323,7 @@ func (r *run) bodyFailed(ctx context.Context, i int, err error) {
 // Policies").
 func (r *run) decodeForSteps(i int) error {
 	st, res := &r.c.steps[i], &r.res[i]
-	res.celBody = nullBody{}
+	res.celBody = expr.Null{}
 	dec := r.c.e.dec
 	if len(res.data) == 0 || !jsonBody(res.header) || dec == nil {
 		return nil
@@ -396,6 +397,19 @@ func (e *Engine) decode(data []byte, limit int64, acct *body.Account) (any, erro
 	return v, err
 }
 
+// refused fails step i for its non-2xx result: with the leg Filter's response, when
+// that is the result, which fails the request with its own status and code, else with
+// CodeStepStatus, what the Upstream answered and how long its Retry-After asks to
+// wait.
+func (r *run) refused(ctx context.Context, i int) {
+	res := &r.res[i]
+	if res.gen == nil {
+		res.refused = res.status
+		res.retryAfter, _ = resilience.ParseRetryAfter(res.header.Get(headerRetryAfter), r.c.e.clk.Now())
+	}
+	r.fail(ctx, i, r.statusError(i), res.gen, failOwn)
+}
+
 // statusError is the failure of step i's non-2xx result: RZ-UP-011 for an
 // Upstream's, the code of a leg Filter's response otherwise.
 func (r *run) statusError(i int) error {
@@ -408,10 +422,6 @@ func (r *run) statusError(i int) error {
 	}
 	return errcode.Errorf(CodeStepStatus, "step response %d", res.status)
 }
-
-// statusResponse is the leg Filter's response a non-2xx step result fails
-// the request with, its own status and code; nil for an Upstream's.
-func (r *run) statusResponse(i int) *filter.Response { return r.res[i].gen }
 
 // drop closes the unread body of a step the request no longer needs.
 func (r *run) drop(res *result) {
@@ -490,16 +500,3 @@ func (r *run) generated(g *filter.Response, partial bool) *filter.Response {
 // (jsonval.IsJSONBody); a Content-Type that names more than one media type is
 // ambiguous.
 func jsonBody(h http.Header) bool { return jsonval.IsJSONBody(h) }
-
-// nullBody is JSON null, what a later step reads as the body of a step
-// whose body is not JSON.
-type nullBody struct{}
-
-// IsNull reports true.
-func (nullBody) IsNull() bool { return true }
-
-// AppendBody appends null.
-func (nullBody) AppendBody(dst []byte) ([]byte, error) { return append(dst, "null"...), nil }
-
-// Native returns nil, JSON null.
-func (nullBody) Native() (any, error) { return nil, nil }

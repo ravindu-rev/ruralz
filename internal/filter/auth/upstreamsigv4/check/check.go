@@ -10,7 +10,9 @@
 // Filter's Build refuses the same configs through Problem. An AIProvider's
 // credentials.sigv4 names its credential source with the same fields under
 // the same rules (docs/architecture/02-configuration-model.md
-// "AIProvider"), so Check and ProviderProblem hold it to them.
+// "AIProvider"), so Check and ProviderProblem hold it to them, and so do
+// Check and BrokerProblem the messaging.credentials.sigv4 of an Upstream
+// (docs/architecture/07-multi-protocol.md "Signing in to brokers").
 package check
 
 import (
@@ -70,6 +72,15 @@ func providerSite() site {
 	return site{
 		path: diag.Path{diag.Field("spec"), diag.Field("credentials"), diag.Field("sigv4")},
 		name: "credentials.sigv4", source: "source",
+	}
+}
+
+// brokerSite is the site of an Upstream's messaging.credentials.sigv4, whose
+// fields are those of an AIProvider's.
+func brokerSite() site {
+	return site{
+		path: diag.Path{diag.Field("spec"), diag.Field("messaging"), diag.Field("credentials"), diag.Field("sigv4")},
+		name: "messaging.credentials.sigv4", source: "source",
 	}
 }
 
@@ -193,6 +204,12 @@ func ProviderProblem(c *v1alpha1.AISigV4) error {
 	return problem(ProviderConfig(c), providerSite())
 }
 
+// BrokerProblem is Problem for c, the messaging.credentials.sigv4 of an
+// Upstream.
+func BrokerProblem(c *v1alpha1.AISigV4) error {
+	return problem(BrokerConfig(c), brokerSite())
+}
+
 // problem returns the first rule cfg, the config at a site, breaks.
 func problem(cfg *v1alpha1.AuthUpstreamSigV4Config, at site) error {
 	errs := configErrors(cfg)
@@ -213,10 +230,17 @@ const ServiceBedrock = "bedrock"
 // "Credentials and trust boundaries").
 func ProviderConfig(c *v1alpha1.AISigV4) *v1alpha1.AuthUpstreamSigV4Config {
 	payload := v1alpha1.SigV4PayloadSigned
+	cfg := BrokerConfig(c)
+	cfg.Service, cfg.Payload = ServiceBedrock, &payload
+	return cfg
+}
+
+// BrokerConfig returns c, the messaging.credentials.sigv4 of an Upstream, as
+// the config of the Policy with the credentials of the source c names. It has
+// no service and no payload, since the client of the broker signs.
+func BrokerConfig(c *v1alpha1.AISigV4) *v1alpha1.AuthUpstreamSigV4Config {
 	return &v1alpha1.AuthUpstreamSigV4Config{
 		Region:               c.Region,
-		Service:              ServiceBedrock,
-		Payload:              &payload,
 		Credentials:          c.Source,
 		AccessKeyID:          c.AccessKeyID,
 		SecretAccessKey:      c.SecretAccessKey,
@@ -232,9 +256,11 @@ var _ hub.PolicyCheck = Check
 // hub.PolicyCheck run at stage H by every binary), reporting each rule of
 // configErrors at its spec.config field as RZ-CFG-005, exactly as the
 // Factory refuses them on a Node. On an AIProvider with credentials.sigv4
-// it reports the same rules at spec.credentials.sigv4. A missing field is
-// reported at its path, which loc maps to the nearest authored ancestor. It
-// reads no file or network. A resource that holds neither yields nothing.
+// it reports the same rules at spec.credentials.sigv4, and on an Upstream with
+// messaging.credentials.sigv4 at spec.messaging.credentials.sigv4. A missing
+// field is reported at its path, which loc maps to the nearest authored
+// ancestor. It reads no file or network. A resource that holds none of them
+// yields nothing.
 func Check(r *hub.Resource, loc func(diag.Path) diag.Location, add func(diag.Diagnostic)) {
 	if r == nil || add == nil {
 		return
@@ -261,14 +287,17 @@ func Check(r *hub.Resource, loc func(diag.Path) diag.Location, add func(diag.Dia
 }
 
 // configOf returns the config r holds and its site: the decoded config of
-// an auth.upstream-sigv4 Policy, or the credentials.sigv4 of an AIProvider;
-// nil for any other resource.
+// an auth.upstream-sigv4 Policy, the credentials.sigv4 of an AIProvider or the
+// messaging.credentials.sigv4 of an Upstream; nil for any other resource.
 func configOf(r *hub.Resource) (*v1alpha1.AuthUpstreamSigV4Config, site) {
 	if cfg, ok := r.Config.(*v1alpha1.AuthUpstreamSigV4Config); ok && cfg != nil {
 		return cfg, policySite()
 	}
 	if p, ok := hub.Object[v1alpha1.AIProvider](r); ok && p != nil && p.Spec.Credentials != nil && p.Spec.Credentials.SigV4 != nil {
 		return ProviderConfig(p.Spec.Credentials.SigV4), providerSite()
+	}
+	if u, ok := hub.Object[v1alpha1.Upstream](r); ok && u != nil && u.Spec.Messaging != nil && u.Spec.Messaging.Credentials != nil && u.Spec.Messaging.Credentials.SigV4 != nil {
+		return BrokerConfig(u.Spec.Messaging.Credentials.SigV4), brokerSite()
 	}
 	return nil, site{}
 }

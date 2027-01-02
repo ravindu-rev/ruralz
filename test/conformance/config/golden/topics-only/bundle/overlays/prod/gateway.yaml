@@ -1,0 +1,11 @@
+# One more source, read by the same Route.
+apiVersion: ruralz/v1beta1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  eventSources:
+    - name: returns
+      upstream: shop-kafka
+      topics: [orders.returned]
+      group: shop

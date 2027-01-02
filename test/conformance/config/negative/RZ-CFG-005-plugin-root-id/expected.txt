@@ -1,0 +1,2 @@
+ruralz.yaml:18:11 error RZ-CFG-005 Plugin/geo-block spec.rootId: rootId "geo_block" of a Plugin whose abi is "ruralz.plugin.v1": only a filter of the proxy-wasm ABI has a root ID (remove rootId, or set abi: proxy-wasm when the artifact is such a filter)
+ruralz.yaml:28:11 error RZ-CFG-005 Plugin/filters spec.rootId: rootId "add\theader": a root ID has no control characters

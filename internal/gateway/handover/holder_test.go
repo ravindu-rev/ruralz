@@ -271,6 +271,38 @@ func TestHolderAcceptsWithItsNodeCount(t *testing.T) {
 	}
 }
 
+// TestHolderAcceptsWithItsControlAbsence checks the absence of the first
+// address of Ruralz Control on accepted, read when the holder accepts, and that
+// there is no controlAbsence member while the address serves the Node or in
+// file mode.
+func TestHolderAcceptsWithItsControlAbsence(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		absence func() *ControlAbsence
+		want    string
+	}{
+		{"at the first address", func() *ControlAbsence { return &ControlAbsence{Address: "relay.example:8091", Seconds: 90} }, `"controlAbsence":{"address":"relay.example:8091","seconds":90}`},
+		{"at the second address", func() *ControlAbsence {
+			return &ControlAbsence{Address: "relay.example:8091", Seconds: 420, Second: true}
+		}, `"controlAbsence":{"address":"relay.example:8091","seconds":420,"second":true}`},
+		{"none", func() *ControlAbsence { return nil }, ""},
+		{"file mode", nil, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newHolderRig(t, func(_ *holderRig, c *HolderConfig) { c.ControlAbsence = tt.absence })
+			w := r.dial()
+			w.send(readyFor(digestA))
+			line := w.readLine()
+			if m, err := decode([]byte(line)); err != nil || m.Type != TypeAccepted {
+				t.Fatalf("accepted %s: %+v, %v", line, m, err)
+			}
+			if tt.want == "" && strings.Contains(line, "controlAbsence") || !strings.Contains(line, tt.want) {
+				t.Errorf("accepted %s, want controlAbsence as %q", line, tt.want)
+			}
+		})
+	}
+}
+
 // TestHolderReportsUsageEverySecond checks usage after accepted: one
 // report each UsageInterval with the holder's usage.
 func TestHolderReportsUsageEverySecond(t *testing.T) {

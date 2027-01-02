@@ -27,7 +27,9 @@ type way struct {
 	// dialect is that of the providers, and of the surface when native is set.
 	dialect        v1alpha1.AIDialect
 	native, stream bool
-	options        Options
+	// responses says that the client speaks the Responses API, which the façade translates.
+	responses bool
+	options   Options
 	// one has the provider answer the request for a stream with one document.
 	one bool
 	// chunk has a Policy of the Upstream read the events, and read one that reads all
@@ -58,6 +60,12 @@ func ways() []way {
 		{name: "a stream that Policies of both read", dialect: openai, stream: true, options: hold, read: true, whole: true},
 		{name: "a stream whose events a Policy of the Upstream reads", dialect: anthropic, stream: true, chunk: true},
 		{name: "a stream whose events a Policy of the Upstream reads and that the Node holds", dialect: openai, stream: true, options: hold, chunk: true, whole: true},
+		{name: "a document translated into Responses", dialect: anthropic, responses: true, whole: true},
+		{name: "a document that becomes a stream of Responses", dialect: anthropic, responses: true, stream: true, one: true, whole: true},
+		{name: "a stream translated into Responses", dialect: anthropic, responses: true, stream: true},
+		{name: "a stream translated into Responses that a Policy of the Route reads", dialect: anthropic, responses: true, stream: true, options: hold, whole: true},
+		{name: "a stream translated into Responses that a Policy of the Upstream reads", dialect: anthropic, responses: true, stream: true, read: true, whole: true},
+		{name: "a stream translated into Responses whose events a Policy of the Upstream reads", dialect: anthropic, responses: true, stream: true, chunk: true},
 	}
 }
 
@@ -88,12 +96,18 @@ func (w way) says(a mockai.Answer) mockai.Answer {
 	if !w.one || a.Failure != "" {
 		return a
 	}
-	finish := "stop"
-	if a.Stop == mockai.StopRefused {
+	format, finish := `{"id":"c1","object":"chat.completion","created":7,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":%q},"finish_reason":%q}],"usage":{"prompt_tokens":2,"completion_tokens":4,"total_tokens":6}}`, "stop"
+	refused := a.Stop == mockai.StopRefused
+	if refused {
 		finish = "content_filter"
 	}
-	b := fmt.Appendf(nil, `{"id":"c1","object":"chat.completion","created":7,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":%q},"finish_reason":%q}],"usage":{"prompt_tokens":2,"completion_tokens":4,"total_tokens":6}}`,
-		strings.Join(a.Text, ""), finish)
+	if w.dialect == v1alpha1.AIDialectAnthropic {
+		format, finish = `{"id":"m1","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":%q}],"stop_reason":%q,"usage":{"input_tokens":2,"output_tokens":4}}`, "end_turn"
+		if refused {
+			format, finish = strings.Replace(format, `{"type":"text","text":%q}`, "%.0s", 1), "refusal"
+		}
+	}
+	b := fmt.Appendf(nil, format, strings.Join(a.Text, ""), finish)
 	a.Text, a.Stop = nil, mockai.StopEnd
 	a.Raw, a.Header = &mockai.Raw{Writes: pieces(b, len(b)/2+1)}, http.Header{"Content-Type": {"application/json"}}
 	return a
@@ -115,7 +129,13 @@ func (g *rig) setup(w way, fallback bool) (*Route, request) {
 	if w.native {
 		q.native = w.dialect
 	}
-	return g.route(q), request{body: chat(fmt.Sprintf(`"stream":%v`, w.stream)), principal: "user-1"}
+	ask := facades()[0]
+	if w.responses {
+		ask = facades()[1]
+	}
+	send := ask.ask(w.stream, "")
+	send.principal = "user-1"
+	return g.route(q), send
 }
 
 // TestEveryEndGivesTheMemoryBack: whatever becomes of an answer, and whatever the
@@ -198,10 +218,17 @@ func TestEveryEndGivesTheMemoryBack(t *testing.T) {
 		{
 			name: "it is longer than an answer may be", acme: mockai.Answer{Text: slices.Repeat([]string{strings.Repeat("a", 60<<10)}, 20)}, second: other,
 			want: func(w way) end {
-				if w.whole {
+				switch streams := w.responses && w.stream && !w.one; {
+				case streams && w.whole:
+					// The last event of Responses repeats the answer, for which it has no room.
+					return end{answered, []string{"acme abandoned", "second reported"}}
+				case streams:
+					return end{"RZ-RT-013", []string{"acme interrupted"}}
+				case w.whole:
 					return end{"RZ-AI-013", []string{"acme oversized"}}
+				default:
+					return end{answered, good}
 				}
-				return end{answered, good}
 			},
 		},
 		{

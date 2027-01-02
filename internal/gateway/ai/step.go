@@ -245,7 +245,10 @@ type draft struct {
 // list.
 func (r *run) compose(ctx context.Context, o *snapshot.Outbound, t upstream.Target, betas []string) (*snapshot.UpstreamResponse, error) {
 	r.msg = message{method: t.Method, path: t.Path, query: t.RawQuery, header: withhold(o.X.Header(), o.Withheld)}
-	r.draft = &draft{was: dialect.ProviderHeader(r.msg.header, betas)}
+	// The Policies see the header fields of the API that the step asks for. A path that
+	// has none is for the decoder to refuse, unless they set another one.
+	endpoint, _ := r.up.Endpoint(t.Method, t.Path)
+	r.draft = &draft{was: endpoint.ProviderHeader(r.msg.header, betas)}
 	in := dialect.Input{Method: t.Method, Header: r.msg.header}
 	if o.Body != nil {
 		sent, err := o.X.Message().Body(ctx)
@@ -277,7 +280,10 @@ func (r *run) compose(ctx context.Context, o *snapshot.Outbound, t upstream.Targ
 		if d.body, err = body.ReadGate(ctx, q.Body, q.ContentLength, r.env.Limits.RequestBody, r.env.Budget, r.out.Stripe); err != nil {
 			return r.refuse(ctx, err)
 		}
-		in.Header, in.Body = d.is, d.body.Bytes()
+		// What the client asks for in its header holds with this body too, whose coding is
+		// the one that the Policies name.
+		in.Header, in.Body = r.msg.header.Clone(), d.body.Bytes()
+		in.Header["Content-Encoding"] = d.is["Content-Encoding"]
 	}
 	of := decoder{env: r.env, up: r.up, o: r.o, memory: &r.memory, principal: r.principal, step: true}
 	request, err := of.decode(r.call, in)

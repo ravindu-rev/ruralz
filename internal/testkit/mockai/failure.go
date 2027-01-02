@@ -135,7 +135,8 @@ func forms(d v1alpha1.AIDialect) []form {
 			{Invalid, http.StatusBadRequest, "INVALID_ARGUMENT", "", "Request contains an invalid argument."},
 		}
 	case v1alpha1.AIDialectBedrock:
-		// https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStream.html
+		// https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStream.html,
+		// https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InvokeModel.html
 		// and https://docs.aws.amazon.com/bedrock/latest/APIReference/CommonErrors.html
 		return []form{
 			{RateLimited, http.StatusTooManyRequests, "ThrottlingException", "", "Too many requests, please wait before trying again."},
@@ -297,16 +298,20 @@ func (f form) mistral() object {
 	}
 }
 
-// exception is the name under which the event stream of bedrock reports f,
-// and whether its operation declares one
-// (https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStreamOutput.html).
-func (f form) exception() (string, bool) {
+// exception is the name under which the event stream of w, an API of bedrock, reports
+// f, and whether its operation declares one
+// (https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStreamOutput.html,
+// https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ResponseStream.html).
+func (f form) exception(w wire) (string, bool) {
 	if f.failure == ModelFailed {
 		return "modelStreamErrorException", true
 	}
+	name := strings.ToLower(f.kind[:1]) + f.kind[1:]
 	switch f.kind {
 	case "ThrottlingException", "ServiceUnavailableException", "InternalServerException", "ValidationException":
-		return strings.ToLower(f.kind[:1]) + f.kind[1:], true
+		return name, true
+	case "ModelTimeoutException":
+		return name, w == wireInvoke
 	default:
 		return "", false
 	}

@@ -1,0 +1,45 @@
+{ "anthropic_version" : "bedrock-2023-05-31",
+  "anthropic_beta": ["context-1m-2025-08-07"],
+  "max_tokens" : 1000,
+  "amazon-bedrock-guardrailConfig": {"tagSuffix": "xyz1", "streamProcessingMode": "SYNCHRONOUS"},
+  "context_management": {"edits": [{"type": "clear_tool_uses_20250919", "exclude_tools": ["look up"]}]},
+  "diagnostics": {"previous_message_id": "own-msg_bdrk_1"},
+  "fallbacks": null,
+  "inference_geo": "us",
+  "max_tokens_to_sample": null,
+  "messages": [
+    {"role": "user", "content": "Hello there"},
+    {"role": "user", "content": [
+      {"type": "text", "text": "Say \u003camazon-bedrock-guardrails-guardContent_xyz1\u003ewhat is in these files\u003c/amazon-bedrock-guardrails-guardContent_xyz1\u003e"},
+      {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "iVBORw0KGgo="}},
+      {"type": "document", "title": "Report", "context": "From the archive", "source": {"type": "text", "media_type": "text/plain", "data": "It rains in Bergen."}, "citations": {"enabled": true}},
+      {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": "JVBERi0="}},
+      {"type": "image", "source": {"type": "file", "file_id": "own-file_1"}},
+      {"type": "search_result", "source": "https://example.com/a b", "title": "A page", "content": [{"type": "text", "text": "It snows in Oslo."}]}
+    ]},
+    {"role": "assistant", "content": [
+      {"type": "thinking", "thinking": "They want the weather.", "signature": "EqQBCgIYAhIM1gbcDa9GJwZA2b3hGgxBdjrkzLoky3dl1pkiMOYds="},
+      {"type": "redacted_thinking", "data": "EmwKAhgBEgy3va3pzix/LafPsn4aDFIT2Xlxh0L5L8rLVyIwxtE3rAFBa8cr3qpP"},
+      {"type": "tool_use", "id": "toolu_bdrk_1", "name": "look_up", "input": {"city": "Oslo", "days": 3}}
+    ]},
+    {"role": "user", "content": [
+      {"type": "tool_result", "tool_use_id": "toolu_bdrk_1", "content": [{"type": "text", "text": "7 degrees"}, {"type": "tool_reference", "tool_name": "look up"}]}
+    ]}
+  ],
+  "model": null,
+  "output_config": {"effort": "medium", "format": {"type": "json_schema", "schema": {"type": "object", "properties": {"files": {"type": "integer"}}}}},
+  "prompt": null,
+  "stop_sequences": ["END OF"],
+  "stream": null,
+  "system": [{"type": "text", "text": "Answer in one sentence."}],
+  "temperature": 0.5, "top_k": 250, "top_p": 1,
+  "thinking": {"type": "enabled", "budget_tokens": 1024},
+  "tool_choice": {"type": "tool", "name": "look_up"},
+  "tools": [
+    {"type": "custom", "name": "look_up", "description": "Weather of a city", "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}}},
+    {"type": "bash_20250124", "name": "bash"},
+    {"type": "computer_20250124", "name": "computer", "display_height_px": 768, "display_width_px": 1024, "display_number": 0},
+    {"type": "tool_search_tool_regex_20251119", "name": "tool_search_tool_regex"}
+  ],
+  "user_profile_id": "own-profile_1"
+}

@@ -261,7 +261,6 @@ func TestRunEndsEventStreamsWithTheDrain(t *testing.T) {
 	}
 
 	n.cancel()
-	n.still("the Drain started", func() bool { return len(records(n.logs.String(), "drain started")) == 1 })
 	n.clk.Advance(drain.AcceptWindow - time.Nanosecond)
 	for path, s := range streams {
 		up.feeds[path] <- "data: window\n\n"

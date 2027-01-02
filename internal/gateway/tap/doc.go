@@ -22,10 +22,10 @@
 //
 // A line carries the adminapi.TapEvent members in their documented order.
 // Header names are written in lowercase, and every value of a header the
-// snapshot's redact.Set redacts (its credential headers, and every name
-// containing token, secret, key, password, session or auth) reads
-// "[REDACTED]". The path loses any query string or fragment, and bodies
-// never appear (rule O4).
+// snapshot's redact.Set redacts (its credential headers, every name
+// containing token, secret, key, password, session or auth, and
+// redact.ClientID) reads "[REDACTED]". The path loses any query string or
+// fragment, and bodies never appear (rule O4).
 //
 // # Subscribing
 //

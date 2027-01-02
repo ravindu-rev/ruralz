@@ -28,9 +28,6 @@ type Draft struct {
 func Drafts(d v1alpha1.AIDialect, facade bool, path string) []Draft {
 	var out []Draft
 	for _, e := range operations(d) {
-		if facade && e.API != APIChat {
-			continue
-		}
 		if path != "" {
 			to, err := Match(d, http.MethodPost, path)
 			if err != nil || to.API != e.API || to.Operation != e.Operation {
@@ -56,7 +53,7 @@ func operations(d v1alpha1.AIDialect) []Endpoint {
 	case v1alpha1.AIDialectGemini:
 		return []Endpoint{of(APIGemini, OpGenerate), of(APIGemini, OpEmbed)}
 	case v1alpha1.AIDialectBedrock:
-		return []Endpoint{of(APIConverse, OpGenerate)}
+		return []Endpoint{of(APIConverse, OpGenerate), of(APIInvoke, OpGenerate)}
 	case v1alpha1.AIDialectOllama:
 		return []Endpoint{of(APIOllama, OpGenerate), of(APIOllama, OpEmbed)}
 	default:

@@ -6,6 +6,7 @@ package handler
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -199,6 +200,8 @@ func clientAPIs() []clientAPI {
 	const (
 		sse      = "text/event-stream"
 		chatPath = "/v1/chat/completions"
+
+		responsesPath = "/v1/responses"
 	)
 	flagged := func(format string) func(string, bool) string {
 		return func(question string, stream bool) string { return fmt.Sprintf(format, stream, question) }
@@ -215,21 +218,25 @@ func clientAPIs() []clientAPI {
 		return strings.Replace(chat(question, true), `"stream":true`, `"stream":true,"stream_options":{"include_usage":true}`, 1)
 	}
 	contents := pathed(`{"contents":[{"role":"user","parts":[{"text":%q}]}]}`)
+	responses := flagged(`{"model":"chat","stream":%t,"input":%q}`)
 	native := v1alpha1.AISurfaceNative
 	apis := []clientAPI{
 		{"openai", native, v1alpha1.AIDialectOpenAI, chatPath, chatPath, completions, sse},
-		{"openai, Responses", native, v1alpha1.AIDialectOpenAI, "/v1/responses", "/v1/responses", flagged(`{"model":"chat","stream":%t,"input":%q}`), sse},
+		{"openai, Responses", native, v1alpha1.AIDialectOpenAI, responsesPath, responsesPath, responses, sse},
 		{"anthropic", native, v1alpha1.AIDialectAnthropic, "/v1/messages", "/v1/messages", flagged(`{"model":"chat","max_tokens":50,"stream":%t,"messages":[{"role":"user","content":%q}]}`), sse},
 		{"gemini", native, v1alpha1.AIDialectGemini, "/v1beta/models/chat:generateContent", "/v1beta/models/chat:streamGenerateContent?alt=sse", contents, sse},
 		{"gemini as an array", native, v1alpha1.AIDialectGemini, "/v1beta/models/chat:generateContent", "/v1beta/models/chat:streamGenerateContent", contents, "application/json"},
 		{"bedrock", native, v1alpha1.AIDialectBedrock, "/model/chat/converse", "/model/chat/converse-stream", pathed(`{"messages":[{"role":"user","content":[{"text":%q}]}]}`), "application/vnd.amazon.eventstream"},
+		{"bedrock, InvokeModel", native, v1alpha1.AIDialectBedrock, "/model/chat/invoke", "/model/chat/invoke-with-response-stream", pathed(`{"anthropic_version":"bedrock-2023-05-31","max_tokens":50,"messages":[{"role":"user","content":%q}]}`), "application/vnd.amazon.eventstream"},
 		{"ollama", native, v1alpha1.AIDialectOllama, "/api/chat", "/api/chat", chat, "application/x-ndjson"},
 		{"mistral", native, v1alpha1.AIDialectMistral, chatPath, chatPath, chat, sse},
 	}
 	for _, d := range []v1alpha1.AIDialect{
 		v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectAnthropic, v1alpha1.AIDialectGemini, v1alpha1.AIDialectBedrock, v1alpha1.AIDialectOllama, v1alpha1.AIDialectMistral,
 	} {
-		apis = append(apis, clientAPI{"the façade before " + string(d), v1alpha1.AISurfaceOpenAI, d, chatPath, chatPath, completions, sse})
+		apis = append(apis,
+			clientAPI{"the façade before " + string(d), v1alpha1.AISurfaceOpenAI, d, chatPath, chatPath, completions, sse},
+			clientAPI{"the façade, Responses, before " + string(d), v1alpha1.AISurfaceOpenAI, d, responsesPath, responsesPath, responses, sse})
 	}
 	return apis
 }
@@ -256,15 +263,16 @@ func (a clientAPI) format(stream bool) dialect.Format {
 	f := dialect.Format{Dialect: a.provider, API: dialect.APIChat, Stream: stream}
 	if a.surface == v1alpha1.AISurfaceOpenAI {
 		f.Dialect = v1alpha1.AIDialectOpenAI
-		return f
 	}
-	switch a.provider {
+	switch f.Dialect {
 	case v1alpha1.AIDialectAnthropic:
 		f.API = dialect.APIMessages
 	case v1alpha1.AIDialectGemini:
 		f.API, f.Array = dialect.APIGemini, stream && !strings.HasSuffix(a.stream, "alt=sse")
 	case v1alpha1.AIDialectBedrock:
-		f.API = dialect.APIConverse
+		if f.API = dialect.APIConverse; strings.HasSuffix(a.path, "/invoke") {
+			f.API = dialect.APIInvoke
+		}
 	case v1alpha1.AIDialectOllama:
 		f.API = dialect.APIOllama
 	default:
@@ -273,6 +281,43 @@ func (a clientAPI) format(stream bool) dialect.Format {
 		}
 	}
 	return f
+}
+
+// serves returns the documents with a model at the account that answers in the API, as
+// only a Claude model does in InvokeModel.
+func (a clientAPI) serves(docs []string) []string {
+	if a.format(false).API == dialect.APIInvoke {
+		for i := range docs {
+			docs[i] = strings.ReplaceAll(docs[i], "model: account-model", "model: anthropic.claude-account")
+		}
+	}
+	return docs
+}
+
+// read returns the events that a client reads in a stream. The chunks of InvokeModel hold
+// them in base64.
+func (a clientAPI) read(t *testing.T, stream []byte) string {
+	t.Helper()
+	f := a.format(true)
+	if f.API != dialect.APIInvoke {
+		return string(stream)
+	}
+	var out []byte
+	for frame, err := range dialect.NewFramer(f.Framing(""), 1<<20).Feed(stream) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := eventstream.Parse(frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var chunk struct{ Bytes []byte }
+		if err := json.Unmarshal(m.Payload, &chunk); err != nil {
+			t.Fatalf("%v in %s", err, m.Payload)
+		}
+		out = append(out, chunk.Bytes...)
+	}
+	return string(out)
 }
 
 // said returns the document that a response gives its client, whether as one or as a
@@ -310,9 +355,9 @@ func TestSemanticCacheServes(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				n.serve(n.cached(a.surface, "", nil, "account")...)
+				n.serve(a.serves(n.cached(a.surface, "", nil, "account"))...)
 				first := n.do(a.ask(t.Context(), "acme", "Say hello.", streamed))
-				if first.Code != http.StatusOK || !strings.Contains(first.Body.String(), "Hello") {
+				if first.Code != http.StatusOK {
 					t.Fatalf("the first answer is %d %s, want that of the provider", first.Code, first.Body)
 				}
 				entry := n.stored()
@@ -320,6 +365,9 @@ func TestSemanticCacheServes(t *testing.T) {
 					t.Errorf("the entry is %+v, want the answer with its usage", entry.Entry)
 				}
 				want := a.said(t, first, streamed)
+				if text := fmt.Sprint(want); !strings.Contains(text, "Hello") {
+					t.Fatalf("the first answer says %s, want that of the provider", text)
+				}
 				for _, stream := range []bool{false, true} {
 					res := n.do(a.ask(t.Context(), "acme", "Say hello.", stream))
 					contentType := "application/json"
@@ -328,6 +376,14 @@ func TestSemanticCacheServes(t *testing.T) {
 					}
 					if res.Code != http.StatusOK || res.Header().Get("Content-Type") != contentType || res.aborted {
 						t.Fatalf("stream %t: the hit is %d with %v, want 200 of the type %q", stream, res.Code, res.Header(), contentType)
+					}
+					// A stream of InvokeModel says what its chunks hold, as that of the provider.
+					var holds string
+					if stream && a.format(true).API == dialect.APIInvoke {
+						holds = "application/json"
+					}
+					if got := res.Header().Get("X-Amzn-Bedrock-Content-Type"); got != holds {
+						t.Errorf("stream %t: the chunks hold %q, want %q", stream, got, holds)
 					}
 					if got := a.said(t, res, stream); !reflect.DeepEqual(got, want) {
 						t.Errorf("stream %t: the hit says\n%v\nwant\n%v", stream, got, want)
@@ -373,9 +429,9 @@ func TestSemanticCacheLeavesTheStreamAlone(t *testing.T) {
 		"a list with a gap":       `{"functionCall":{"name":"f","partialArgs":[{"jsonPath":"$.city[1]","stringValue":"Porto"}]}}`,
 	}
 	for _, a := range clientAPIs() {
-		broken, stream := inputs, func(input string) string { return toolStream(t, a.provider, input) }
+		broken, stream := inputs, func(input string) string { return toolStream(t, a.format(true).API, input) }
 		switch a.name {
-		case "anthropic", "bedrock":
+		case "anthropic", "bedrock", "bedrock, InvokeModel":
 		case "gemini":
 			broken, stream = cut, func(input string) string { return callStream("MAX_TOKENS", input) }
 		default:
@@ -395,9 +451,9 @@ func TestSemanticCacheLeavesTheStreamAlone(t *testing.T) {
 					if !policy {
 						docs = []string{aiModel("chat", "", "account"), aiUpstream(a.surface, "", "chat"), aiRoute("")}
 					}
-					n.serve(docs...)
+					n.serve(a.serves(docs)...)
 					res := n.do(a.ask(t.Context(), "acme", "Say hello.", true))
-					if res.Code != http.StatusOK || res.aborted || !strings.Contains(res.Body.String(), input) {
+					if res.Code != http.StatusOK || res.aborted || !strings.Contains(a.read(t, res.Body.Bytes()), input) {
 						t.Fatalf("with a cache %t: the client gets %d %q, want the stream of the provider", policy, res.Code, res.Body)
 					}
 					bodies = append(bodies, res.Body.String())
@@ -434,9 +490,10 @@ func callStream(reason string, parts ...string) string {
 	return b.String()
 }
 
-// toolStream is the stream of Messages, or of Converse, in which a tool gets the input,
-// which stands there between the quotes of a string, and the model is then cut off.
-func toolStream(t *testing.T, d v1alpha1.AIDialect, input string) string {
+// toolStream is the stream of Messages, of InvokeModel or of Converse in which a tool gets
+// the input, which stands there between the quotes of a string, and the model is then cut
+// off.
+func toolStream(t *testing.T, api dialect.API, input string) string {
 	t.Helper()
 	events := [][2]string{
 		{"messageStart", `{"role":"assistant"}`},
@@ -446,7 +503,7 @@ func toolStream(t *testing.T, d v1alpha1.AIDialect, input string) string {
 		{"messageStop", `{"stopReason":"max_tokens"}`},
 		{"metadata", `{"usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5},"metrics":{"latencyMs":1}}`},
 	}
-	if d == v1alpha1.AIDialectAnthropic {
+	if api != dialect.APIConverse {
 		events = [][2]string{
 			{"message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"account-model","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":1}}}`},
 			{"content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t","name":"f","input":{}}}`},
@@ -458,11 +515,14 @@ func toolStream(t *testing.T, d v1alpha1.AIDialect, input string) string {
 	}
 	var b strings.Builder
 	for _, e := range events {
-		if d == v1alpha1.AIDialectAnthropic {
+		switch api {
+		case dialect.APIMessages:
 			fmt.Fprintf(&b, "event: %s\ndata: %s\n\n", e[0], e[1])
-			continue
+		case dialect.APIInvoke:
+			b.Write(bedrockEvent(t, "chunk", `{"bytes":"`+base64.StdEncoding.EncodeToString([]byte(e[1]))+`"}`))
+		default:
+			b.Write(bedrockEvent(t, e[0], e[1]))
 		}
-		b.Write(bedrockEvent(t, e[0], e[1]))
 	}
 	return b.String()
 }
@@ -485,9 +545,26 @@ func bedrockEvent(t *testing.T, name, payload string) []byte {
 }
 
 // facadeAPI is the façade in front of an account of openai.
-func facadeAPI() clientAPI {
-	apis := clientAPIs()
-	return apis[slices.IndexFunc(apis, func(a clientAPI) bool { return a.surface == v1alpha1.AISurfaceOpenAI })]
+func facadeAPI() clientAPI { return facadeAPIs()[0] }
+
+// facadeAPIs are the two APIs of the façade in which a client asks for an answer: one whose
+// answers are those of the provider, and one whose answers the Node writes.
+func facadeAPIs() []clientAPI {
+	var out []clientAPI
+	for _, a := range clientAPIs() {
+		if a.name == "the façade before openai" || a.name == "the façade, Responses, before anthropic" {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// eachFacade runs f for each of the facadeAPIs.
+func eachFacade(t *testing.T, f func(t *testing.T, a clientAPI)) {
+	t.Helper()
+	for _, a := range facadeAPIs() {
+		t.Run(a.name, func(t *testing.T) { f(t, a) })
+	}
 }
 
 // outputGuard is a guardrail of the test: it reads what a model has written once the Node
@@ -545,65 +622,66 @@ func (n *semanticNode) guarded(g *outputGuard) []string {
 // TestSemanticCacheGuardrails: an output guardrail reads what the cache answers with as it
 // reads what a model does: whole, in onResponse and before the client has any of it.
 func TestSemanticCacheGuardrails(t *testing.T) {
-	a := facadeAPI()
-	for _, stream := range []bool{false, true} {
-		t.Run(fmt.Sprintf("a hit, stream %t", stream), func(t *testing.T) {
-			n := newSemanticNode(t)
-			account := n.provider("account", a.provider, "")
-			guard := &outputGuard{}
-			n.serve(n.guarded(guard)...)
-			if res := n.do(a.ask(t.Context(), "acme", "Say hello.", stream)); res.Code != http.StatusOK {
-				t.Fatalf("the first answer is %d %s", res.Code, res.Body)
-			}
-			n.stored()
-			if res := n.do(a.ask(t.Context(), "acme", "Say hello.", stream)); res.Code != http.StatusOK || guard.answers != 2 {
-				t.Errorf("the hit is %d and the guardrail has read %d answers, want both", res.Code, guard.answers)
-			}
-			// What the guardrail makes of the same answer is another thing by now.
-			guard.refuse = "Hello"
-			res := n.do(a.ask(t.Context(), "acme", "Say hello.", stream))
-			if wantAnswer(t, res, http.StatusBadRequest, "RZ-AI-010"); strings.Contains(res.Body.String(), "Hello") || guard.answers != 3 {
-				t.Errorf("the client gets %q, want nothing of what the guardrail refuses", res.Body)
-			}
-			records := n.alog.Records()
-			if last := records[len(records)-1]; last.Cache != "hit" || last.Code != "RZ-AI-010" || last.Status != http.StatusBadRequest {
-				t.Errorf("the access record is %d %q with the cache %q, want the refused hit", last.Status, last.Code, last.Cache)
-			}
-			if calls := len(account.Calls()); calls != 1 {
-				t.Errorf("the provider has got %d calls, want the first one alone", calls)
-			}
-		})
-		t.Run(fmt.Sprintf("an answer that is refused, stream %t", stream), func(t *testing.T) {
-			n := newSemanticNode(t)
-			account := n.provider("account", a.provider, "")
-			n.serve(n.guarded(&outputGuard{refuse: "Hello"})...)
-			for i := range 2 {
-				wantAnswer(t, n.do(a.ask(t.Context(), "acme", "Say hello.", stream)), http.StatusBadRequest, "RZ-AI-010")
-				if got, want := n.skipped(), map[string]int64{"blocked": int64(i) + 1}; !maps.Equal(got, want) {
-					t.Errorf("the Route counts the skipped stores %v, want %v", got, want)
+	eachFacade(t, func(t *testing.T, a clientAPI) {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("a hit, stream %t", stream), func(t *testing.T) {
+				n := newSemanticNode(t)
+				account := n.provider("account", a.provider, "")
+				guard := &outputGuard{}
+				n.serve(n.guarded(guard)...)
+				if res := n.do(a.ask(t.Context(), "acme", "Say hello.", stream)); res.Code != http.StatusOK {
+					t.Fatalf("the first answer is %d %s", res.Code, res.Body)
 				}
-			}
-			if calls := len(account.Calls()); calls != 2 {
-				t.Errorf("the provider has got %d calls, want one for each request", calls)
-			}
-		})
-		t.Run(fmt.Sprintf("an answer that is redacted, stream %t", stream), func(t *testing.T) {
-			n := newSemanticNode(t)
-			n.provider("account", a.provider, "")
-			n.serve(n.guarded(&outputGuard{redact: "Hello"})...)
-			first := n.do(a.ask(t.Context(), "acme", "Say hello.", stream))
-			if !strings.Contains(first.Body.String(), "[REDACTED]") || strings.Contains(first.Body.String(), "Hello") {
-				t.Fatalf("the client gets %q, want the redacted answer", first.Body)
-			}
-			if entry := string(n.stored().Entry.Completion); !strings.Contains(entry, "[REDACTED]") || strings.Contains(entry, "Hello") {
-				t.Errorf("the entry is %s, want the answer as the client got it", entry)
-			}
-			hit := n.do(a.ask(t.Context(), "acme", "Say hello.", !stream))
-			if got, want := a.said(t, hit, !stream), a.said(t, first, stream); !reflect.DeepEqual(got, want) {
-				t.Errorf("the hit says\n%v\nwant\n%v", got, want)
-			}
-		})
-	}
+				n.stored()
+				if res := n.do(a.ask(t.Context(), "acme", "Say hello.", stream)); res.Code != http.StatusOK || guard.answers != 2 {
+					t.Errorf("the hit is %d and the guardrail has read %d answers, want both", res.Code, guard.answers)
+				}
+				// What the guardrail makes of the same answer is another thing by now.
+				guard.refuse = "Hello"
+				res := n.do(a.ask(t.Context(), "acme", "Say hello.", stream))
+				if wantAnswer(t, res, http.StatusBadRequest, "RZ-AI-010"); strings.Contains(res.Body.String(), "Hello") || guard.answers != 3 {
+					t.Errorf("the client gets %q, want nothing of what the guardrail refuses", res.Body)
+				}
+				records := n.alog.Records()
+				if last := records[len(records)-1]; last.Cache != "hit" || last.Code != "RZ-AI-010" || last.Status != http.StatusBadRequest {
+					t.Errorf("the access record is %d %q with the cache %q, want the refused hit", last.Status, last.Code, last.Cache)
+				}
+				if calls := len(account.Calls()); calls != 1 {
+					t.Errorf("the provider has got %d calls, want the first one alone", calls)
+				}
+			})
+			t.Run(fmt.Sprintf("an answer that is refused, stream %t", stream), func(t *testing.T) {
+				n := newSemanticNode(t)
+				account := n.provider("account", a.provider, "")
+				n.serve(n.guarded(&outputGuard{refuse: "Hello"})...)
+				for i := range 2 {
+					wantAnswer(t, n.do(a.ask(t.Context(), "acme", "Say hello.", stream)), http.StatusBadRequest, "RZ-AI-010")
+					if got, want := n.skipped(), map[string]int64{"blocked": int64(i) + 1}; !maps.Equal(got, want) {
+						t.Errorf("the Route counts the skipped stores %v, want %v", got, want)
+					}
+				}
+				if calls := len(account.Calls()); calls != 2 {
+					t.Errorf("the provider has got %d calls, want one for each request", calls)
+				}
+			})
+			t.Run(fmt.Sprintf("an answer that is redacted, stream %t", stream), func(t *testing.T) {
+				n := newSemanticNode(t)
+				n.provider("account", a.provider, "")
+				n.serve(n.guarded(&outputGuard{redact: "Hello"})...)
+				first := n.do(a.ask(t.Context(), "acme", "Say hello.", stream))
+				if !strings.Contains(first.Body.String(), "[REDACTED]") || strings.Contains(first.Body.String(), "Hello") {
+					t.Fatalf("the client gets %q, want the redacted answer", first.Body)
+				}
+				if entry := string(n.stored().Entry.Completion); !strings.Contains(entry, "[REDACTED]") || strings.Contains(entry, "Hello") {
+					t.Errorf("the entry is %s, want the answer as the client got it", entry)
+				}
+				hit := n.do(a.ask(t.Context(), "acme", "Say hello.", !stream))
+				if got, want := a.said(t, hit, !stream), a.said(t, first, stream); !reflect.DeepEqual(got, want) {
+					t.Errorf("the hit says\n%v\nwant\n%v", got, want)
+				}
+			})
+		}
+	})
 }
 
 // rewriting is the document of the Policy shape, which writes the word Hello twice in an
@@ -615,24 +693,25 @@ func rewriting() string {
 // TestSemanticCacheBehindATransform: on a Route whose Policies rewrite answers, the entry
 // is what the provider has sent, so a hit is rewritten once, as the first answer was.
 func TestSemanticCacheBehindATransform(t *testing.T) {
-	a := facadeAPI()
-	n := newSemanticNode(t)
-	n.provider("account", a.provider, "")
-	n.serve(append(n.cached(a.surface, "", []string{"shape"}, "account"), rewriting())...)
-	first := n.do(a.ask(t.Context(), "acme", "Say hello.", false))
-	if got := strings.Count(first.Body.String(), "Hello"); got != 2 {
-		t.Fatalf("the client gets %q, want the rewritten answer", first.Body)
-	}
-	if entry := string(n.stored().Entry.Completion); strings.Count(entry, "Hello") != 1 {
-		t.Errorf("the entry is %s, want the answer of the provider", entry)
-	}
-	hit := n.do(a.ask(t.Context(), "acme", "Say hello.", false))
-	if got, want := a.said(t, hit, false), a.said(t, first, false); !reflect.DeepEqual(got, want) {
-		t.Errorf("the hit says\n%v\nwant\n%v", got, want)
-	}
-	if records := n.alog.Records(); records[1].Cache != "hit" {
-		t.Errorf("the second request is a %s, want a hit", records[1].Cache)
-	}
+	eachFacade(t, func(t *testing.T, a clientAPI) {
+		n := newSemanticNode(t)
+		n.provider("account", a.provider, "")
+		n.serve(append(n.cached(a.surface, "", []string{"shape"}, "account"), rewriting())...)
+		first := n.do(a.ask(t.Context(), "acme", "Say hello.", false))
+		if got := strings.Count(first.Body.String(), "Hello"); got != 2 {
+			t.Fatalf("the client gets %q, want the rewritten answer", first.Body)
+		}
+		if entry := string(n.stored().Entry.Completion); strings.Count(entry, "Hello") != 1 {
+			t.Errorf("the entry is %s, want the answer of the provider", entry)
+		}
+		hit := n.do(a.ask(t.Context(), "acme", "Say hello.", false))
+		if got, want := a.said(t, hit, false), a.said(t, first, false); !reflect.DeepEqual(got, want) {
+			t.Errorf("the hit says\n%v\nwant\n%v", got, want)
+		}
+		if records := n.alog.Records(); records[1].Cache != "hit" {
+			t.Errorf("the second request is a %s, want a hit", records[1].Cache)
+		}
+	})
 }
 
 // used returns what the counter of the ai.token-budget Policy budget holds in the unit.
@@ -679,65 +758,66 @@ func (n *semanticNode) priced(charge bool, currency string) []string {
 // and in the currency of the budget. An entry without a cost in that currency, as after a
 // change of the prices, is a miss.
 func TestSemanticCacheTokenBudget(t *testing.T) {
-	a := facadeAPI()
-	const prices = `pricing: {currency: %s, version: "1", models: [{model: account-model, inputPerMillionTokens: "2", outputPerMillionTokens: "10"}]}`
-	for _, charge := range []bool{false, true} {
-		t.Run(fmt.Sprintf("chargeHits %t", charge), func(t *testing.T) {
-			n := newSemanticNode(t)
-			account := n.provider("account", a.provider, fmt.Sprintf(prices, "USD"))
-			n.serve(n.priced(charge, "USD")...)
-			// wants checks the budgets after an answer of the provider and so many hits. It has
-			// got a prompt of 2 tokens and has written 4, for 44 millionths.
-			wants := func(when string, hits int64) {
-				t.Helper()
-				n.settled()
-				answers := int64(1)
-				if charge {
-					answers += hits
+	eachFacade(t, func(t *testing.T, a clientAPI) {
+		const prices = `pricing: {currency: %s, version: "1", models: [{model: account-model, inputPerMillionTokens: "2", outputPerMillionTokens: "10"}]}`
+		for _, charge := range []bool{false, true} {
+			t.Run(fmt.Sprintf("chargeHits %t", charge), func(t *testing.T) {
+				n := newSemanticNode(t)
+				account := n.provider("account", a.provider, fmt.Sprintf(prices, "USD"))
+				n.serve(n.priced(charge, "USD")...)
+				// wants checks the budgets after an answer of the provider and so many hits. It has
+				// got a prompt of 2 tokens and has written 4, for 44 millionths.
+				wants := func(when string, hits int64) {
+					t.Helper()
+					n.settled()
+					answers := int64(1)
+					if charge {
+						answers += hits
+					}
+					if tokens, micros := n.used("tokens"), n.used("USD"); tokens != 6*answers || micros != 44*answers {
+						t.Errorf("%s the budgets hold %d tokens and %d millionths, want %d and %d", when, tokens, micros, 6*answers, 44*answers)
+					}
 				}
-				if tokens, micros := n.used("tokens"), n.used("USD"); tokens != 6*answers || micros != 44*answers {
-					t.Errorf("%s the budgets hold %d tokens and %d millionths, want %d and %d", when, tokens, micros, 6*answers, 44*answers)
+				if res := n.do(a.ask(t.Context(), "acme", "Say hello.", true)); res.Code != http.StatusOK {
+					t.Fatalf("the first answer is %d %s", res.Code, res.Body)
 				}
-			}
-			if res := n.do(a.ask(t.Context(), "acme", "Say hello.", true)); res.Code != http.StatusOK {
-				t.Fatalf("the first answer is %d %s", res.Code, res.Body)
-			}
-			if entry := n.stored().Entry; entry.Usage != (ai.Usage{Input: 2, Output: 4}) || entry.Cost != 44 || entry.Currency != "USD" {
-				t.Errorf("the entry has %+v, %d %s, want what the attempt used and cost", entry.Usage, entry.Cost, entry.Currency)
-			}
-			wants("after the first answer", 0)
-			for hits, stream := range []bool{false, true} {
-				if res := n.do(a.ask(t.Context(), "acme", "Say hello.", stream)); res.Code != http.StatusOK {
-					t.Fatalf("a hit is %d %s", res.Code, res.Body)
+				if entry := n.stored().Entry; entry.Usage != (ai.Usage{Input: 2, Output: 4}) || entry.Cost != 44 || entry.Currency != "USD" {
+					t.Errorf("the entry has %+v, %d %s, want what the attempt used and cost", entry.Usage, entry.Cost, entry.Currency)
 				}
-				wants(fmt.Sprintf("after %d hits", hits+1), int64(hits)+1)
-			}
-			if calls := len(account.Calls()); calls != 1 {
-				t.Fatalf("the provider has got %d calls, want the first one alone", calls)
-			}
+				wants("after the first answer", 0)
+				for hits, stream := range []bool{false, true} {
+					if res := n.do(a.ask(t.Context(), "acme", "Say hello.", stream)); res.Code != http.StatusOK {
+						t.Fatalf("a hit is %d %s", res.Code, res.Body)
+					}
+					wants(fmt.Sprintf("after %d hits", hits+1), int64(hits)+1)
+				}
+				if calls := len(account.Calls()); calls != 1 {
+					t.Fatalf("the provider has got %d calls, want the first one alone", calls)
+				}
 
-			// The prices of the account are in another currency from now on, and so is the
-			// budget.
-			for i := range n.providers {
-				n.providers[i] = strings.Replace(n.providers[i], "currency: USD", "currency: EUR", 1)
-			}
-			n.serve(n.priced(charge, "EUR")...)
-			if res := n.do(a.ask(t.Context(), "acme", "Say hello.", false)); res.Code != http.StatusOK {
-				t.Fatalf("the answer after the change is %d %s", res.Code, res.Body)
-			}
-			n.settled()
-			calls, want := len(account.Calls()), 1
-			if charge {
-				want = 2
-				if entry := n.stored().Entry; entry.Currency != "EUR" {
-					t.Errorf("the new entry has a cost in %s, want EUR", entry.Currency)
+				// The prices of the account are in another currency from now on, and so is the
+				// budget.
+				for i := range n.providers {
+					n.providers[i] = strings.Replace(n.providers[i], "currency: USD", "currency: EUR", 1)
 				}
-			}
-			if calls != want {
-				t.Errorf("the provider has got %d calls after the change of the currency, want %d", calls, want)
-			}
-		})
-	}
+				n.serve(n.priced(charge, "EUR")...)
+				if res := n.do(a.ask(t.Context(), "acme", "Say hello.", false)); res.Code != http.StatusOK {
+					t.Fatalf("the answer after the change is %d %s", res.Code, res.Body)
+				}
+				n.settled()
+				calls, want := len(account.Calls()), 1
+				if charge {
+					want = 2
+					if entry := n.stored().Entry; entry.Currency != "EUR" {
+						t.Errorf("the new entry has a cost in %s, want EUR", entry.Currency)
+					}
+				}
+				if calls != want {
+					t.Errorf("the provider has got %d calls after the change of the currency, want %d", calls, want)
+				}
+			})
+		}
+	})
 }
 
 // TestSemanticCachePrincipals: nobody gets the answer that another principal got, though
@@ -832,92 +912,95 @@ func TestSemanticCacheFailures(t *testing.T) {
 // TestSemanticCacheClientLeaves: an answer whose client leaves in the middle is no whole
 // one, so nobody else gets it either.
 func TestSemanticCacheClientLeaves(t *testing.T) {
-	a := facadeAPI()
-	n := newSemanticNode(t)
-	account := n.provider("account", a.provider, "")
-	gate := mockai.NewGate()
-	if err := account.Enqueue(mockai.Generate, mockai.Answer{Text: []string{"Hello", " again"}, Holds: []mockai.Hold{{At: mockai.AfterPiece(1), Gate: gate}}}); err != nil {
-		t.Fatal(err)
-	}
-	n.serve(n.cached(a.surface, "", nil, "account")...)
-	ctx, leave := context.WithCancel(t.Context())
-	defer leave()
-	c := n.liveDo(a.ask(ctx, "acme", "Say hello.", true))
-	c.began()
-	for said := ""; !strings.Contains(said, "Hello"); {
-		said = c.next()
-	}
-	leave()
-	if got, _ := c.ends(); strings.Contains(got, "again") {
-		t.Errorf("the client that has left gets %q", got)
-	}
-	gate.Open()
-	if got, want := n.skipped(), map[string]int64{"truncated": 1}; !maps.Equal(got, want) {
-		t.Errorf("the Route counts the skipped stores %v, want %v", got, want)
-	}
-	if res := n.do(a.ask(t.Context(), "acme", "Say hello.", true)); !strings.Contains(res.Body.String(), "mock") {
-		t.Errorf("the next client gets %q, want an answer of the provider", res.Body)
-	}
-	n.stored()
+	eachFacade(t, func(t *testing.T, a clientAPI) {
+		n := newSemanticNode(t)
+		account := n.provider("account", a.provider, "")
+		gate := mockai.NewGate()
+		if err := account.Enqueue(mockai.Generate, mockai.Answer{Text: []string{"Hello", " again"}, Holds: []mockai.Hold{{At: mockai.AfterPiece(1), Gate: gate}}}); err != nil {
+			t.Fatal(err)
+		}
+		n.serve(n.cached(a.surface, "", nil, "account")...)
+		ctx, leave := context.WithCancel(t.Context())
+		defer leave()
+		c := n.liveDo(a.ask(ctx, "acme", "Say hello.", true))
+		c.began()
+		for said := ""; !strings.Contains(said, "Hello"); {
+			said = c.next()
+		}
+		leave()
+		if got, _ := c.ends(); strings.Contains(got, "again") {
+			t.Errorf("the client that has left gets %q", got)
+		}
+		gate.Open()
+		if got, want := n.skipped(), map[string]int64{"truncated": 1}; !maps.Equal(got, want) {
+			t.Errorf("the Route counts the skipped stores %v, want %v", got, want)
+		}
+		if res := n.do(a.ask(t.Context(), "acme", "Say hello.", true)); !strings.Contains(res.Body.String(), "mock") {
+			t.Errorf("the next client gets %q, want an answer of the provider", res.Body)
+		}
+		n.stored()
+	})
 }
 
 // TestSemanticCacheClientLeavesARewrittenAnswer: nobody else gets one either whose client
 // leaves while the Node sends what the Policies have made of it, though the Node has all
 // that the provider wrote.
 func TestSemanticCacheClientLeavesARewrittenAnswer(t *testing.T) {
-	a := facadeAPI()
-	n := newSemanticNode(t)
-	account := n.provider("account", a.provider, "")
-	n.serve(append(n.cached(a.surface, "", []string{"shape"}, "account"), rewriting())...)
-	func() {
-		defer func() {
-			if v := recover(); v != nil && v != any(http.ErrAbortHandler) {
-				panic(v)
-			}
+	eachFacade(t, func(t *testing.T, a clientAPI) {
+		n := newSemanticNode(t)
+		account := n.provider("account", a.provider, "")
+		n.serve(append(n.cached(a.surface, "", []string{"shape"}, "account"), rewriting())...)
+		func() {
+			defer func() {
+				if v := recover(); v != nil && v != any(http.ErrAbortHandler) {
+					panic(v)
+				}
+			}()
+			n.h.ServeHTTP(&shortWriter{ResponseRecorder: httptest.NewRecorder(), room: 10}, a.ask(t.Context(), "acme", "Say hello.", false))
 		}()
-		n.h.ServeHTTP(&shortWriter{ResponseRecorder: httptest.NewRecorder(), room: 10}, a.ask(t.Context(), "acme", "Say hello.", false))
-	}()
-	if got, want := n.skipped(), map[string]int64{"truncated": 1}; !maps.Equal(got, want) {
-		t.Errorf("the Route counts the skipped stores %v, want %v", got, want)
-	}
-	n.do(a.ask(t.Context(), "acme", "Say hello.", false))
-	n.stored()
-	if calls := len(account.Calls()); calls != 2 {
-		t.Errorf("the provider has got %d calls, want one for each request", calls)
-	}
+		if got, want := n.skipped(), map[string]int64{"truncated": 1}; !maps.Equal(got, want) {
+			t.Errorf("the Route counts the skipped stores %v, want %v", got, want)
+		}
+		n.do(a.ask(t.Context(), "acme", "Say hello.", false))
+		n.stored()
+		if calls := len(account.Calls()); calls != 2 {
+			t.Errorf("the provider has got %d calls, want one for each request", calls)
+		}
+	})
 }
 
 // TestSemanticCacheEndedStreams: a stream that a Policy has ended in onChunk, as a Plugin
 // may, is no whole answer, whether the entry would be what the client got or what the
 // provider has sent.
 func TestSemanticCacheEndedStreams(t *testing.T) {
-	a := facadeAPI()
-	guard := document("Policy", "guard", "{type: ai.guardrail, config: {detectors: [{name: words, denyList: [sesame]}]}}")
-	for name, docs := range map[string][]string{"of the client": {guard}, "of the provider": {guard, rewriting()}} {
-		t.Run(name, func(t *testing.T) {
-			n := newSemanticNode(t)
-			account := n.provider("account", a.provider, "")
-			n.scripts["guard"] = filterFunc(func(_ context.Context, p phase.Phase, x filter.Exchange) filter.Result {
-				if p == phase.OnChunk && strings.Contains(string(x.Chunk().Data()), "Hello") {
-					x.Chunk().End("")
+	eachFacade(t, func(t *testing.T, a clientAPI) {
+		guard := document("Policy", "guard", "{type: ai.guardrail, config: {detectors: [{name: words, denyList: [sesame]}]}}")
+		for name, docs := range map[string][]string{"of the client": {guard}, "of the provider": {guard, rewriting()}} {
+			t.Run(name, func(t *testing.T) {
+				n := newSemanticNode(t)
+				account := n.provider("account", a.provider, "")
+				n.scripts["guard"] = filterFunc(func(_ context.Context, p phase.Phase, x filter.Exchange) filter.Result {
+					if p == phase.OnChunk && strings.Contains(string(x.Chunk().Data()), "Hello") {
+						x.Chunk().End("")
+					}
+					return filter.Next()
+				})
+				n.serve(append(n.cached(a.surface, "", []string{"guard", "shape"}[:len(docs)], "account"), docs...)...)
+				for i := range 2 {
+					res := n.do(a.ask(t.Context(), "acme", "Say hello.", true))
+					if got := res.Body.String(); res.Code != http.StatusOK || !strings.Contains(got, "Hello") || strings.Contains(got, "[DONE]") || strings.Contains(got, "response.completed") {
+						t.Errorf("the client gets %d %q, want a stream that ends early", res.Code, got)
+					}
+					if got, want := n.skipped(), map[string]int64{"truncated": int64(i) + 1}; !maps.Equal(got, want) {
+						t.Errorf("the Route counts the skipped stores %v, want %v", got, want)
+					}
 				}
-				return filter.Next()
+				if calls := len(account.Calls()); calls != 2 {
+					t.Errorf("the provider has got %d calls, want one for each request", calls)
+				}
 			})
-			n.serve(append(n.cached(a.surface, "", []string{"guard", "shape"}[:len(docs)], "account"), docs...)...)
-			for i := range 2 {
-				res := n.do(a.ask(t.Context(), "acme", "Say hello.", true))
-				if got := res.Body.String(); res.Code != http.StatusOK || !strings.Contains(got, "Hello") || strings.Contains(got, "[DONE]") {
-					t.Errorf("the client gets %d %q, want a stream that ends early", res.Code, got)
-				}
-				if got, want := n.skipped(), map[string]int64{"truncated": int64(i) + 1}; !maps.Equal(got, want) {
-					t.Errorf("the Route counts the skipped stores %v, want %v", got, want)
-				}
-			}
-			if calls := len(account.Calls()); calls != 2 {
-				t.Errorf("the provider has got %d calls, want one for each request", calls)
-			}
-		})
-	}
+		}
+	})
 }
 
 // TestSemanticCacheOwnAnswers: where a Policy answers in the place of the model, as a
@@ -925,136 +1008,159 @@ func TestSemanticCacheEndedStreams(t *testing.T) {
 // nor the one of the model, whatever status it answers with.
 func TestSemanticCacheOwnAnswers(t *testing.T) {
 	const own = `{"said":"No comment."}`
-	a := facadeAPI()
-	guard := func(spec string) string { return document("Policy", "guard", spec) }
-	detects := guard("{type: ai.guardrail, config: {streaming: buffer, detectors: [{name: words, denyList: [sesame]}]}}")
-	replaces := guard(`{type: transform.request, config: {replace: [{pattern: "sesame", replacement: "seed"}]}}`)
-	for _, c := range []struct {
-		name  string
-		phase phase.Phase
-		// policies are those of the Route, and upstream those of the Upstream.
-		policies []string
-		upstream string
-		docs     []string
-		// calls is how many of them the provider gets for two requests.
-		calls int
-	}{
-		{name: "a later Policy of the Route", phase: phase.OnRequestBody, policies: []string{"guard"}, docs: []string{replaces}},
-		{name: "a Policy of the Upstream", phase: phase.OnUpstreamRequest, upstream: "policies: [{name: guard}]", docs: []string{replaces}},
-		{name: "one that reads the answer behind the cache", phase: phase.OnResponse, policies: []string{"guard"}, docs: []string{detects}, calls: 2},
-		{name: "one that reads the answer before the cache", phase: phase.OnResponse, policies: []string{"guard"}, docs: []string{guard("{type: headers, config: {response: {remove: [x-provider]}}}")}, calls: 2},
-		{name: "one on a Route that rewrites answers", phase: phase.OnResponse, policies: []string{"guard", "shape"}, docs: []string{detects, rewriting()}, calls: 2},
-	} {
-		for _, status := range []int{http.StatusOK, http.StatusForbidden} {
-			for _, stream := range []bool{false, true} {
-				t.Run(fmt.Sprintf("%s, %d, stream %t", c.name, status, stream), func(t *testing.T) {
-					n := newSemanticNode(t)
-					account := n.provider("account", a.provider, "")
-					n.scripts["guard"] = filterFunc(func(_ context.Context, p phase.Phase, x filter.Exchange) filter.Result {
-						if p != c.phase {
+	eachFacade(t, func(t *testing.T, a clientAPI) {
+		guard := func(spec string) string { return document("Policy", "guard", spec) }
+		detects := guard("{type: ai.guardrail, config: {streaming: buffer, detectors: [{name: words, denyList: [sesame]}]}}")
+		replaces := guard(`{type: transform.request, config: {replace: [{pattern: "sesame", replacement: "seed"}]}}`)
+		for _, c := range []struct {
+			name  string
+			phase phase.Phase
+			// policies are those of the Route, and upstream those of the Upstream.
+			policies []string
+			upstream string
+			docs     []string
+			// calls is how many of them the provider gets for two requests.
+			calls int
+		}{
+			{name: "a later Policy of the Route", phase: phase.OnRequestBody, policies: []string{"guard"}, docs: []string{replaces}},
+			{name: "a Policy of the Upstream", phase: phase.OnUpstreamRequest, upstream: "policies: [{name: guard}]", docs: []string{replaces}},
+			{name: "one that reads the answer behind the cache", phase: phase.OnResponse, policies: []string{"guard"}, docs: []string{detects}, calls: 2},
+			{name: "one that reads the answer before the cache", phase: phase.OnResponse, policies: []string{"guard"}, docs: []string{guard("{type: headers, config: {response: {remove: [x-provider]}}}")}, calls: 2},
+			{name: "one on a Route that rewrites answers", phase: phase.OnResponse, policies: []string{"guard", "shape"}, docs: []string{detects, rewriting()}, calls: 2},
+		} {
+			for _, status := range []int{http.StatusOK, http.StatusForbidden} {
+				for _, stream := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%s, %d, stream %t", c.name, status, stream), func(t *testing.T) {
+						n := newSemanticNode(t)
+						account := n.provider("account", a.provider, "")
+						n.scripts["guard"] = filterFunc(func(_ context.Context, p phase.Phase, x filter.Exchange) filter.Result {
+							if p != c.phase {
+								return filter.Next()
+							}
+							res := &filter.Response{Status: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: []byte(own)}
+							if p != phase.OnResponse {
+								return filter.Reply(res)
+							}
+							x.ReplaceResponse(res)
 							return filter.Next()
+						})
+						docs := append(n.cached(a.surface, "", c.policies, "account"), c.docs...)
+						docs[1] = aiUpstream(a.surface, c.upstream, "chat")
+						n.serve(docs...)
+						for i := range 2 {
+							if res := n.do(a.ask(t.Context(), "acme", "Say hello.", stream)); res.Code != status || res.Body.String() != own {
+								t.Errorf("the client gets %d %q, want the answer of the Policy", res.Code, res.Body)
+							}
+							if got, want := n.skipped(), map[string]int64{"blocked": int64(i) + 1}; !maps.Equal(got, want) {
+								t.Errorf("the Route counts the skipped stores %v, want %v", got, want)
+							}
 						}
-						res := &filter.Response{Status: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: []byte(own)}
-						if p != phase.OnResponse {
-							return filter.Reply(res)
+						if calls := len(account.Calls()); calls != c.calls {
+							t.Errorf("the provider has got %d calls, want %d", calls, c.calls)
 						}
-						x.ReplaceResponse(res)
-						return filter.Next()
 					})
-					docs := append(n.cached(a.surface, "", c.policies, "account"), c.docs...)
-					docs[1] = aiUpstream(a.surface, c.upstream, "chat")
-					n.serve(docs...)
-					for i := range 2 {
-						if res := n.do(a.ask(t.Context(), "acme", "Say hello.", stream)); res.Code != status || res.Body.String() != own {
-							t.Errorf("the client gets %d %q, want the answer of the Policy", res.Code, res.Body)
-						}
-						if got, want := n.skipped(), map[string]int64{"blocked": int64(i) + 1}; !maps.Equal(got, want) {
-							t.Errorf("the Route counts the skipped stores %v, want %v", got, want)
-						}
-					}
-					if calls := len(account.Calls()); calls != c.calls {
-						t.Errorf("the provider has got %d calls, want %d", calls, c.calls)
-					}
-				})
+				}
 			}
 		}
-	}
+	})
 }
 
 // TestSemanticCacheAfterARefusal: what the next candidate answers after a refusal for the
 // content policy of the first is an answer like any other, and a refusal that the client
 // gets is none.
 func TestSemanticCacheAfterARefusal(t *testing.T) {
-	a := facadeAPI()
-	n := newSemanticNode(t)
-	first, second := n.provider("strict", a.provider, ""), n.provider("other", a.provider, "")
-	refusal := mockai.Answer{Failure: mockai.PolicyRefused}
-	if err := first.SetAnswer(mockai.Generate, refusal); err != nil {
-		t.Fatal(err)
-	}
-	if err := second.Enqueue(mockai.Generate, refusal); err != nil {
-		t.Fatal(err)
-	}
-	n.serve(n.cached(a.surface, "", nil, "strict", "other")...)
-	wantAnswer(t, n.do(a.ask(t.Context(), "acme", "Say hello.", false)), http.StatusBadRequest, "RZ-AI-012")
-	if got, want := n.skipped(), map[string]int64{"blocked": 1}; !maps.Equal(got, want) {
-		t.Errorf("the Route counts the skipped stores %v, want %v", got, want)
-	}
-	for i := range 2 {
-		if res := n.do(a.ask(t.Context(), "acme", "Say hello.", false)); res.Code != http.StatusOK || !strings.Contains(res.Body.String(), "Hello") {
-			t.Fatalf("the client gets %d %q, want the answer of the other candidate", res.Code, res.Body)
+	eachFacade(t, func(t *testing.T, a clientAPI) {
+		n := newSemanticNode(t)
+		first, second := n.provider("strict", a.provider, ""), n.provider("other", a.provider, "")
+		refusal := mockai.Answer{Failure: mockai.PolicyRefused}
+		refused := func(res result) { wantAnswer(t, res, http.StatusBadRequest, "RZ-AI-012") }
+		if a.provider == v1alpha1.AIDialectAnthropic {
+			// Its refusal is an answer without a word of the model.
+			refusal = mockai.Answer{Stop: mockai.StopRefused}
+			refused = func(res result) {
+				if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `"incomplete_details":{"reason":"content_filter"}`) {
+					t.Errorf("the client gets %d %q, want the refusal of the last candidate", res.Code, res.Body)
+				}
+			}
 		}
-		if i == 0 {
-			n.stored()
+		if err := first.SetAnswer(mockai.Generate, refusal); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if a, b := len(first.Calls()), len(second.Calls()); a != 2 || b != 2 {
-		t.Errorf("the candidates have got %d and %d calls, want the second request answered by the other and the third by the cache", a, b)
-	}
+		if err := second.Enqueue(mockai.Generate, refusal); err != nil {
+			t.Fatal(err)
+		}
+		n.serve(n.cached(a.surface, "", nil, "strict", "other")...)
+		refused(n.do(a.ask(t.Context(), "acme", "Say hello.", false)))
+		if got, want := n.skipped(), map[string]int64{"blocked": 1}; !maps.Equal(got, want) {
+			t.Errorf("the Route counts the skipped stores %v, want %v", got, want)
+		}
+		for i := range 2 {
+			if res := n.do(a.ask(t.Context(), "acme", "Say hello.", false)); res.Code != http.StatusOK || !strings.Contains(res.Body.String(), "Hello") {
+				t.Fatalf("the client gets %d %q, want the answer of the other candidate", res.Code, res.Body)
+			}
+			if i == 0 {
+				n.stored()
+			}
+		}
+		if a, b := len(first.Calls()), len(second.Calls()); a != 2 || b != 2 {
+			t.Errorf("the candidates have got %d and %d calls, want the second request answered by the other and the third by the cache", a, b)
+		}
+	})
 }
 
 // TestSemanticCacheLongAnswers: a completion of 32 KiB is stored, and one that is a byte
 // longer is not. The client gets either to its end.
 func TestSemanticCacheLongAnswers(t *testing.T) {
-	a := facadeAPI()
-	// size returns the length of the entry of an answer with so many bytes of text.
-	size := func(t *testing.T, length int) (int, map[string]int64) {
-		t.Helper()
-		n := newSemanticNode(t)
-		account := n.provider("account", a.provider, "")
-		var pieces []string
-		for piece := range slices.Chunk([]byte(strings.Repeat("a", length)), 1000) {
-			pieces = append(pieces, string(piece))
+	eachFacade(t, func(t *testing.T, a clientAPI) {
+		// size returns the length of the entry of an answer with so many bytes of text.
+		size := func(t *testing.T, length int) (int, map[string]int64) {
+			t.Helper()
+			n := newSemanticNode(t)
+			account := n.provider("account", a.provider, "")
+			var pieces []string
+			for piece := range slices.Chunk([]byte(strings.Repeat("a", length)), 1000) {
+				pieces = append(pieces, string(piece))
+			}
+			if err := account.SetAnswer(mockai.Generate, mockai.Answer{Text: pieces, Usage: &ai.Usage{Input: 1, Output: 1}}); err != nil {
+				t.Fatal(err)
+			}
+			docs := n.cached(a.surface, "", nil, "account")
+			docs[0] = strings.Replace(docs[0], "maxOutputTokens: 100", "maxOutputTokens: 100000", 1)
+			n.serve(docs...)
+			res := n.do(a.ask(t.Context(), "acme", "Say hello.", true))
+			var doc struct {
+				Choices []struct{ Message struct{ Content string } }
+				Output  []struct{ Content []struct{ Text string } }
+			}
+			if said, err := json.Marshal(a.said(t, res, true)); err != nil || json.Unmarshal(said, &doc) != nil {
+				t.Fatalf("the client gets %s, %v, want an answer", said, err)
+			}
+			got := 0
+			for _, c := range doc.Choices {
+				got += len(c.Message.Content)
+			}
+			for _, item := range doc.Output {
+				for _, c := range item.Content {
+					got += len(c.Text)
+				}
+			}
+			if res.Code != http.StatusOK || got != length {
+				t.Fatalf("the client gets %d with %d bytes of text, want all %d", res.Code, got, length)
+			}
+			if skipped := n.skipped(); len(skipped) > 0 {
+				return 0, skipped
+			}
+			return len(n.stored().Entry.Completion), nil
 		}
-		if err := account.SetAnswer(mockai.Generate, mockai.Answer{Text: pieces, Usage: &ai.Usage{Input: 1, Output: 1}}); err != nil {
-			t.Fatal(err)
+		short, _ := size(t, 1000)
+		most := 1000 + statestore.MaxSemanticCompletion - short
+		if got, skipped := size(t, most); got != statestore.MaxSemanticCompletion {
+			t.Errorf("an answer of 32 KiB has an entry of %d bytes, skipped %v", got, skipped)
 		}
-		docs := n.cached(a.surface, "", nil, "account")
-		docs[0] = strings.Replace(docs[0], "maxOutputTokens: 100", "maxOutputTokens: 100000", 1)
-		n.serve(docs...)
-		res := n.do(a.ask(t.Context(), "acme", "Say hello.", true))
-		var doc struct {
-			Choices []struct{ Message struct{ Content string } }
+		if got, skipped := size(t, most+1); !maps.Equal(skipped, map[string]int64{"size_limit": 1}) {
+			t.Errorf("an answer of 32 KiB and a byte has an entry of %d bytes, skipped %v, want none", got, skipped)
 		}
-		if said, err := json.Marshal(a.said(t, res, true)); err != nil || json.Unmarshal(said, &doc) != nil || len(doc.Choices) != 1 {
-			t.Fatalf("the client gets %s, %v, want an answer", said, err)
-		}
-		if got := len(doc.Choices[0].Message.Content); res.Code != http.StatusOK || got != length {
-			t.Fatalf("the client gets %d with %d bytes of text, want all %d", res.Code, got, length)
-		}
-		if skipped := n.skipped(); len(skipped) > 0 {
-			return 0, skipped
-		}
-		return len(n.stored().Entry.Completion), nil
-	}
-	short, _ := size(t, 1000)
-	most := 1000 + statestore.MaxSemanticCompletion - short
-	if got, skipped := size(t, most); got != statestore.MaxSemanticCompletion {
-		t.Errorf("an answer of 32 KiB has an entry of %d bytes, skipped %v", got, skipped)
-	}
-	if got, skipped := size(t, most+1); !maps.Equal(skipped, map[string]int64{"size_limit": 1}) {
-		t.Errorf("an answer of 32 KiB and a byte has an entry of %d bytes, skipped %v, want none", got, skipped)
-	}
+	})
 }
 
 // TestSemanticCacheNewRevision: a Revision that embeds with another model starts the cache

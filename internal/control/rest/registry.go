@@ -25,7 +25,8 @@ type Operation struct {
 	Scoped  bool
 	StepUp  bool
 	Placing Placing
-	// MaxBody bounds the request body; zero is MaxBody.
+	// MaxBody bounds the request body; zero is that of an operation that
+	// reads none.
 	MaxBody int64
 	// Public operations need no credential.
 	Public bool
@@ -44,7 +45,7 @@ const (
 	// Local operations read the replica's committed state.
 	Local Placing = iota
 	// Leader operations run on the leader: every write, and reads of the
-	// leader's own state; a follower forwards them over 8092.
+	// leader's own state; a follower forwards them to it.
 	Leader
 )
 

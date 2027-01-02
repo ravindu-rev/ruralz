@@ -1,0 +1,95 @@
+gen_ai.system_instructions [
+  {
+    "type": "text",
+    "content": "Answer in one sentence."
+  }
+]
+gen_ai.input.messages [
+  {
+    "role": "user",
+    "parts": [
+      {
+        "type": "text",
+        "content": "Hello there"
+      }
+    ]
+  },
+  {
+    "role": "user",
+    "parts": [
+      {
+        "type": "text",
+        "content": "Say \u003camazon-bedrock-guardrails-guardContent_xyz1\u003ewhat is in these files\u003c/amazon-bedrock-guardrails-guardContent_xyz1\u003e"
+      },
+      {
+        "type": "blob",
+        "modality": "image"
+      },
+      {
+        "type": "text",
+        "content": "Report"
+      },
+      {
+        "type": "text",
+        "content": "From the archive"
+      },
+      {
+        "type": "text",
+        "content": "It rains in Bergen."
+      },
+      {
+        "type": "blob",
+        "modality": "document"
+      },
+      {
+        "type": "aws.bedrock.image"
+      },
+      {
+        "type": "text",
+        "content": "https://example.com/a b"
+      },
+      {
+        "type": "text",
+        "content": "A page"
+      },
+      {
+        "type": "text",
+        "content": "It snows in Oslo."
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "reasoning",
+        "content": "They want the weather."
+      },
+      {
+        "type": "aws.bedrock.redacted_thinking"
+      },
+      {
+        "type": "tool_call",
+        "id": "toolu_bdrk_1",
+        "name": "look_up",
+        "arguments": {
+          "city": "Oslo",
+          "days": 3
+        }
+      }
+    ]
+  },
+  {
+    "role": "user",
+    "parts": [
+      {
+        "type": "tool_call_response",
+        "id": "toolu_bdrk_1",
+        "response": "7 degrees"
+      },
+      {
+        "type": "aws.bedrock.tool_reference"
+      }
+    ]
+  }
+]

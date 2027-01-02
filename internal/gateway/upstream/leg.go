@@ -103,6 +103,10 @@ type LegError struct {
 	// Detail says to the client why its request could not be made for this Upstream
 	// (snapshot.Explained), "" for every other error.
 	Detail string
+	// Final says that the message broker of the Upstream refused the message for
+	// good, so that no later attempt can succeed (messaging.Error.Final); false
+	// unless the code is RZ-UP-013.
+	Final bool
 }
 
 // Error returns "upstream <name>: <coded error>".
@@ -126,7 +130,8 @@ const (
 // Leg runs one upstream leg to u: the attempt loop of
 // docs/architecture/09-traffic-management-and-resilience.md "Timeouts,
 // deadlines, retries and hedging" and docs/architecture/03-data-plane.md
-// "Upstream layer". It runs on the caller's goroutine and starts none.
+// "Upstream layer". It runs on the caller's goroutine and starts none, but for
+// the hedge of its first attempt once that is due (hedger).
 //
 // A Route deadline already past is RZ-RT-007; an empty Endpoint set
 // RZ-UP-008 and an open breaker RZ-UP-005, before any attempt. Each
@@ -166,6 +171,9 @@ const (
 // of it, and what it returns is made the client's afterwards, whether it came
 // from the Upstream or from a Policy of the leg. A request that cannot be made
 // for this Upstream ends the leg before any attempt.
+//
+// A leg to a broker Upstream sends the request as one message (publish), and takes
+// nothing of t.
 func (u *Upstream) Leg(ctx context.Context, o *snapshot.Outbound, t Target) (*snapshot.UpstreamResponse, error) {
 	if o == nil || o.X == nil {
 		return nil, errNoExchange
@@ -173,6 +181,9 @@ func (u *Upstream) Leg(ctx context.Context, o *snapshot.Outbound, t Target) (*sn
 	m := u.rt.m
 	if !o.Deadline.IsZero() && !m.clk.Now().Before(o.Deadline) {
 		return nil, &LegError{Upstream: u.name, Kind: resilience.KindTimeout, Err: errcode.Wrap(resilience.CodeRouteTimeout, errRouteTimeout)}
+	}
+	if u.broker != nil {
+		return u.publish(ctx, o)
 	}
 	ls := m.getLeg()
 	defer m.putLeg(ls)
@@ -208,7 +219,10 @@ type legState struct {
 	// asked is the method by which retryOn and failureWhen judge the attempts:
 	// the one they send, or the client's when its request is transcoded.
 	asked string
-	hooks snapshot.LegRun
+	// idempotency says whether the Upstream may get twice what the attempts send
+	// (repeatable).
+	idempotency snapshot.Idempotency
+	hooks       snapshot.LegRun
 	// key is the ring-hash key; random is set when hashKey failed at run
 	// time, so every attempt picks a weighted random Endpoint.
 	key    uint64
@@ -224,6 +238,8 @@ type legState struct {
 	resp expr.Response
 	errv expr.AttemptError
 	upv  expr.Upstream
+	// call is the last attempt's, nil at an Upstream that gets no calls.
+	call *grpcCall
 	// fleg is the leg as its Policies see it: own, or for a leg with a Caller,
 	// whose Phases end after it, one that no later leg uses.
 	fleg *filter.Leg
@@ -236,13 +252,11 @@ type legState struct {
 	// state runs reuses; armed is the Deadline it fires (onDeadline).
 	timer clock.Timer
 	armed atomic.Pointer[resilience.Deadline]
-	// The last attempt that ran.
-	endpoint  string
-	kind      resilience.Kind
-	failed    bool
-	responded bool
-	cause     error
-	canceled  bool
+	// hedge has the leg's first attempt hedged once that is due. race, in the
+	// state of such a hedge, is the one that it runs with the first attempt.
+	hedge hedger
+	race  *race
+	lastAttempt
 	// waited is set when the attempt ended while it waited for its client
 	// (grpcCall).
 	waited bool
@@ -261,6 +275,18 @@ type legState struct {
 	// park holds a response the leg decided to retry, kept until the retry
 	// attempt runs: when the retry cannot start, the leg returns it.
 	park parked
+}
+
+// lastAttempt is how the last attempt that ran went.
+type lastAttempt struct {
+	endpoint  string
+	kind      resilience.Kind
+	failed    bool
+	responded bool
+	cause     error
+	// canceled says that the client left, or whoever else wanted the leg, and the
+	// Upstream had no part in the end of the attempt.
+	canceled bool
 }
 
 // parked is a retried response waiting for the next attempt to run.
@@ -283,13 +309,15 @@ func (m *Manager) getLeg() *legState {
 
 // putLeg returns ls to the pool. Its health.Attempt and resilience.Leg
 // are idle by then, the latter unless a fault of the Node has ended the leg;
-// the Attempt's stall timer is reused.
+// the Attempt's stall timer is reused. A hedge that still runs has let go of ls
+// (endRace).
 func (m *Manager) putLeg(ls *legState) {
+	ls.endRace()
 	ls.leg.End(resilience.LegNotCounted)
-	ls.u, ls.o, ls.base, ls.hooks = nil, nil, nil, nil
+	ls.u, ls.o, ls.base, ls.hooks, ls.race = nil, nil, nil, nil, nil
 	ls.t = Target{}
 	ls.method, ls.asked, ls.path, ls.query, ls.header, ls.body = "", "", "", "", nil, nil
-	ls.ws, ls.tls = nil, nil
+	ls.ws, ls.tls, ls.idempotency, ls.call = nil, nil, snapshot.IdempotentByMethod, nil
 	ls.key, ls.random = 0, false
 	clear(ls.tried)
 	ls.tried = ls.tried[:0]
@@ -300,8 +328,8 @@ func (m *Manager) putLeg(ls *legState) {
 	ls.fleg, ls.own = nil, filter.Leg{}
 	ls.conn.Store(nil)
 	ls.armed.Store(nil)
-	ls.endpoint, ls.kind, ls.failed, ls.responded = "", resilience.KindNone, false, false
-	ls.cause, ls.canceled, ls.waited, ls.over, ls.broken, ls.mirrored, ls.delay = nil, false, false, false, false, false, 0
+	ls.lastAttempt = lastAttempt{}
+	ls.waited, ls.over, ls.broken, ls.mirrored, ls.delay = false, false, false, false, 0
 	ls.dialing = nil
 	ls.park = parked{}
 	m.legs.Put(ls)
@@ -327,12 +355,13 @@ func (ls *legState) init(ctx context.Context, u *Upstream, o *snapshot.Outbound,
 		return err
 	}
 	ls.method, ls.path, ls.query, ls.header, ls.body = sent.Method, sent.Path, sent.RawQuery, sent.Header, sent.Body
+	ls.idempotency = sent.Idempotency
 	return nil
 }
 
 // aim has the attempts from here on send what o says.
 func (ls *legState) aim(o *snapshot.Outbound) {
-	ls.o, ls.header, ls.body = o, o.X.Header(), o.Body
+	ls.o, ls.header, ls.body, ls.idempotency = o, o.X.Header(), o.Body, o.Idempotency
 	ls.method, ls.query = ls.t.Method, ""
 	if ls.method == "" {
 		ls.method = o.X.Method()
@@ -353,15 +382,12 @@ func (ls *legState) aim(o *snapshot.Outbound) {
 func (ls *legState) dials() bool { return ls.t.Subscription && ls.ws != nil }
 
 // gotConn counts the attempt on the connection the transport gave it
-// (httptrace.ClientTrace.GotConn), and records in Outbound.Reached that
-// the request reached an Upstream; a transport retry on another
+// (httptrace.ClientTrace.GotConn), and records that the request reached an
+// Upstream (snapshot.Outbound.Reach); a transport retry on another
 // connection moves the count.
 func (ls *legState) gotConn(info httptrace.GotConnInfo) {
-	if r := ls.o.Reached; r != nil {
-		// A connection, connected and past TLS: the Upstream may serve
-		// the attempt (filter.Final.UpstreamReached).
-		r.Store(true)
-	}
+	// A connection, connected and past TLS: the Upstream may serve the attempt.
+	ls.o.Reach()
 	c := trackedOf(info.Conn)
 	if c == nil || !c.begin() {
 		return
@@ -372,8 +398,14 @@ func (ls *legState) gotConn(info httptrace.GotConnInfo) {
 }
 
 // reopen is the outgoing request's GetBody: a gated body reopens from the
-// first byte, so net/http may resend it on a fresh connection.
-func (ls *legState) reopen() (io.ReadCloser, error) { return ls.body.Open() }
+// first byte, so net/http may resend it on a fresh connection, and that of a
+// hedge as long as its leg lasts.
+func (ls *legState) reopen() (io.ReadCloser, error) {
+	if r := ls.race; r != nil {
+		return r.lent.open(ls.body.Open)
+	}
+	return ls.body.Open()
+}
 
 // deadlineTimer returns the state's attempt deadline timer, stopped; it is
 // made once, on the Manager's clock, so an attempt allocates no timer.
@@ -466,14 +498,14 @@ func (ls *legState) sleep(ctx context.Context) error {
 
 // attempt runs one attempt StartAttempt counted. A panic in there, for which the
 // request handler answers, costs the Upstream neither the slot nor the connection
-// of the attempt, and leaves no span open: a Caller reads what a client and an
-// Upstream have written.
+// of the attempt, nor the Endpoint its health, and leaves no span open: a Caller reads
+// what a client and an Upstream have written.
 func (ls *legState) attempt(ctx context.Context, a *resilience.Attempt, shares bool) (next step, resp *snapshot.UpstreamResponse, err error) {
 	var end attemptEnd
 	returned := false
 	defer func() {
 		if !returned {
-			end.finish()
+			ls.broke(&end)
 		}
 	}()
 	if shares {
@@ -483,6 +515,16 @@ func (ls *legState) attempt(ctx context.Context, a *resilience.Attempt, shares b
 	}
 	returned = true
 	return next, resp, err
+}
+
+// broke ends the attempt that holds end after a panic. One in the round trip, or on a
+// goroutine that served it, leaves the connection with the leg.
+func (ls *legState) broke(end *attemptEnd) {
+	if end.conn == nil {
+		end.conn = ls.conn.Swap(nil)
+	}
+	ls.ha.Cancel()
+	end.finish()
 }
 
 // try is the attempt whose end is end: the bulkhead slot, the Endpoint pick,
@@ -549,26 +591,107 @@ func (ls *legState) slot(ctx context.Context, a *resilience.Attempt, end *attemp
 // send runs the attempt a, which has its slot, on the Endpoint ep that ch chose:
 // onUpstreamRequest and the round trip.
 func (ls *legState) send(ctx context.Context, a *resilience.Attempt, end *attemptEnd, ch balance.Choice, ep *epState) (step, *snapshot.UpstreamResponse, error) {
-	u, rt, m, rec, call := ls.u, ls.u.rt, ls.u.rt.m, end.rec, ls.t.Caller
+	rec, call, ask := end.rec, ls.t.Caller, ls.ws.open()
+	sctx, req, gen, err := ls.prepare(ctx, a, end, ep, ask)
+	switch {
+	case err != nil:
+		ls.leg.AbandonAttempt(resilience.GateNone)
+		return stepStop, nil, err
+	case gen != nil:
+		ls.leg.AbandonAttempt(resilience.GateNone)
+		return stepDone, ls.generated(ctx, gen, resilience.LegNotCounted), nil
+	}
+	if !ls.mirrored && ls.t.Step == "" && ls.o.Mirror != nil {
+		// The Route's mirrors copy what the first attempt of its upstreams
+		// leg sends, after the attempt's onUpstreamRequest Policies, never
+		// a retry (docs/architecture/09-traffic-management-and-resilience.md
+		// "Mirroring"); the sink never blocks on a mirror.
+		ls.mirrored = true
+		ls.o.Mirror.MirrorAttempt(req)
+	}
+	gc := end.gc
+	if gc != nil {
+		describeCall(end.span, req)
+		if gc.streamed && ls.hooks != nil {
+			// Its Policies see the client's messages from the first one on.
+			ls.hooks.Join(ls.fleg, end.span)
+		}
+	}
+	if call != nil {
+		// What goes out holds a credential, so no later Phase gets to see it:
+		// the leg keeps the request that the Policies made.
+		rctx := req.Context()
+		if req, err = call.Send(sctx, req); err != nil {
+			closeBody(ls.fleg.Request)
+			end.errType, _ = errcode.CodeOf(err)
+			end.finish()
+			ls.leg.AbandonAttempt(resilience.GateNone)
+			return stepStop, nil, err
+		}
+		if req.Context() != rctx {
+			req = req.WithContext(rctx) //nolint:contextcheck // rctx is a context derived from ctx by begin.
+		}
+	}
+	tracked := ls.launch(a, end, ch, ep)
+	if ls.hedgeable(a, gc, req) {
+		ls.hedgeLater(ctx, end)
+	}
+	resp, err := ls.roundTrip(sctx, end, gc, tracked, req)
+	resp, err = answered(rec, end.dl, ask, req, resp, err) //nolint:contextcheck,bodyclose // rec is a context derived from ctx by begin, and who gets resp below closes its body.
+	if r := ls.raced(); r != nil {
+		return ls.settle(ctx, sctx, r, a, resp, err, end, tracked, ep.identity)
+	}
+	if err != nil {
+		return ls.onError(ctx, rec, a, err, end, tracked, ep.identity)
+	}
+	return ls.onResponse(ctx, sctx, a, resp, end, tracked, ep.identity)
+}
+
+// launch counts the attempt a, which goes to ep now, where it loads the Upstream
+// until end ends, and reports whether the Endpoint's health follows it.
+func (ls *legState) launch(a *resilience.Attempt, end *attemptEnd, ch balance.Choice, ep *epState) (tracked bool) {
+	u, rt := ls.u, ls.u.rt
+	if a.Number > 1 {
+		u.metrics.Retries.Add(ls.o.Stripe, 1)
+	}
+	end.ep = ep
+	ep.inflight.Add(1)
+	end.pool = rt.poolFor(ep, ls.tls)
+	end.start = rt.m.clk.Now()
+	if j, ok := ls.view.health(ch.Index); ok {
+		tracked = ls.view.hv.Begin(&ls.ha, j, end.start)
+	}
+	if end.gc != nil {
+		end.gc.tracked = tracked
+	}
+	return tracked
+}
+
+// prepare makes the request of the attempt a to ep, with the handshake ask when it
+// begins with one, and runs onUpstreamRequest and the signing hook on it. sctx is the
+// context of the attempt's span. An attempt that does not go out is over: err says that
+// its body cannot be opened, and gen is the response of a Policy in the place of the
+// Upstream's.
+func (ls *legState) prepare(ctx context.Context, a *resilience.Attempt, end *attemptEnd, ep *epState, ask *handshake.Request) (sctx context.Context, req *http.Request, gen *filter.Response, err error) {
+	u, m, rec, call := ls.u, ls.u.rt.m, end.rec, ls.t.Caller
 	var (
 		body io.ReadCloser
 		cl   int64
-		err  error
+		span emit.Span
 	)
 	if call == nil {
 		if body, cl, err = ls.openBody(); err != nil {
 			// The body cannot be sent (a streamed body another reader took):
 			// the attempt does not run.
 			end.finish()
-			ls.leg.AbandonAttempt(resilience.GateNone)
-			return stepStop, nil, fmt.Errorf("upstream: open the request body: %w", err)
+			return nil, nil, nil, fmt.Errorf("upstream: open the request body: %w", err)
 		}
 	}
 	// This attempt runs: the response parked by the previous one is
 	// discarded.
 	ls.unpark()
 	number := ls.t.Attempts + a.Number
-	sctx, span := m.tracer.StartUpstream(rec, u.spanName, emit.UpstreamAttrs{Attempt: number, Endpoint: ep.identity, Step: ls.t.Step})
+	sctx, span = m.tracer.StartUpstream(rec, u.spanName, emit.UpstreamAttrs{Attempt: number, Endpoint: ep.identity, Step: ls.t.Step, Hedge: ls.race != nil})
 	end.span = span
 	if op := ls.o.Operation; op != nil {
 		op.Describe(span)
@@ -577,48 +700,41 @@ func (ls *legState) send(ctx context.Context, a *resilience.Attempt, end *attemp
 	var gc *grpcCall
 	if u.grpc {
 		gc = ls.newCall(rec, a, body)
-		end.gc = gc
+		ls.call, end.gc = gc, gc
 		rctx = transport.With(rctx, &gc.Call)
 	}
-	var req *http.Request
 	if call != nil {
-		req = call.Request(rctx, CallAttempt{Number: number, Span: span}) //nolint:contextcheck // rctx is a context derived from ctx by begin.
+		req = call.Request(rctx, CallAttempt{Number: number, Span: span})
 	} else {
 		end.out = m.getOut()
-		req = ls.newRequest(rctx, rec, end.out, ep, body, cl) //nolint:contextcheck // rctx and rec are contexts derived from ctx by begin.
+		req = ls.newRequest(rctx, rec, end.out, ep, body, cl)
 	}
-	m.tracer.Inject(sctx, ls.o.Trace, req.Header) //nolint:contextcheck // sctx is a context derived from ctx by begin.
-	ask := ls.ws.open()
+	m.tracer.Inject(sctx, ls.o.Trace, req.Header)
 	if ask != nil {
 		ask.Write(req.Header)
 	}
 	*ls.fleg = filter.Leg{Upstream: u.name, Step: ls.t.Step, Attempt: number, Endpoint: ep.identity, Request: req, Body: ls.ownBody(), MaxBodyBytes: ls.t.MaxBodyBytes}
-	var gen *filter.Response
 	if ls.hooks == nil {
 		if call != nil {
 			ls.hooks = call.Hooks(ctx)
 		} else if ls.o.Hooks != nil {
 			ls.hooks = ls.o.Hooks.BeginLeg(ctx, u.name, ls.t.Step)
 			if ls.t.Subscription {
-				gen = ls.hooks.Bodiless(sctx, ls.fleg) //nolint:contextcheck // sctx is a context derived from ctx by begin.
+				gen = ls.hooks.Bodiless(sctx, ls.fleg)
 			}
 		}
 	}
-	if ls.hooks != nil {
-		if gen == nil {
-			gen = ls.hooks.OnUpstreamRequest(sctx, ls.fleg) //nolint:contextcheck // sctx is a context derived from ctx by begin.
-		}
-		if gen != nil {
-			closeBody(req)
-			end.status = gen.Status
-			end.finish()
-			ls.leg.AbandonAttempt(resilience.GateNone)
-			return stepDone, ls.generated(ctx, gen, resilience.LegNotCounted), nil
-		}
+	if ls.hooks == nil {
+		return sctx, req, nil, nil
+	}
+	if gen == nil {
+		gen = ls.hooks.OnUpstreamRequest(sctx, ls.fleg)
+	}
+	if gen == nil {
 		if r := ls.fleg.Request; r != nil && r != req {
 			req = r
 			if req.Context() != rctx {
-				req = req.WithContext(rctx) //nolint:contextcheck // rctx is a context derived from ctx by begin.
+				req = req.WithContext(rctx)
 			}
 		}
 		if ask != nil {
@@ -635,62 +751,15 @@ func (ls *legState) send(ctx context.Context, a *resilience.Attempt, end *attemp
 			transport.AsSent(req)
 		}
 		ls.fleg.Request = req
-		if gen := ls.hooks.Sign(sctx, ls.fleg); gen != nil { //nolint:contextcheck // sctx is a context derived from ctx by begin.
-			closeBody(req)
-			end.status = gen.Status
-			end.finish()
-			ls.leg.AbandonAttempt(resilience.GateNone)
-			return stepDone, ls.generated(ctx, gen, resilience.LegNotCounted), nil
-		}
+		gen = ls.hooks.Sign(sctx, ls.fleg)
 	}
-	if !ls.mirrored && ls.t.Step == "" && ls.o.Mirror != nil {
-		// The Route's mirrors copy what the first attempt of its upstreams
-		// leg sends, after the attempt's onUpstreamRequest Policies, never
-		// a retry (docs/architecture/09-traffic-management-and-resilience.md
-		// "Mirroring"); the sink never blocks on a mirror.
-		ls.mirrored = true
-		ls.o.Mirror.MirrorAttempt(req)
+	if gen != nil {
+		closeBody(req)
+		end.status = gen.Status
+		end.finish()
+		return nil, nil, gen, nil
 	}
-	if gc != nil {
-		describeCall(span, req)
-		if gc.streamed && ls.hooks != nil {
-			// Its Policies see the client's messages from the first one on.
-			ls.hooks.Join(ls.fleg, span)
-		}
-	}
-	if call != nil {
-		// What goes out holds a credential, so no later Phase gets to see it:
-		// the leg keeps the request that the Policies made.
-		if req, err = call.Send(sctx, req); err != nil { //nolint:contextcheck // sctx is a context derived from ctx by begin.
-			closeBody(ls.fleg.Request)
-			end.errType, _ = errcode.CodeOf(err)
-			end.finish()
-			ls.leg.AbandonAttempt(resilience.GateNone)
-			return stepStop, nil, err
-		}
-		if req.Context() != rctx {
-			req = req.WithContext(rctx) //nolint:contextcheck // rctx is a context derived from ctx by begin.
-		}
-	}
-	if a.Number > 1 {
-		u.metrics.Retries.Add(ls.o.Stripe, 1)
-	}
-	end.ep = ep
-	ep.inflight.Add(1)
-	end.pool = rt.poolFor(ep, ls.tls)
-	end.start = m.clk.Now()
-	tracked := false
-	if j, ok := ls.view.health(ch.Index); ok {
-		tracked = ls.view.hv.Begin(&ls.ha, j, end.start)
-	}
-	if gc != nil {
-		gc.tracked = tracked
-	}
-	resp, err := ls.roundTrip(sctx, end, gc, tracked, req)                  //nolint:contextcheck // sctx is a context derived from ctx by begin.
-	if resp, err = answered(rec, end.dl, ask, req, resp, err); err != nil { //nolint:contextcheck // rec is a context derived from ctx by begin.
-		return ls.onError(ctx, rec, a, err, end, tracked, ep.identity)
-	}
-	return ls.onResponse(ctx, sctx, a, resp, end, tracked, ep.identity)
+	return sctx, req, nil, nil
 }
 
 // roundTrip sends req on the pool of the attempt end, whose call gc is when the
@@ -800,7 +869,7 @@ func (ls *legState) choose() (ch balance.Choice, ep *epState, ok bool) {
 	if tab == nil || set.Len() == 0 {
 		return balance.Choice{}, nil, false
 	}
-	ls.view = attemptView{tab: tab, hv: u.rt.tracker.View(ls.now()), tried: ls.tried, maxConns: u.res.Bulkhead.MaxConnections}
+	ls.view = attemptView{tab: tab, hv: u.rt.tracker.View(ls.now()), tried: ls.tried, maxConns: u.res.Bulkhead.MaxConnections, hedge: ls.race != nil}
 	src := u.rt.m.rand
 	var err error
 	if ls.random {
@@ -868,14 +937,28 @@ func (ls *legState) bodyBroken() bool {
 	return ok && b.Broken()
 }
 
-// onError handles an attempt that ended without response headers. An
-// attempt that was sent (it has an Endpoint) runs onUpstreamResponseHeaders
-// too, with no response and its error kind, on the leg's context (the
-// attempt's has ended) under the attempt's span, which ends after the
-// Phase: a Filter may ask for a retry, which retryOn then does not decide
-// (Provider Fallback), or fail closed, which ends the leg.
+// onError handles an attempt that ended without response headers: unless the
+// Upstream had no part in that (blameless), judgeError and retryOn decide.
 func (ls *legState) onError(ctx, actx context.Context, a *resilience.Attempt, err error, end *attemptEnd, tracked bool, endpoint string) (step, *snapshot.UpstreamResponse, error) {
-	u := ls.u
+	if ls.blameless(actx, err, end, tracked, endpoint) {
+		return stepStop, nil, nil
+	}
+	v, in, replace := ls.judgeError(ctx, actx, a, err, end, tracked, endpoint)
+	if replace != nil {
+		return stepDone, ls.replaced(ctx, replace), nil
+	}
+	sent := endpoint != ""
+	next := ls.next(in, v, sent)
+	if call := ls.t.Caller; call != nil && sent {
+		call.Done(next == stepRetry)
+		end.endSpan()
+	}
+	return next, nil, nil
+}
+
+// blameless ends an attempt that the Upstream had no part in the end of, and reports
+// whether it is one: nobody judges it, and no other one follows.
+func (ls *legState) blameless(actx context.Context, err error, end *attemptEnd, tracked bool, endpoint string) bool {
 	call := ls.t.Caller
 	if call == nil && ls.bodyOver(err) {
 		// The streamed client body passed limits.maxRequestBodyBytes while
@@ -888,7 +971,7 @@ func (ls *legState) onError(ctx, actx context.Context, a *resilience.Attempt, er
 		}
 		end.finish()
 		ls.over, ls.cause, ls.endpoint = true, err, endpoint
-		return stepStop, nil, nil
+		return true
 	}
 	if call == nil && ls.bodyBroken() {
 		// Reading the client body failed while the attempt sent it: the
@@ -900,23 +983,37 @@ func (ls *legState) onError(ctx, actx context.Context, a *resilience.Attempt, er
 		}
 		end.finish()
 		ls.broken, ls.cause, ls.endpoint = true, err, endpoint
-		return stepStop, nil, nil
+		return true
 	}
-	kind, cause := classify(actx, err)
-	end.errType = kind.String()
 	if resilience.Canceled(actx) || ls.waited && actx.Err() != nil {
 		// The client went away or a sibling step canceled the leg, or the Route
 		// deadline passed before the client of a streamed call gave the Upstream
 		// anything to answer: no Upstream failure, so no failureWhen, ejection,
 		// count or retry.
+		kind, _ := classify(actx, err)
+		end.errType = kind.String()
 		if tracked {
 			ls.ha.Cancel()
 		}
 		end.finish()
 		ls.canceled, ls.cause, ls.kind = true, err, resilience.KindTimeout
-		return stepStop, nil, nil
+		return true
 	}
-	v := ls.legVars(ls.t.Attempts+a.Number, nil, kind, endpoint)
+	return false
+}
+
+// judgeError ends an attempt that the Upstream gave no response headers, and has the
+// Endpoint's health and the Phases of the leg judge it. An attempt that was sent (it
+// has an Endpoint) runs onUpstreamResponseHeaders too, with no response and its error
+// kind, on the leg's context (the attempt's has ended) under the attempt's span, which
+// ends after the Phase: a Filter may ask for a retry, which retryOn then does not
+// decide (Provider Fallback), or fail closed, which ends the leg with replace. v is
+// what retryOn is asked over, and in the rest of what decides on a retry.
+func (ls *legState) judgeError(ctx, actx context.Context, a *resilience.Attempt, err error, end *attemptEnd, tracked bool, endpoint string) (v *expr.Vars, in resilience.RetryInput, replace *filter.Response) {
+	u, call := ls.u, ls.t.Caller
+	kind, cause := classify(actx, err)
+	end.errType = kind.String()
+	v = ls.legVars(ls.t.Attempts+a.Number, nil, kind, endpoint)
 	failed := ls.failureWhen(v)
 	if tracked {
 		ls.ha.End(ls.now(), health.Outcome{Failed: failed, Cause: cause, Passive: u.passive, Stripe: ls.o.Stripe})
@@ -935,24 +1032,21 @@ func (ls *legState) onError(ctx, actx context.Context, a *resilience.Attempt, er
 	if sent && call != nil {
 		call.Fail(kind, err)
 	}
-	in := resilience.RetryInput{Replayable: ls.replayable()}
+	in = resilience.RetryInput{Replayable: ls.replayable()}
 	if headersPhase {
 		ls.fleg.Response, ls.fleg.ErrorKind = nil, kind.String()
-		retry, replace := ls.hooks.OnUpstreamResponseHeaders(u.rt.m.tracer.ContextWithSpan(ctx, end.span), ls.fleg)
+		in.FilterRetry, replace = ls.hooks.OnUpstreamResponseHeaders(u.rt.m.tracer.ContextWithSpan(ctx, end.span), ls.fleg)
 		if call == nil || replace != nil {
 			end.endSpan()
 		}
-		if replace != nil {
-			return stepDone, ls.generated(ctx, replace, ls.breakerResult(ls.leg.Outcome(false, kind))), nil
-		}
-		in.FilterRetry = retry
 	}
-	next := ls.next(in, v, sent)
-	if call != nil && sent {
-		call.Done(next == stepRetry)
-		end.endSpan()
-	}
-	return next, nil, nil
+	return v, in, replace
+}
+
+// replaced ends the leg with the response of a failed onUpstreamResponseHeaders Phase
+// (502 RZ-RT-012), which is final: no retry. The breaker counts the attempt all the same.
+func (ls *legState) replaced(ctx context.Context, replace *filter.Response) *snapshot.UpstreamResponse {
+	return ls.generated(ctx, replace, ls.breakerResult(ls.leg.Outcome(ls.responded, ls.kind)))
 }
 
 // next decides what follows an attempt whose activation is v. retryOn is not
@@ -983,6 +1077,28 @@ func (ls *legState) breakerResult(o resilience.Outcome) resilience.LegResult {
 // onResponse handles an attempt that got response headers in time
 // (answered).
 func (ls *legState) onResponse(ctx, sctx context.Context, a *resilience.Attempt, resp *http.Response, end *attemptEnd, tracked bool, endpoint string) (step, *snapshot.UpstreamResponse, error) {
+	v, in, replace := ls.judgeResponse(sctx, a, resp, end, tracked, endpoint)
+	if replace != nil {
+		return stepDone, ls.replaced(ctx, replace), nil
+	}
+	if ls.dialing != nil {
+		return ls.onAnswer(ctx, resp, end, v, in)
+	}
+	next := ls.next(in, v, true)
+	if call := ls.t.Caller; call != nil {
+		if !call.Done(next == stepRetry) {
+			end.finish()
+			return next, nil, nil
+		}
+		return stepDone, ls.final(ctx, resp, end.hand()), nil
+	}
+	return ls.respond(ctx, resp, end, next)
+}
+
+// judgeResponse has the Endpoint's health and the Phases of the leg judge the response
+// resp of an attempt. v and in are as in judgeError; with replace, the response of a
+// failed Phase, the attempt is over.
+func (ls *legState) judgeResponse(sctx context.Context, a *resilience.Attempt, resp *http.Response, end *attemptEnd, tracked bool, endpoint string) (v *expr.Vars, in resilience.RetryInput, replace *filter.Response) {
 	u := ls.u
 	now := ls.now()
 	if tracked {
@@ -1001,7 +1117,7 @@ func (ls *legState) onResponse(ctx, sctx context.Context, a *resilience.Attempt,
 		describeStatus(end.span, resp.Header)
 		describeStatus(end.span, resp.Trailer)
 	}
-	v := ls.legVars(ls.t.Attempts+a.Number, resp, resilience.KindNone, endpoint)
+	v = ls.legVars(ls.t.Attempts+a.Number, resp, resilience.KindNone, endpoint)
 	failed := ls.failureWhen(v)
 	if tracked {
 		ls.ha.End(now, health.Outcome{Failed: failed, Passive: u.passive, Stripe: ls.o.Stripe})
@@ -1009,32 +1125,22 @@ func (ls *legState) onResponse(ctx, sctx context.Context, a *resilience.Attempt,
 	u.metrics.Attempts.Inc(ls.o.Stripe, resp.StatusCode, emit.ErrNone)
 	ls.endpoint, ls.kind, ls.failed, ls.responded, ls.cause = endpoint, resilience.KindNone, failed, true, nil
 	ls.fleg.Response = resp
-	var filterRetry bool
-	var replace *filter.Response
+	filterRetry := false
 	if ls.hooks != nil {
 		filterRetry, replace = ls.hooks.OnUpstreamResponseHeaders(sctx, ls.fleg)
 	}
 	if replace != nil {
-		// A failed response Phase replaced the response (502 RZ-RT-012):
-		// final, no retry.
 		_ = resp.Body.Close()
 		end.finish()
 		end.recycle()
-		result := resilience.BreakerResult(failed, ls.leg.Outcome(true, resilience.KindNone), 0, 0)
-		return stepDone, ls.generated(ctx, replace, result), nil
+		return v, in, replace
 	}
-	in := resilience.RetryInput{FilterRetry: filterRetry, Replayable: ls.replayable(), RetryAfter: resp.Header.Get("Retry-After")}
-	if ls.dialing != nil {
-		return ls.onAnswer(ctx, resp, end, v, in)
-	}
-	next := ls.next(in, v, true)
-	if call := ls.t.Caller; call != nil {
-		if !call.Done(next == stepRetry) {
-			end.finish()
-			return next, nil, nil
-		}
-		return stepDone, ls.final(ctx, resp, end.hand()), nil
-	}
+	return v, resilience.RetryInput{FilterRetry: filterRetry, Replayable: ls.replayable(), RetryAfter: resp.Header.Get("Retry-After")}, nil
+}
+
+// respond goes on with resp, the response of the attempt end, as next says: it is the
+// leg's, or that of a retry which has not run yet.
+func (ls *legState) respond(ctx context.Context, resp *http.Response, end *attemptEnd, next step) (step, *snapshot.UpstreamResponse, error) {
 	if next == stepRetry {
 		// The slot and the in-flight count go now; the body is drained
 		// once the retry attempt runs, or returned if it cannot start.
@@ -1239,37 +1345,40 @@ func (ls *legState) endHooks(ctx context.Context) {
 	ls.hooks = nil
 }
 
-// unpark drains and closes the parked response: up to
-// resilience.RetryDrainBytes of its body, within the leg deadline, so an
-// HTTP/1.1 connection can be reused. That of a 101 cannot, and is closed at
-// once.
+// unpark discards the parked response.
 func (ls *legState) unpark() {
-	p := &ls.park
-	if p.resp == nil {
-		return
+	if p := &ls.park; p.resp != nil {
+		ls.discard(p.resp, &p.end, ls.leg.Deadline())
+		ls.park = parked{}
 	}
-	if _, ok := p.resp.Body.(*switchedBody); !ok {
-		ls.drain(p)
-	}
-	_ = p.resp.Body.Close()
-	p.end.finish()
-	p.end.recycle()
-	ls.park = parked{}
 }
 
-// drain reads the body of the parked response p, within the leg deadline.
-func (ls *legState) drain(p *parked) {
+// discard drains and closes resp, which nobody gets, and ends its attempt, end: up to
+// resilience.RetryDrainBytes of its body, by the leg deadline, so an HTTP/1.1
+// connection can be reused. That of a 101 cannot, and is closed at once.
+func (ls *legState) discard(resp *http.Response, end *attemptEnd, deadline time.Time) {
+	if _, ok := resp.Body.(*switchedBody); !ok {
+		ls.drain(resp.Body, end.dl, deadline)
+	}
+	_ = resp.Body.Close()
+	end.finish()
+	end.recycle()
+}
+
+// drain reads what it may of body, the response body of the attempt that dl ends, by
+// deadline.
+func (ls *legState) drain(body io.Reader, dl *resilience.Deadline, deadline time.Time) {
 	clk := ls.u.rt.m.clk
 	var t clock.Timer
-	if d := ls.leg.Deadline(); !d.IsZero() && p.end.dl != nil {
-		t = clk.AfterFuncAt(d, p.end.dl.Cancel)
+	if !deadline.IsZero() && dl != nil {
+		t = clk.AfterFuncAt(deadline, dl.Cancel)
 	}
 	// The drain reads the Upstream: out of gateway-added time.
 	ex := ls.o.Excluder
 	if ex != nil {
 		ex.Enter(clk.Now())
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(p.resp.Body, resilience.RetryDrainBytes))
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, resilience.RetryDrainBytes))
 	if ex != nil {
 		ex.Leave(clk.Now())
 	}
@@ -1324,16 +1433,6 @@ func (ls *legState) failureWhen(v *expr.Vars) bool {
 		ls.u.metrics.CELErrors[emit.CELFailureWhen].Add(ls.o.Stripe, 1)
 	}
 	return failed
-}
-
-// retryOn evaluates retries.retryOn; a runtime error means no retry and
-// counts in ruralz_upstream_cel_errors_total.
-func (ls *legState) retryOn(v *expr.Vars) bool {
-	ok, err := resilience.EvalRetryOn(ls.u.res.Retry.RetryOn, v)
-	if err != nil {
-		ls.u.metrics.CELErrors[emit.CELRetryOn].Add(ls.o.Stripe, 1)
-	}
-	return ok
 }
 
 // now reads the clock.
@@ -1472,15 +1571,23 @@ func (e *attemptEnd) part() {
 	bye.After(held.leave)
 }
 
-// leave ends all of the attempt but its span: release, the connection's count,
-// the attempt duration (connect to last byte) and the attempt context. The goodbye of
-// the Upstream keeps what loads that (part).
+// leave ends all of the attempt but its span: release, the connection's count, the
+// attempt context and the pool, and then the attempt duration (connect to last byte).
+// The goodbye of the Upstream keeps what loads that (part).
 func (e *attemptEnd) leave() {
 	e.part()
 	e.release()
 	if e.conn != nil {
 		e.conn.end()
 		e.conn = nil
+	}
+	if e.dl != nil {
+		e.dl.Cancel()
+		e.dl = nil
+	}
+	if e.pool != nil {
+		e.pool.done()
+		e.pool = nil
 	}
 	if !e.start.IsZero() {
 		now := e.rt.m.clk.Now()
@@ -1491,14 +1598,6 @@ func (e *attemptEnd) leave() {
 			e.metrics.AttemptDuration.Record(e.stripe, d)
 		}
 		e.start = time.Time{}
-	}
-	if e.dl != nil {
-		e.dl.Cancel()
-		e.dl = nil
-	}
-	if e.pool != nil {
-		e.pool.done()
-		e.pool = nil
 	}
 }
 

@@ -16,10 +16,12 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ravindu-rev/ruralz/internal/brokermsg"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // Format marks a case file.
@@ -35,8 +37,10 @@ type caseFile struct {
 // testCase is one exchange with the target and what is expected of it.
 type testCase struct {
 	name string
-	// protocol is what the case speaks, and repeat how many times it runs.
+	// protocol is what the case speaks, and repeat how many times it runs. pos
+	// is where the case says its protocol, or where a case starts that does not.
 	protocol protocol
+	pos      tree.Pos
 	repeat   int
 	// tls is how the case uses TLS; nil without it.
 	tls *tlsFiles
@@ -69,6 +73,12 @@ type request struct {
 	descriptors *localFile
 	// subprotocols are those a WebSocket case offers, in this order.
 	subprotocols []string
+	// topic is the topic or subject to which an mqtt or a message case sends its
+	// message. device is what the first says besides, and message what the second
+	// does.
+	topic   string
+	device  deviceRequest
+	message messageRequest
 }
 
 // localFile is a {file: PATH} value: a path inside the case file's
@@ -81,8 +91,9 @@ type localFile struct {
 	text string
 }
 
-// header is a header field, or a trailer of a gRPC response: its value is
-// literal or, in a request, the content of file.
+// header is a header field, a header of a message or a trailer of a gRPC
+// response, or another value of a request that may come from a file: it is literal
+// or, in a request, the content of file.
 type header struct {
 	name, value string
 	file        *localFile
@@ -133,6 +144,10 @@ type expect struct {
 	// closeCode is the code with which the target closes a session after its
 	// last step; 0 has the case close it.
 	closeCode int
+	// device is what an mqtt case expects of its listener, and message what a
+	// message case expects to become of its message.
+	device  deviceExpect
+	message messageExpect
 }
 
 // event is what is expected of one event of a stream: nil fields are
@@ -352,13 +367,16 @@ func (d decoder) testCase(n *tree.Node) *testCase {
 		d.fail(n.Pos, "a case must be an object")
 		return nil
 	}
-	c := &testCase{repeat: 1}
+	c := &testCase{repeat: 1, pos: n.Pos}
 	// The protocol comes first: it decides what the other members hold,
 	// wherever it stands among them. Without a protocol the build knows,
 	// nothing says what they may hold.
 	var known bool
 	if c.protocol, known = d.protocol(n); !known {
 		return nil
+	}
+	if v, ok := n.Get("protocol"); ok {
+		c.pos = v.Pos
 	}
 	for _, m := range n.Members {
 		if item := memberItems()[m.Key]; !d.serves(item) && m.Key != "protocol" {
@@ -371,7 +389,8 @@ func (d decoder) testCase(n *tree.Node) *testCase {
 		case m.Key == "protocol":
 		case m.Key == "repeat":
 			c.repeat, _ = d.integer(m, 1, maxRepeat)
-		case m.Key == "tls":
+		case m.Key == "tls" && c.protocol != protocolMessage:
+			// Nothing connects for a message of an event source.
 			c.tls = d.tls(m.Value)
 		case m.Key == "request":
 			d.request(m.Value, c.protocol, &c.req)
@@ -389,8 +408,13 @@ func (d decoder) testCase(n *tree.Node) *testCase {
 		d.require(n, "expect")
 	}
 	c.exp.defaults(c.protocol)
-	if c.protocol == protocolWebSocket && c.exp.status != http.StatusSwitchingProtocols && (c.steps != nil || c.exp.closeCode != 0) {
+	switch {
+	case c.protocol == protocolWebSocket && c.exp.status != http.StatusSwitchingProtocols && (c.steps != nil || c.exp.closeCode != 0):
 		d.fail(n.Pos, "steps and closeCode need an open session, whose status is 101")
+	case c.protocol == protocolMQTT:
+		d.device(n, c)
+	case c.protocol == protocolMessage:
+		d.message(n, c)
 	}
 	return c
 }
@@ -412,7 +436,7 @@ func (d decoder) protocol(n *tree.Node) (protocol, bool) {
 	case !d.serves(member):
 		d.fail(v.Pos, "protocol is %s", member.Tag())
 	case !known:
-		d.fail(v.Pos, "protocol must be http, sse, grpc or websocket")
+		d.fail(v.Pos, "protocol must be %s", joinWords(servedNames(protocols(), d.serves), "or"))
 	}
 	return p, known
 }
@@ -465,8 +489,12 @@ func (d decoder) request(n *tree.Node, p protocol, r *request) {
 		case "path":
 			r.path = d.path(m, p)
 		case "headers":
-			r.headers = d.headers(m.Value, "header", true)
-			d.handshake(m.Value, p)
+			if p.web() {
+				r.headers = d.headers(m.Value, "header", true)
+				d.handshake(m.Value, p)
+				continue
+			}
+			r.headers = d.messageHeaders(m.Value, p)
 		case "body":
 			v := d.str(m, false)
 			r.body = &v
@@ -478,15 +506,29 @@ func (d decoder) request(n *tree.Node, p protocol, r *request) {
 			r.descriptors = d.local(m.Value, m.Key, "{file: PATH}")
 		case "subprotocols":
 			r.subprotocols = d.subprotocols(m.Value)
+		case "topic":
+			r.topic = d.str(m, true)
 		default:
-			d.refuse(m, requestMembers(), p)
+			switch {
+			case p == protocolMQTT && d.deviceRequest(m, &r.device):
+			case p == protocolMessage && d.messageRequest(m, &r.message):
+			default:
+				d.refuse(m, requestMembers(), p)
+			}
 		}
 	}
 	if p == protocolHTTP || p == protocolSSE {
 		d.require(n, "method")
 	}
-	d.require(n, "path")
-	if r.body != nil && r.hasJSON {
+	if p.web() {
+		d.require(n, "path")
+	} else {
+		d.require(n, "topic")
+	}
+	switch {
+	case r.message.null && (r.body != nil || r.hasJSON):
+		d.fail(n.Pos, "a request holds at most one of body, json and null")
+	case r.body != nil && r.hasJSON:
 		d.fail(n.Pos, "a request holds at most one of body and json")
 	}
 }
@@ -649,7 +691,12 @@ func (d decoder) expect(n *tree.Node, p protocol, e *expect) {
 		case "closeCode":
 			e.closeCode, _ = d.integer(m, minCloseCode, maxCloseCode)
 		default:
-			d.refuse(m, expectMembers(), p)
+			switch {
+			case p == protocolMQTT && d.deviceExpect(m, &e.device):
+			case p == protocolMessage && d.messageExpect(m, &e.message):
+			default:
+				d.refuse(m, expectMembers(), p)
+			}
 		}
 	}
 }
@@ -676,7 +723,7 @@ func (e *expect) defaults(p protocol) {
 			e.status = http.StatusOK
 		case protocolWebSocket:
 			e.status = http.StatusSwitchingProtocols
-		case protocolHTTP:
+		case protocolHTTP, protocolMQTT, protocolMessage:
 		}
 	}
 	if p == protocolGRPC && e.grpcStatus == nil && e.status == http.StatusOK {
@@ -739,18 +786,87 @@ func (d decoder) headers(n *tree.Node, kind string, files bool) []header {
 			d.fail(m.KeyPos, "%s name %q is not a field-name token", kind, m.Key)
 			continue
 		}
-		switch v := m.Value; {
-		case v.Kind == tree.KindString:
-			out = append(out, header{name: m.Key, value: v.Text})
+		what := kind + " " + strconv.Quote(m.Key)
+		switch {
 		case files:
-			if f := d.local(v, kind+" "+strconv.Quote(m.Key), "a string or {file: PATH}"); f != nil {
-				out = append(out, header{name: m.Key, file: f})
+			if h := d.value(m, what); h != nil {
+				out = append(out, *h)
 			}
+		case m.Value.Kind == tree.KindString:
+			out = append(out, header{name: m.Key, value: m.Value.Text})
 		default:
-			d.fail(v.Pos, "%s %q must be a string", kind, m.Key)
+			d.fail(m.Value.Pos, "%s must be a string", what)
 		}
 	}
 	return out
+}
+
+// value decodes the member m, which messages call what, a string or {file: PATH}; nil
+// for anything else.
+func (d decoder) value(m tree.Member, what string) *header {
+	if m.Value.Kind == tree.KindString {
+		return &header{name: m.Key, value: m.Value.Text}
+	}
+	f := d.local(m.Value, what, "a string or {file: PATH}")
+	if f == nil {
+		return nil
+	}
+	return &header{name: m.Key, file: f}
+}
+
+// messageHeaders decodes the headers of the message that a case of p sends. What they may
+// hold is up to the protocol of the message: that of a device is known here, and that of a
+// message case once the Bundle is there (readable).
+func (d decoder) messageHeaders(n *tree.Node, p protocol) []header {
+	if n.Kind != tree.KindMap {
+		d.fail(n.Pos, "headers must be an object")
+		return nil
+	}
+	out := make([]header, 0, len(n.Members))
+	for _, m := range n.Members {
+		if h := d.value(m, "header "+strconv.Quote(m.Key)); h != nil {
+			out = append(out, *h)
+		}
+	}
+	if p == protocolMQTT {
+		d.carried(n, v1alpha1.UpstreamProtocolMQTT)
+	}
+	return out
+}
+
+// contentType is the header that says what the value of a message is. MQTT 5 has it as the
+// property Content Type, of which a message has one.
+const contentType = "content-type"
+
+// carried reports the headers of n, an object, that no message of protocol can have.
+func (d decoder) carried(n *tree.Node, protocol v1alpha1.UpstreamProtocol) {
+	typed := false
+	for _, m := range n.Members {
+		if err := brokermsg.CheckHeader(protocol, m.Key, ""); err != nil {
+			d.fail(m.KeyPos, "the name of header %q: %v", m.Key, err)
+			continue
+		}
+		if protocol == v1alpha1.UpstreamProtocolMQTT && strings.EqualFold(m.Key, contentType) {
+			if typed {
+				d.fail(m.KeyPos, "header %q: a message has one Content Type", m.Key)
+			}
+			typed = true
+		}
+		if m.Value.Kind != tree.KindString {
+			continue
+		}
+		if err := brokermsg.CheckHeader(protocol, m.Key, m.Value.Text); err != nil {
+			d.fail(m.Value.Pos, "header %q: %v", m.Key, err)
+		}
+	}
+}
+
+// place returns where the object n has the member name, or where n is without it.
+func place(n *tree.Node, name string) tree.Pos {
+	if v, ok := n.Get(name); ok {
+		return v.Pos
+	}
+	return n.Pos
 }
 
 // token reports an RFC 9110 token, the form of a method and a field name.

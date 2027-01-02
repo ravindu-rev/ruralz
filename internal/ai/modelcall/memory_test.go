@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -82,7 +83,29 @@ func messages(tb testing.TB) []message {
 		{"a stream of many runs", stream, sse, runs.String()},
 		{"a stream of strings with paths", calling, sse, pathed(strewn...).body(tb)},
 		{"a stream with texts that are no pieces", stream, sse, strings.Repeat(`data: {"choices":[],"added":["`+escaped+`",`+strings.Repeat(" ", 1<<10)+"\ndata: 1]}\n\n", 150)},
+		{"a stream of InvokeModel", invoked().request, events, invoked(slices.Repeat([]string{long}, 150)...).body(tb)},
+		{"a stream of InvokeModel with one long piece", invoked().request, events, invoked(strings.Repeat(escaped, 10<<10)).body(tb)},
 	}
+}
+
+// invoked is a streamed answer of InvokeModel, whose text comes in the pieces, which are
+// the insides of JSON strings.
+func invoked(pieces ...string) streamed {
+	s := streams()[len(streams())-1]
+	payloads := []string{
+		`{"type":"message_start","message":{"id":"m1","type":"message","role":"assistant","model":"m","content":[],"stop_reason":null,"usage":{"input_tokens":1,"output_tokens":1}}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+	}
+	for _, piece := range pieces {
+		payloads = append(payloads, `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"`+piece+`"}}`)
+	}
+	s.frames = chunks(append(
+		payloads,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":9}}`,
+		`{"type":"message_stop"}`,
+	))
+	return s
 }
 
 // exchange returns the Exchange with the message, all of whose body is on the budget.
@@ -272,6 +295,81 @@ func TestLetGo(t *testing.T) {
 		})
 	}
 	modelcalltest.Aggregate(map[string]modelcall.Share{"a": {}}, "a").LetGo(nil, false)
+}
+
+// replaced is a message that calls at when another body is about to take the place of its
+// own.
+type replaced struct {
+	filter.Message
+	at func()
+}
+
+// SetReservedBody implements filter.Message.
+func (m replaced) SetReservedBody(ctx context.Context, b []byte, held int64) error {
+	m.at()
+	return m.Message.SetReservedBody(ctx, b, held)
+}
+
+// replacing is an Exchange with such a message.
+type replacing struct {
+	*modelcalltest.Exchange
+	m replaced
+}
+
+// Message implements filter.Exchange.
+func (x replacing) Message() filter.Message { return x.m }
+
+// TestApplyLetsGo: the data plane gives the memory back of what a message reads as before
+// another body takes its place, so Texts.Apply, which has made that body, holds nothing of
+// it any more by then.
+func TestApplyLetsGo(t *testing.T) {
+	if modelcall.RaceEnabled {
+		t.Skip("small allocations take more under the race detector")
+	}
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	with := []byte("[X]")
+	for _, m := range messages(t) {
+		t.Run(m.name, func(t *testing.T) {
+			x := m.exchange(t, m.body)
+			x.Calls.LetGo(x, false)
+			x.Calls.LetGo(x, true)
+			before, heap, asked := x.Budget.Reserved, allocs.Watch(), 0
+			y := replacing{x, replaced{x.Msg, func() {
+				asked++
+				x.Calls.LetGo(x, m.contentType != "")
+				heap.Measure(x.Budget.Reserved - before)
+			}}}
+			var texts *modelcall.Texts
+			if m.contentType == "" {
+				r, err := x.Call.Request(t.Context(), y)
+				if err != nil {
+					t.Fatal(err)
+				}
+				texts = r.Texts()
+			} else {
+				a, err := x.Call.Answer(t.Context(), y)
+				if err != nil {
+					t.Fatal(err)
+				}
+				texts = a.Texts()
+			}
+			defer texts.Drop()
+			for text := range texts.All() {
+				if bytes.Contains(text.Bytes(), []byte("secret")) {
+					text.Set(with)
+				}
+			}
+			if err := texts.Apply(t.Context(), y); err != nil || asked != 1 {
+				t.Fatalf("Apply() = %v, which puts %d bodies in", err, asked)
+			}
+			if over := heap.Over; over > 4<<10 {
+				t.Errorf("the heap is %d bytes above what is reserved as the new body takes its place", over)
+			}
+			if all := m.all(t, x); bytes.Contains(all, []byte("secret")) || !bytes.Contains(all, with) {
+				t.Errorf("the message reads as %.200q behind that", all)
+			}
+		})
+	}
 }
 
 // TestChunkMemory: what the Policies of onChunk have made of an event, the pieces that

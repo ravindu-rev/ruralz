@@ -1,0 +1,13 @@
+# Copyright 2027 Revington
+# SPDX-License-Identifier: Apache-2.0
+#
+# The Rust toolchain of the filters, that of the Rust PDK
+# (docs/engineering/01-tech-stack-and-libraries.md "CI tooling"), with the
+# target that the SDK of the ABI names beside the Rust PDK's: rustup installs
+# both on first use.
+
+[toolchain]
+channel = "1.100.1"
+targets = ["wasm32-unknown-unknown", "wasm32-wasip1"]
+components = ["rustfmt", "clippy"]
+profile = "minimal"

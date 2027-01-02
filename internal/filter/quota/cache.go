@@ -37,8 +37,8 @@ var ErrCacheSize = errors.New("quota: denial cache too small for its shards")
 
 // entry is one cached denial, 64 bytes: the key digest and a tag over
 // the Consumer quota's name, window and limit identify it; units is what
-// the window had left, end the window's end and expires when the entry
-// stops answering (Unix ns).
+// the window had left, end when the window ends and expires when the entry
+// stops answering, both by the Node's clock (Unix ns).
 type entry struct {
 	digest  statestore.Digest
 	tag     uint64

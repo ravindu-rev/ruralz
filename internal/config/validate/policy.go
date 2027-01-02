@@ -68,8 +68,8 @@ func (u *unit) policy(ctx context.Context) {
 }
 
 // check runs the injected offline check of the Policy type t on the unit's
-// resource: a Policy of the type, or an AIProvider whose credentials share
-// its fields.
+// resource: a Policy of the type, or an AIProvider or an Upstream whose
+// credentials share its fields.
 func (u *unit) check(t v1alpha1.PolicyType) {
 	check := u.v.checks[t]
 	if check == nil {

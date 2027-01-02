@@ -64,11 +64,35 @@ func TestClassifyMPLText(t *testing.T) {
 	}
 }
 
+// eplDefinitions is the opening and the Secondary License definition of the
+// EPL-2.0 text as paho.golang ships it in LICENSE, its notice that offers the
+// EDL-1.0 as well included.
+const eplDefinitions = "Eclipse Public License - v 2.0 (EPL-2.0)\n\nThis program and the accompanying materials\n" +
+	"are made available under the terms of the Eclipse Public License v2.0\nand Eclipse Distribution License v1.0 which accompany this distribution.\n\n" +
+	"1. DEFINITIONS\n\n\"Secondary License\" means either the GNU General Public License,\n" +
+	"Version 2.0, or any later versions of that license, including any\nexceptions or additional permissions as identified by the initial\nContributor.\n"
+
+// TestClassifyEPLText: an EPL-2.0 text, whose Secondary License definition
+// names the GNU GPL, classifies as EPL, and a GNU license text in the same file
+// still fails.
+func TestClassifyEPLText(t *testing.T) {
+	if got := classify(eplDefinitions); got != "EPL" {
+		t.Errorf("classify(the EPL-2.0 text) = %s, want EPL", got)
+	}
+	if got := classify(eplDefinitions + "\nGNU GENERAL PUBLIC LICENSE\nVersion 2, June 1991\n"); got != "GPL" {
+		t.Errorf("classify(EPL-2.0 beside a GPL text) = %s, want GPL", got)
+	}
+	if got := classify("The GNU General Public License, Version 2.0, or any later versions of that license"); got != "GPL" {
+		t.Errorf("classify(a GNU text quoting the clause without EPL) = %s, want GPL", got)
+	}
+}
+
 func TestLegalKind(t *testing.T) {
 	cases := map[string]string{
 		"LICENSE": kindLicense, "license.txt": kindLicense, "LICENSE-APACHE": kindLicense, "LICENCE": kindLicense, //nolint:misspell // LICENCE is a real file name spelling.
 		"COPYING": kindLicense, "UNLICENSE": kindLicense, "PATENTS": kindPatents, "NOTICE": kindNotice,
 		"NOTICE.txt": kindNotice, "README.md": "", "go.mod": "", "licenses.go": kindLicense,
+		"epl-v20": kindLicense, "edl-v10": kindLicense, "EPL-v20.html": kindLicense, "epl.go": "",
 	}
 	for name, want := range cases {
 		if got := legalKind(name); got != want {
@@ -153,7 +177,7 @@ func TestAnalyze(t *testing.T) {
 		"example.com/dual":                    append(lic(mitText), legalText{Rel: "LICENSE-GPL", Kind: kindLicense, Text: gplText}),
 		"example.com/mpl":                     lic(mplText),
 		"github.com/hashicorp/raft":           lic(mplText),
-		"github.com/eclipse/paho.golang":      {{Rel: "LICENSE", Kind: kindLicense, Text: "Eclipse Distribution License"}, {Rel: "epl-v20", Kind: kindLicense, Text: "Eclipse Public License"}},
+		"github.com/eclipse/paho.golang":      {{Rel: "LICENSE", Kind: kindLicense, Text: eplDefinitions}, {Rel: "edl-v10", Kind: kindLicense, Text: "Eclipse Distribution License"}},
 		"github.com/gorilla/websocket":        lic("Redistribution and use in source and binary forms"),
 		"example.com/crypto":                  lic(mitText),
 		"golang.org/x/crypto":                 lic(bsdText),
@@ -341,8 +365,26 @@ func TestAnalyzeAWSDenylist(t *testing.T) {
 	}
 }
 
-// TestAnalyzeChartHelper: the Helm chart's helper links no Raft, no jwx and
-// no AWS SDK, at any major version or as a module below them, and links
+// TestAnalyzeControlStoreDrivers: ruralzd links none of the libraries of the
+// Control Store's drivers, which ruralz-control, and ruralz for its restore,
+// link freely.
+func TestAnalyzeControlStoreDrivers(t *testing.T) {
+	for _, module := range []string{"github.com/hashicorp/raft", "github.com/hashicorp/raft-boltdb/v2", "github.com/jackc/pgx/v5"} {
+		for _, binary := range []string{"ruralzd", "ruralz-control", "ruralz"} {
+			got, err := analyze(target{binary, "linux", "amd64"}, []goPackage{pkg(module, mod(module, "v9.0.0"))}, fakeFS(map[string][]legalText{module: lic(mitText)}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			refused := slices.ContainsFunc(got.findings, func(f string) bool { return strings.Contains(f, module+": ruralzd never links Raft or pgx") })
+			if want := binary == "ruralzd"; refused != want || !want && len(got.findings) != 0 {
+				t.Errorf("%s that links %s: findings = %q, want it refused: %v", binary, module, got.findings, want)
+			}
+		}
+	}
+}
+
+// TestAnalyzeChartHelper: the Helm chart's helper links no Raft, no pgx, no jwx
+// and no AWS SDK, at any major version or as a module below them, and links
 // client-go freely.
 func TestAnalyzeChartHelper(t *testing.T) {
 	kube := target{"ruralz-control-kube", "linux", "arm64"}
@@ -352,6 +394,7 @@ func TestAnalyzeChartHelper(t *testing.T) {
 	}{
 		{"github.com/hashicorp/raft", true},
 		{"github.com/hashicorp/raft-boltdb/v2", true},
+		{"github.com/jackc/pgx/v5", true},
 		{"github.com/lestrrat-go/jwx/v4", true},
 		{"github.com/aws/aws-sdk-go-v2/service/kms", true},
 		{"github.com/aws/smithy-go", true},
@@ -564,7 +607,10 @@ func TestAnalyzeTestSupport(t *testing.T) {
 	read := fakeFS(map[string][]legalText{
 		"github.com/testcontainers/testcontainers-go":               lic(mitText),
 		"github.com/testcontainers/testcontainers-go/modules/redis": lic(mitText),
-		"go.yaml.in/yaml/v3": lic(mitText),
+		"github.com/nats-io/nats-server/v2":                         lic(mitText),
+		"github.com/nats-io/jwt/v2":                                 lic(mitText),
+		"github.com/nats-io/nats.go":                                lic(mitText),
+		"go.yaml.in/yaml/v3":                                        lic(mitText),
 	})
 	// go.yaml.in/yaml/v3 ships: cel-go's common/env links it into both
 	// binaries (docs/engineering/01-tech-stack-and-libraries.md).
@@ -579,9 +625,12 @@ func TestAnalyzeTestSupport(t *testing.T) {
 		{ImportPath: "net/http/httptest", Standard: true},
 		pkg("github.com/testcontainers/testcontainers-go", mod("github.com/testcontainers/testcontainers-go", "v0.44.0")),
 		pkg("github.com/testcontainers/testcontainers-go/modules/redis", mod("github.com/testcontainers/testcontainers-go/modules/redis", "v0.44.0")),
+		pkg("github.com/nats-io/nats-server/v2/server", mod("github.com/nats-io/nats-server/v2", "v2.15.4")),
+		pkg("github.com/nats-io/jwt/v2", mod("github.com/nats-io/jwt/v2", "v2.9.1")),
 	}
 	allowed := []goPackage{
 		pkg("go.yaml.in/yaml/v3", mod("go.yaml.in/yaml/v3", "v3.0.5")),
+		pkg("github.com/nats-io/nats.go", mod("github.com/nats-io/nats.go", "v1.56.0")),
 		inMain("internal/cli/test"),
 		inMain("internal/signing/attest"),
 		inMain("internal/testdata"),
@@ -665,6 +714,7 @@ func TestTestingLinkedThroughItsLinkers(t *testing.T) {
 func TestXCryptoLinkedForExceptions(t *testing.T) {
 	read := fakeFS(map[string][]legalText{
 		"github.com/youmark/pkcs8":     lic(mitText),
+		"github.com/nats-io/nkeys":     lic("Apache License Version 2.0"),
 		"golang.org/x/crypto":          lic(bsdText),
 		"example.com/other":            lic(mitText),
 		"github.com/sigstore/sigstore": lic("Apache License Version 2.0"),
@@ -679,6 +729,8 @@ func TestXCryptoLinkedForExceptions(t *testing.T) {
 	other := pkg("example.com/other", mod("example.com/other", "v1.0.0"))
 	other.Imports = []string{"golang.org/x/crypto/scrypt"}
 	cryptoutils := pkg("github.com/sigstore/sigstore/pkg/cryptoutils", mod("github.com/sigstore/sigstore", "v1.10.8"))
+	nkeys := pkg("github.com/nats-io/nkeys", mod("github.com/nats-io/nkeys", "v0.5.1"))
+	nkeys.Imports = []string{"golang.org/x/crypto/nacl/box"}
 	scrypt := xc("golang.org/x/crypto/scrypt", "golang.org/x/crypto/pbkdf2")
 	pbkdf2 := xc("golang.org/x/crypto/pbkdf2")
 	unused := xc("golang.org/x/crypto/chacha20")
@@ -688,6 +740,7 @@ func TestXCryptoLinkedForExceptions(t *testing.T) {
 		denied []string
 	}{
 		{"only an excepted module links them", []goPackage{excepted, scrypt, pbkdf2, cryptoutils}, nil},
+		{"the sign-in to NATS links its curve keys", []goPackage{nkeys, xc("golang.org/x/crypto/nacl/box", "golang.org/x/crypto/nacl/secretbox"), xc("golang.org/x/crypto/nacl/secretbox")}, nil},
 		{"another module links one too", []goPackage{excepted, other, scrypt, pbkdf2}, []string{"golang.org/x/crypto/scrypt", "golang.org/x/crypto/pbkdf2"}},
 		{"nothing imports it", []goPackage{unused}, []string{"golang.org/x/crypto/chacha20"}},
 	}

@@ -1,0 +1,17 @@
+apiVersion: ruralz/v1beta1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http                    # the load balancer in front of the Nodes ends TLS
+      port: 8080
+  trustedProxies: ["10.0.0.0/8"]        # its network
+  admin:
+    port: 9901
+  stateStore:
+    driver: redis
+    # Runtime value: the Nodes of each Region read the URL of their own State Store.
+    url: {secretRef: {provider: env, name: RURALZ_STATE_STORE_URL}}
+    timeout: 50ms

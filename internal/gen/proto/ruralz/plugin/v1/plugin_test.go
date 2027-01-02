@@ -83,6 +83,7 @@ func TestArtifactConfigFields(t *testing.T) {
 		"capabilities=3 repeated string json:capabilities",
 		"config_schema=4 google.protobuf.Struct json:configSchema",
 		"pdk_version=5 string json:pdkVersion",
+		"root_id=6 string json:rootId",
 	}
 	if n := File_ruralz_plugin_v1_artifact_proto.Messages().Len() + File_ruralz_plugin_v1_abi_proto.Messages().Len(); n != 1 {
 		t.Errorf("ruralz.plugin.v1 has %d messages, want only the artifact config message", n)

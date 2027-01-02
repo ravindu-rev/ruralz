@@ -21,7 +21,7 @@ import (
 // routes is the resource most tests follow, and routesPath where the fake
 // API server serves its objects of namespace shop.
 func routes() Resource {
-	return Resource{Group: "ruralz.io", Version: "v1alpha1", Kind: "Route", Plural: "routes"}
+	return Resource{Group: "ruralz.io", Kind: "Route", Plural: "routes"}
 }
 
 const routesPath = "/apis/ruralz.io/v1alpha1/namespaces/shop/routes"
@@ -50,7 +50,8 @@ func routeBookmark(rv string) string {
 }
 
 // objects returns the custom objects of a client that names itself as
-// Ruralz Control does, with the collections at paths served.
+// Ruralz Control does and reads them in v1alpha1 alone, with the collections
+// at paths served.
 func (c *cluster) objects(t *testing.T, paths ...string) *Objects {
 	t.Helper()
 	for _, p := range paths {
@@ -62,7 +63,7 @@ func (c *cluster) objects(t *testing.T, paths ...string) *Objects {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o, err := client.Objects()
+	o, err := client.Objects("ruralz.io", "v1alpha1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +197,7 @@ func TestObjectsOfAClusterScopedKind(t *testing.T) {
 	c := newCluster(t)
 	o := c.objects(t, path)
 	c.api.lists <- listScript{status: http.StatusForbidden}
-	r := o.follow(t, Resource{Group: "ruralz.io", Version: "v1alpha1", Kind: "Environment", Plural: "environments"}, "", large())
+	r := o.follow(t, Resource{Group: "ruralz.io", Kind: "Environment", Plural: "environments"}, "", large())
 	r.want("failed", "may not read the Environment objects (it needs list and watch on environments.ruralz.io)")
 	if got := c.api.requests()[0].path; got != path {
 		t.Errorf("path = %s, want %s", got, path)
@@ -240,7 +241,7 @@ func TestObjectsFollowFailures(t *testing.T) {
 	}{
 		{"forbidden", listScript{status: http.StatusForbidden}, "the service account may not read the Route objects of namespace shop (it needs list and watch on routes.ruralz.io)"},
 		{"unauthorized", listScript{status: http.StatusUnauthorized}, "refused the service account token for the Route objects of namespace shop"},
-		{"no definition", listScript{status: http.StatusNotFound}, "the API server does not serve the Route objects of namespace shop: no CustomResourceDefinition of routes.ruralz.io is installed"},
+		{"no definition", listScript{status: http.StatusNotFound}, "the API server does not serve the Route objects of namespace shop: no CustomResourceDefinition of routes.ruralz.io with the version v1alpha1 is installed"},
 		{"server error", listScript{status: http.StatusInternalServerError}, "answered 500 Internal Server Error for the Route objects of namespace shop"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -255,6 +256,69 @@ func TestObjectsFollowFailures(t *testing.T) {
 			r.want("listed")
 		})
 	}
+}
+
+// A watch that the API server fails to open may have a reason that only a list
+// tells, so one goes next. After any other failure the watch goes on from where
+// it was.
+func TestObjectsListAfterAFailedWatch(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		watch watchScript
+		next  string
+	}{
+		{"a cache that does not fill", watchScript{status: http.StatusTooManyRequests}, "list "},
+		{"a server error", watchScript{status: http.StatusInternalServerError}, "list "},
+		{"a server error in the stream", watchScript{events: []string{event("ERROR", statusBody(http.StatusInternalServerError))}}, "list "},
+		{"no answer", watchScript{hang: true}, "list "},
+		{"forbidden", watchScript{status: http.StatusForbidden}, "watch 9"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCluster(t)
+			o := c.objects(t, routesPath)
+			c.api.lists <- listScript{body: routeList("9", "")}
+			c.api.watches <- tc.watch
+			r := o.follow(t, routes(), "shop", large())
+			r.want("listed")
+			c.waitAsked(t, "list ", "watch 9")
+			if tc.watch.hang {
+				c.advance(t, RequestTimeout)
+			}
+			r.want("failed")
+			c.advance(t, time.Minute)
+			c.waitAsked(t, "list ", "watch 9", tc.next)
+		})
+	}
+}
+
+// A definition that changes between a list and its watch expires what the list
+// said, so the first watch that is refused for that only lists again. The next
+// one in a row is a failure.
+func TestObjectsListAgainOnceWhenAFreshListExpires(t *testing.T) {
+	c := newCluster(t)
+	o := c.objects(t, routesPath)
+	for _, rv := range []string{"9", "10", "11"} {
+		c.api.lists <- listScript{body: routeList(rv, "")}
+	}
+	c.api.watches <- watchScript{status: http.StatusGone}
+	c.api.watches <- watchScript{status: http.StatusGone}
+	c.api.watches <- watchScript{events: []string{routeBookmark("12")}, end: true}
+	c.api.watches <- watchScript{status: http.StatusGone}
+	c.api.lists <- listScript{body: routeList("13", "")}
+	c.api.watches <- watchScript{status: http.StatusGone}
+	c.api.lists <- listScript{body: routeList("14", "")}
+	r := o.follow(t, routes(), "shop", large())
+	r.want("listed")
+	r.want("listed")
+	r.want("failed", "resourceVersion expired")
+	c.waitAsked(t, "list ", "watch 9", "list ", "watch 10")
+	c.advance(t, time.Minute)
+	r.want("listed")
+	// A watch that told something starts the count again.
+	r.want("current")
+	r.want("listed")
+	r.want("listed")
+	c.waitAsked(t, "list ", "watch 9", "list ", "watch 10", "list ", "watch 11", "watch 12", "list ", "watch 13", "list ", "watch 14")
 }
 
 func TestObjectsFollowStopsAtItsLimit(t *testing.T) {
@@ -380,7 +444,7 @@ func TestWriteConditions(t *testing.T) {
 	}
 
 	c.api.writes <- listScript{body: `{"kind":"Cluster","apiVersion":"ruralz.io/v1alpha1","metadata":{"name":"eu","resourceVersion":"3"}}`}
-	cluster := Resource{Group: "ruralz.io", Version: "v1alpha1", Kind: "Cluster", Plural: "clusters"}
+	cluster := Resource{Group: "ruralz.io", Kind: "Cluster", Plural: "clusters"}
 	if _, err := o.WriteConditions(t.Context(), cluster, "", Object{Name: "eu", Version: "2"}, conds); err != nil {
 		t.Fatal(err)
 	}

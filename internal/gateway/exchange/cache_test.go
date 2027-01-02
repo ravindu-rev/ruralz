@@ -9,6 +9,9 @@ import (
 	"crypto/x509"
 	"io"
 	"net/http"
+	"net/url"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,25 +50,25 @@ func cachePolicy(x *Request) (size, budget *counterFake) {
 func TestReceived(t *testing.T) {
 	// Received is the client request as it arrived: the Host it named,
 	// port included, its raw query even after a Policy rewrote the query,
-	// its declared body length, -1 for a body of unknown length, whether it
-	// carried Authorization, even after a Policy removed the field, and
-	// whether a Policy of its Route reads the body of the client response; a
-	// leg view sees the same.
+	// its declared body length, -1 for a body of unknown length, its version
+	// of HTTP, whether it carried Authorization, even after a Policy removed
+	// the field, and whether a Policy of its Route reads the body of the
+	// client response; a leg view sees the same.
 	f := newFixture(t)
 	r := serverRequest(http.MethodPost, "/v1/items?b=2&a=%41", `{"x":1}`, http.Header{"Authorization": {"Bearer t"}})
-	r.Host = "API.example.com:8443"
+	r.Host, r.ProtoMajor = "API.example.com:8443", 2
 	x := f.routed(r, testRoute("r", snapshot.BodyNeeds{}))
 	defer f.pool.Put(x)
 	x.Enter(testPolicy("tr", 0, phase.ClassTransform, phase.ScopeRoute, 0), phase.OnRequestBody, nil)
 	x.Exchange().Message().SetRawQuery("rewritten=1")
 	x.Exchange().Header().Del("Authorization")
-	want := filter.Received{Authority: "API.example.com:8443", RawQuery: "b=2&a=%41", ContentLength: 7, Authorized: true}
-	if got := x.Exchange().Received(); got != want {
+	want := filter.Received{Authority: "API.example.com:8443", RawQuery: "b=2&a=%41", ContentLength: 7, Version: "HTTP/2", Authorized: true}
+	if got := x.Exchange().Received(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Received() = %+v, want %+v", got, want)
 	}
 	l := x.Leg("orders", "")
 	defer l.Release()
-	if got := l.Exchange().Received(); got != want {
+	if got := l.Exchange().Received(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("leg Received() = %+v, want %+v", got, want)
 	}
 	chunked := serverRequest(http.MethodGet, "/", "", nil)
@@ -87,6 +90,23 @@ func TestReceived(t *testing.T) {
 			t.Errorf("Received().Whole = %t on a Route with %+v, want %t", got, needs, want)
 		}
 		f.pool.Put(z)
+	}
+}
+
+func TestReceivedVersion(t *testing.T) {
+	// A version without minor versions is named without one.
+	f := newFixture(t)
+	for _, tt := range []struct {
+		major, minor int
+		want         string
+	}{{1, 0, "HTTP/1.0"}, {1, 1, "HTTP/1.1"}, {2, 0, "HTTP/2"}, {3, 0, "HTTP/3"}} {
+		r := serverRequest(http.MethodGet, "/", "", nil)
+		r.ProtoMajor, r.ProtoMinor = tt.major, tt.minor
+		x := f.begin(r)
+		if got := x.Exchange().Received().Version; got != tt.want {
+			t.Errorf("Received().Version of a request by %d.%d = %q, want %q", tt.major, tt.minor, got, tt.want)
+		}
+		f.pool.Put(x)
 	}
 }
 
@@ -120,7 +140,7 @@ func TestReceivedUpgrade(t *testing.T) {
 	if x.Exchange().Received().Upgrade {
 		t.Error("Received().Upgrade = true for a request that nobody serves a session for")
 	}
-	x.SetUpgrade()
+	x.SetUpgrade(nil)
 	l := x.Leg("chat", "")
 	if !x.Exchange().Received().Upgrade || !l.Exchange().Received().Upgrade {
 		t.Errorf("Received().Upgrade = %t, on a leg %t, want both", x.Exchange().Received().Upgrade, l.Exchange().Received().Upgrade)
@@ -129,6 +149,24 @@ func TestReceivedUpgrade(t *testing.T) {
 	f.pool.Put(x)
 	if x.upgrade {
 		t.Error("the pooled state is still that of a handshake")
+	}
+}
+
+func TestReceivedConnect(t *testing.T) {
+	// Received has the CONNECT of a device that signs in, the very one of its Start, so
+	// whoever runs the Policy finds the Grant there, and the next request of the pooled
+	// state has none.
+	f := newFixture(t)
+	x, s := f.pool.Get(), start("")
+	s.Connect = &filter.Connect{UserName: "meter-7", Password: "k1"}
+	x.Begin(&http.Request{Method: http.MethodConnect, URL: &url.URL{}, Body: http.NoBody}, s)
+	got := x.Exchange().Received().Connect
+	if got != s.Connect {
+		t.Fatalf("Received().Connect = %+v, want the CONNECT of the Start", got)
+	}
+	f.pool.Put(x)
+	if x.connect != nil {
+		t.Error("the pooled state still has the CONNECT of a device")
 	}
 }
 
@@ -158,7 +196,7 @@ func TestReceivedCredentials(t *testing.T) {
 		x.Begin(serverRequest(http.MethodGet, "/chat", "", tt.h), s)
 		x.SetRoute(testRoute("chat", snapshot.BodyNeeds{}), nil)
 		if !tt.plain {
-			x.SetUpgrade()
+			x.SetUpgrade(nil)
 		}
 		h := x.Exchange().Header()
 		h.Del("Cookie")
@@ -176,6 +214,28 @@ func TestReceivedCredentials(t *testing.T) {
 		if x.credentials {
 			t.Errorf("%s: the pooled state still has credentials", tt.name)
 		}
+	}
+}
+
+func TestReceivedPageCredentials(t *testing.T) {
+	// Received has the credentials that a page sent with its handshake, on its legs too.
+	// They are none that a browser sends for its user, and the next request of the pooled
+	// state has none of them.
+	f := newFixture(t)
+	x, page := f.pool.Get(), []string{"azE", ""}
+	x.Begin(serverRequest(http.MethodGet, "/chat", "", nil), start("/chat"))
+	x.SetRoute(testRoute("chat", snapshot.BodyNeeds{}), nil)
+	x.SetUpgrade(page)
+	l := x.Leg("chat", "")
+	for _, got := range []filter.Received{x.Exchange().Received(), l.Exchange().Received()} {
+		if !slices.Equal(got.PageCredentials, page) || got.Credentials || got.Authorized {
+			t.Errorf("Received() = %+v, want the credentials %q of a page and no others", got, page)
+		}
+	}
+	l.Release()
+	f.pool.Put(x)
+	if x.page != nil {
+		t.Errorf("the pooled state still has the credentials %q", x.page)
 	}
 }
 

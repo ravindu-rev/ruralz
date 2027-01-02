@@ -29,6 +29,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
@@ -91,6 +92,12 @@ type devRun struct {
 // environment; mutate adjusts the options.
 func startDevRun(t *testing.T, mutate func(*Options), args ...string) *devRun {
 	t.Helper()
+	return startDevRunIn(t, nil, mutate, args...)
+}
+
+// startDevRunIn is startDevRun in the environment environ.
+func startDevRunIn(t *testing.T, environ []string, mutate func(*Options), args ...string) *devRun {
+	t.Helper()
 	if !builtRuralzd.TestClock {
 		t.Skip("the ruralzd under test is not the controllable-clock build")
 	}
@@ -107,7 +114,7 @@ func startDevRun(t *testing.T, mutate func(*Options), args ...string) *devRun {
 	if mutate != nil {
 		mutate(&o)
 	}
-	d.inv = start(t, o, nil, append([]string{"dev", "run", "--ruralzd", builtRuralzd.Ruralzd}, args...)...)
+	d.inv = start(t, o, environ, append([]string{"dev", "run", "--ruralzd", builtRuralzd.Ruralzd}, args...)...)
 	select {
 	case d.sigCh = <-d.sigs:
 	case <-time.After(30 * time.Second):
@@ -458,21 +465,27 @@ func TestRunPinnedFiles(t *testing.T) {
 	}
 }
 
-// laterUpstream is an Upstream of a protocol that no release serves before
-// milestone M4: the CLI renders it, and ruralzd refuses it for good.
-const laterUpstream = `---
+// fipsMode is the environment of a ruralzd in FIPS 140-3 mode, which serves no
+// HTTP/3 in any release.
+func fipsMode() []string { return []string{"GODEBUG=fips140=on"} }
+
+// quicUpstream is an Upstream that the CLI renders and that a ruralzd in
+// fipsMode refuses for good.
+const quicUpstream = `---
 apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
-  name: events
+  name: quic
 spec:
-  protocol: kafka
+  protocol: http
+  httpVersion: http3
   endpoints:
-    - address: "127.0.0.1:9092"
+    - address: "127.0.0.1:9443"
+  tls: {}
 `
 
-// laterMessage is what ruralzd says of laterUpstream.
-const laterMessage = `protocol "kafka" is not served by this release (Planned (M4))`
+// quicMessage is what that ruralzd says of quicUpstream.
+const quicMessage = `HTTP/3 is not served in FIPS 140-3 mode`
 
 // TestRunJSONEvents covers --output json: a ready event, then an active
 // event after a reload, each one NDJSON object with every member, and a
@@ -482,7 +495,7 @@ func TestRunJSONEvents(t *testing.T) {
 	up := upstream(t)
 	dir := t.TempDir()
 	src := writeFile(t, dir, "bundle.yaml", devBundle(up, "one"))
-	d := startDevRun(t, nil, src, "--ephemeral-ports", "--output", "json")
+	d := startDevRunIn(t, fipsMode(), nil, src, "--ephemeral-ports", "--output", "json")
 	d.waitServing()
 	d.drive("the ready event", func() bool { return strings.Contains(d.inv.stdout.String(), `"event":"ready"`) })
 	writeFile(t, dir, "bundle.yaml", devBundle(up, "two"))
@@ -495,10 +508,10 @@ func TestRunJSONEvents(t *testing.T) {
 	if len(got) != 2 || !member.MatchString(got[0]) || !member.MatchString(got[1]) {
 		t.Fatalf("events:\n%s", d.inv.stdout)
 	}
-	writeFile(t, dir, "bundle.yaml", devBundle(up, "three")+laterUpstream)
+	writeFile(t, dir, "bundle.yaml", devBundle(up, "three")+quicUpstream)
 	d.drive("the rejected event", func() bool { return strings.Contains(d.inv.stdout.String(), `"event":"rejected"`) })
 	want := strings.TrimSuffix(strings.Replace(got[1], `"event":"active"`, `"event":"rejected"`, 1), "}") +
-		`,"code":"RZ-CFG-040","message":` + strconv.Quote(laterMessage) + "}"
+		`,"code":"RZ-CFG-040","message":` + strconv.Quote(quicMessage) + "}"
 	if got := lines(d.inv.stdout.String()); len(got) != 3 || got[2] != want {
 		t.Errorf("events:\n%s\nwant the last one to be\n%s", d.inv.stdout, want)
 	}
@@ -509,15 +522,15 @@ func TestRunJSONEvents(t *testing.T) {
 	}
 }
 
-// TestRunRefusedReload: a change that ruralzd refuses for good, here one with a
-// feature of a later milestone, is printed with its cause at once, though the
-// ready timeout is far away, and the active Revision keeps serving. The change
-// back is active again.
+// TestRunRefusedReload: a change that ruralzd refuses for good, here one that
+// asks for HTTP/3 in FIPS 140-3 mode, is printed with its cause at once, though
+// the ready timeout is far away, and the active Revision keeps serving. The
+// change back is active again.
 func TestRunRefusedReload(t *testing.T) {
 	up := upstream(t)
 	dir := t.TempDir()
 	src := writeFile(t, dir, "bundle.yaml", devBundle(up, "one"))
-	d := startDevRun(t, nil, src, "--ephemeral-ports", "--ready-timeout", "10h")
+	d := startDevRunIn(t, fipsMode(), nil, src, "--ephemeral-ports", "--ready-timeout", "10h")
 	r := d.readyBlock()
 	change := func(content, want string) {
 		t.Helper()
@@ -529,7 +542,7 @@ func TestRunRefusedReload(t *testing.T) {
 			t.Errorf("after the change: %q, want %q", got, want)
 		}
 	}
-	change(devBundle(up, "two")+laterUpstream, "rejected, still serving "+r.revision+": RZ-CFG-040 "+laterMessage+"\n")
+	change(devBundle(up, "two")+quicUpstream, "rejected, still serving "+r.revision+": RZ-CFG-040 "+quicMessage+"\n")
 	client := &http.Client{Timeout: 10 * time.Second}
 	if code, mark, _ := get(t, client, r.listeners["http"]+"/"); code != http.StatusOK || mark != "one" {
 		t.Errorf("after the refused change: GET = %d, x-dev %q", code, mark)
@@ -545,27 +558,27 @@ func TestRunRefusedReload(t *testing.T) {
 }
 
 // TestRunRefusedBundle: a first Bundle that ruralzd refuses for good, here one
-// with a feature of a later milestone, ends the command at once, though the
+// that asks for HTTP/3 in FIPS 140-3 mode, ends the command at once, though the
 // ready timeout is far away: exit 2 with the cause, ruralzd stopped and the
 // private directory removed. --output json has one rejected event with the
 // cause, which names no test render.
 func TestRunRefusedBundle(t *testing.T) {
-	src := writeFile(t, t.TempDir(), "bundle.yaml", devBundle("127.0.0.1:9000", "one")+laterUpstream)
+	src := writeFile(t, t.TempDir(), "bundle.yaml", devBundle("127.0.0.1:9000", "one")+quicUpstream)
 	for name, tc := range map[string]struct {
 		args   []string
 		stdout string
 	}{
 		"text": {},
 		"JSON": {args: []string{"--output", "json"}, stdout: `{"event":"rejected","revision":"","digest":"","testDigest":"","admin":"","adminTokenFile":"",` +
-			`"listeners":[],"ports":[],"code":"RZ-CFG-040","message":` + strconv.Quote(laterMessage) + "}\n"},
+			`"listeners":[],"ports":[],"code":"RZ-CFG-040","message":` + strconv.Quote(quicMessage) + "}\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			d := startDevRun(t, nil, append([]string{src, "--ephemeral-ports", "--ready-timeout", "10h"}, tc.args...)...)
+			d := startDevRunIn(t, fipsMode(), nil, append([]string{src, "--ephemeral-ports", "--ready-timeout", "10h"}, tc.args...)...)
 			d.awaitLog("the refusal", "revision rejected")
 			d.drive("the command to stop ruralzd", func() bool { return strings.Contains(d.inv.stderr.String(), drainRecord) })
 			d.driveNode("the stop", d.exited)
 			code, stdout, stderr := d.inv.wait(t), d.inv.stdout.String(), d.inv.stderr.String()
-			if code != command.ExitNoResult || stdout != tc.stdout || !strings.HasSuffix(stderr, "\nruralz dev run: ruralzd refused the Bundle: RZ-CFG-040 "+laterMessage+"\n") {
+			if code != command.ExitNoResult || stdout != tc.stdout || !strings.HasSuffix(stderr, "\nruralz dev run: ruralzd refused the Bundle: RZ-CFG-040 "+quicMessage+"\n") {
 				t.Errorf("dev run = exit %d, want 2\n--- stdout ---\n%s\n--- stderr ---\n%s", code, stdout, stderr)
 			}
 			if entries, _ := os.ReadDir(d.tmp); len(entries) != 0 {
@@ -842,6 +855,25 @@ func TestRunChildExitsOnItsOwn(t *testing.T) {
 	}
 	if code := d.inv.wait(t); code != command.ExitNoResult || !strings.Contains(d.inv.stderr.String(), "ruralz dev run: ruralzd exited: signal: killed\n") {
 		t.Errorf("dev run = exit %d\n%s", code, d.inv.stderr)
+	}
+}
+
+// TestRunFault: a panic of the command while ruralzd serves ends it as an internal
+// error, once ruralzd has drained and the private directory is gone.
+func TestRunFault(t *testing.T) {
+	src := writeFile(t, t.TempDir(), "bundle.yaml", devBundle(upstream(t), "one"))
+	d := startDevRun(t, func(o *Options) {
+		o.Clock = goroutinetest.OnUse(o.Clock, goroutinetest.PanicIn("(*runner).serve("))
+	}, src, "--ephemeral-ports")
+	d.waitServing()
+	d.drive("the Drain", func() bool { return strings.Contains(d.inv.stderr.String(), drainRecord) })
+	d.driveNode("the stop", d.exited)
+	code, stderr := d.inv.wait(t), d.inv.stderr.String()
+	if code != command.ExitNoResult || !strings.Contains(stderr, "\nruralz dev run: internal error: "+goroutinetest.Value+"\n") || !strings.Contains(stderr, goroutinetest.Place) {
+		t.Errorf("dev run = exit %d, want 2 with the internal error\n%s", code, stderr)
+	}
+	if entries, _ := os.ReadDir(d.tmp); len(entries) != 0 {
+		t.Errorf("the private directory stays: %v", entries)
 	}
 }
 

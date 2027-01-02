@@ -4,6 +4,7 @@
 package jwt
 
 import (
+	"cmp"
 	"encoding/json"
 	"math/big"
 	"net/http"
@@ -69,6 +70,12 @@ func keysFor(t testing.TB) signers {
 // hour, from the public JWKs of keys.
 func keySet(t testing.TB, keys ...any) *jwks.Keys {
 	t.Helper()
+	return keySetAt(t, t0, keys...)
+}
+
+// keySetAt is keySet with another time in the place of t0.
+func keySetAt(t testing.TB, now time.Time, keys ...any) *jwks.Keys {
+	t.Helper()
 	entries := make([]any, len(keys))
 	for i, k := range keys {
 		if mk, ok := k.(*mockidp.Key); ok {
@@ -81,7 +88,7 @@ func keySet(t testing.TB, keys ...any) *jwks.Keys {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ks, err := jwks.NewKeys(doc, issA, nil, t0.Add(-time.Minute), time.Hour)
+	ks, err := jwks.NewKeys(doc, issA, nil, now.Add(-time.Minute), time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,6 +185,8 @@ type fixture struct {
 type options struct {
 	consumers []*v1alpha1.Consumer
 	keys      *jwks.Keys // default: every fixture signer
+	issuer    string     // default: issA
+	audiences []string   // default: audA and admin-api
 	issB      bool
 	challenge *v1alpha1.JWTChallenge
 }
@@ -191,8 +200,11 @@ func newFixture(t testing.TB, o options) *fixture {
 		ks = keySet(t, fx.keys.rs, fx.keys.ps, fx.keys.es, fx.keys.ed)
 	}
 	fx.src = source(ks)
+	if o.audiences == nil {
+		o.audiences = []string{audA, "admin-api"}
+	}
 	cfg := &v1alpha1.AuthJWTConfig{Issuers: []v1alpha1.JWTIssuer{
-		{Issuer: issA, JWKSURL: "https://idp.example/jwks", Audiences: []string{audA, "admin-api"}},
+		{Issuer: cmp.Or(o.issuer, issA), JWKSURL: "https://idp.example/jwks", Audiences: o.audiences},
 	}, Challenge: o.challenge}
 	sources := []keySource{fx.src}
 	if o.issB {

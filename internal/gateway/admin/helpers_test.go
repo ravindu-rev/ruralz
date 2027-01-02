@@ -143,6 +143,13 @@ func testSnapshots() adminapi.Snapshots {
 	}
 }
 
+// testEventSources is the injected /debug/event-sources view.
+func testEventSources() adminapi.EventSources {
+	return adminapi.EventSources{EventSources: []adminapi.EventSourceInfo{{
+		Name: "orders", Upstream: "events", Protocol: "nats", Group: "shop", Reading: true, Held: []adminapi.HeldInfo{}, Partitions: []adminapi.PartitionInfo{{}},
+	}}}
+}
+
 // fixture is a Server with every dependency injected.
 type fixture struct {
 	srv    *Server
@@ -191,15 +198,16 @@ func newFixture(t *testing.T, edit func(*Config)) *fixture {
 	t.Helper()
 	f := &fixture{ready: readiness.New(), hub: tap.New(tap.Config{RequestID: requestID}), status: &hopStatus{}, logs: &logBuffer{}}
 	cfg := Config{
-		Auth:       newAuth(t, operatorSettings(t), f.logs),
-		Readiness:  f.ready,
-		Tap:        f.hub,
-		Metrics:    named("metrics"),
-		ConfigDump: named("dump"),
-		Upstreams:  named("upstreams"),
-		Snapshots:  testSnapshots,
-		RequestID:  requestID,
-		Status:     f.status,
+		Auth:         newAuth(t, operatorSettings(t), f.logs),
+		Readiness:    f.ready,
+		Tap:          f.hub,
+		Metrics:      named("metrics"),
+		ConfigDump:   named("dump"),
+		Upstreams:    named("upstreams"),
+		Snapshots:    testSnapshots,
+		EventSources: testEventSources,
+		RequestID:    requestID,
+		Status:       f.status,
 	}
 	if edit != nil {
 		edit(&cfg)

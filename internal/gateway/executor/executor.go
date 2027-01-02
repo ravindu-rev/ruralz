@@ -20,8 +20,9 @@
 // onRequestBody and onRoute, the Run as snapshot.Outbound.Hooks while the
 // Forwarder runs its legs, Run.Response for onResponse, Run.Chunks for the
 // onChunk Policies of a stream, Run.Log for onLog and Finish, then
-// Run.Release. Generated responses carry an RZ code and no body; the handler
-// writes their problem documents.
+// Run.Release. Run.Withdraw takes the place of Run.Log for an attempt of a message that
+// leaves no trace. Generated responses carry an RZ code and no body; the handler writes
+// their problem documents.
 //
 // An operation that a session carries has a Run of its own over the chain of the
 // session's Route: Run.Admit in place of onRequestHeaders, then onRequestBody, its
@@ -46,10 +47,8 @@ package executor
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
-	"runtime/debug"
 	"sync"
 	"time"
 
@@ -58,6 +57,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -338,6 +339,16 @@ func (e *Executor) finish(ctx context.Context, p *snapshot.Policy, f filter.Fini
 	f.Finish(ctx, x)
 }
 
+// withdraw calls Withdrawer.Withdraw, recovering a panic.
+func (e *Executor) withdraw(ctx context.Context, p *snapshot.Policy, w filter.Withdrawer, x filter.Exchange) {
+	defer func() {
+		if v := recover(); v != nil {
+			e.logPanic(ctx, p, phase.OnLog, v)
+		}
+	}()
+	w.Withdraw(ctx, x)
+}
+
 // invalidate calls Invalidator.Invalidate, recovering a panic.
 func (e *Executor) invalidate(ctx context.Context, p *snapshot.Policy, i filter.Invalidator, x filter.Exchange) {
 	defer func() {
@@ -373,14 +384,12 @@ func (e *Executor) evalWhen(ctx context.Context, p *snapshot.Policy, ph phase.Ph
 	return p.When.EvalBool(v)
 }
 
-// logPanic records a recovered panic: the Policy, the Phase, the panic
-// value's type (never its text, which may hold request data) and the stack.
+// logPanic records the recovered panic v: the Policy, the Phase, the panic
+// value's type (never its text, which may hold request data) and the stack of
+// the goroutine where it happened.
 func (e *Executor) logPanic(ctx context.Context, p *snapshot.Policy, ph phase.Phase, v any) {
-	e.logger.LogAttrs(ctx, slog.LevelError, "filter panic recovered",
-		slog.String(catalog.KeyPolicy, p.Name),
-		slog.String(catalog.KeyPhase, ph.String()),
-		slog.String(catalog.KeyPanicType, fmt.Sprintf("%T", v)),
-		slog.String(catalog.KeyStack, string(debug.Stack())))
+	e.logger.ErrorContext(ctx, "filter panic recovered",
+		append([]any{catalog.KeyPolicy, p.Name, catalog.KeyPhase, ph.String()}, faultlog.Attrs(*goroutine.Recovered(v))...)...)
 }
 
 // logUndecided records the cause of a cannot decide at debug level.

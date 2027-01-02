@@ -5,10 +5,12 @@ package resilience
 
 import "github.com/ravindu-rev/ruralz/internal/expr"
 
-// retryableMethod reports the methods the default retryOn retries on reset
-// errors and status 503: GET, HEAD, OPTIONS, PUT and DELETE. Methods
-// compare as received, case-sensitively, like CEL's "in".
-func retryableMethod(m string) bool {
+// RepeatableMethod reports the methods whose requests a Node may send twice unless
+// something says otherwise: GET, HEAD, OPTIONS, PUT and DELETE. The default retryOn
+// retries them on reset errors and status 503, and hedging is for them
+// (docs/architecture/09-traffic-management-and-resilience.md "Retries" and "Hedging").
+// Methods compare as received, case-sensitively, like CEL's "in".
+func RepeatableMethod(m string) bool {
 	switch m {
 	case "GET", "HEAD", "OPTIONS", "PUT", "DELETE":
 		return true
@@ -20,14 +22,23 @@ func retryableMethod(m string) bool {
 // DefaultRetryOn is the native form of expr.DefaultRetryOn: for GET, HEAD,
 // OPTIONS, PUT and DELETE, a connect or reset error or status 503; for
 // other methods, a connect error. kind is KindNone when the attempt got a
-// response with status. Its tests check it against the prose rule and pin
+// response with status. A unary call that may come twice by its descriptors is
+// repeated as a GET is, whatever the method of its request. The tests of
+// DefaultRetryOn check it against the prose rule and pin
 // the CEL source; the equality with the compiled default through the CEL
 // engine needs a test outside this package (see RetryConfig.RetryOn).
 func DefaultRetryOn(method string, kind Kind, status int) bool {
 	if kind != KindNone {
-		return kind == KindConnect || (kind == KindReset && retryableMethod(method))
+		return kind == KindConnect || (kind == KindReset && RepeatableMethod(method))
 	}
-	return status == 503 && retryableMethod(method)
+	return status == 503 && RepeatableMethod(method)
+}
+
+// DefaultBrokerRetryOn is the default retryOn of a nats or mqtt Upstream,
+// whatever the method: a connect, reset, timeout or refused error. The kafka
+// client repeats by itself and takes no retryOn.
+func DefaultBrokerRetryOn(kind Kind) bool {
+	return kind == KindConnect || kind == KindReset || kind == KindTimeout || kind == KindRefused
 }
 
 // DefaultFailureWhen is the native form of expr.DefaultFailureWhen: any
@@ -125,7 +136,7 @@ func methodIn(v *expr.Vars) tri {
 	if v.Request == nil {
 		return triErr
 	}
-	return triOf(retryableMethod(v.Request.Method))
+	return triOf(RepeatableMethod(v.Request.Method))
 }
 
 // defaultRetryOnVars evaluates expr.DefaultRetryOn natively, with CEL's

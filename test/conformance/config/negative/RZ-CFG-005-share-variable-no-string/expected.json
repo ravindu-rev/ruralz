@@ -1,0 +1,20 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "environments.yaml",
+    "line": 15,
+    "column": 34,
+    "resource": {
+      "kind": "Environment",
+      "name": "prod-us"
+    },
+    "path": [
+      "spec",
+      "variables",
+      "PARTNER_ACME_DAILY_REQUESTS"
+    ],
+    "message": "must be a string, not an integer",
+    "hint": "quote the value to make it a string"
+  }
+]

@@ -13,9 +13,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/testkit/binaries"
 	"github.com/ravindu-rev/ruralz/internal/testkit/corpus"
 	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
@@ -46,6 +48,8 @@ const fetchAllowLoopback = "127.0.0.0/8,::1"
 // environments file and links no stand-in.
 type ruralzdBinary struct {
 	set binaries.Set
+	// env is added to the environment of each process.
+	env []string
 }
 
 func (ruralzdBinary) binary() string  { return binaryNode }
@@ -87,14 +91,14 @@ func (b ruralzdBinary) boot(ctx context.Context, bundle string) ([]byte, error) 
 	}
 	spec := proc.Spec{
 		Name: binaryNode, Path: b.set.Ruralzd, RingBytes: nodeOutputBytes,
-		Env: []string{
+		Env: append([]string{
 			"RURALZ_CONFIG=" + bundle,
 			"RURALZ_DATA_DIR=" + data,
 			"RURALZ_SECRET_ROOT=" + secrets,
 			"RURALZ_LOG_LEVEL=debug",
 			"RURALZ_BIND_LOOPBACK=true",
 			"RURALZ_FETCH_ALLOW=" + fetchAllowLoopback,
-		},
+		}, b.env...),
 	}
 	p, clk, err := startServer(ctx, func(s proc.Spec) (*proc.Process, error) { return proc.Start(ctx, s) }, spec, cliEpoch())
 	if p == nil {
@@ -122,8 +126,9 @@ func (b ruralzdBinary) boot(ctx context.Context, bundle string) ([]byte, error) 
 // records, as the in-process Node path's does: a fixture with more
 // diagnostics than one rejection record holds; a fixture whose only
 // diagnostic is a warning, which the Node's load reports however its
-// activation ends; and a Bundle that this release refuses after the digest,
-// whose digest and serve-check findings the rejection carries.
+// activation ends; and a Bundle that the Node refuses after the digest, whose
+// digest and serve-check finding the rejection carries. That one is HTTP/3 in
+// FIPS 140-3 mode, which every release refuses.
 func TestBuiltRuralzdRunner(t *testing.T) {
 	s := mustSuite(t)
 	var node runner
@@ -154,23 +159,47 @@ func TestBuiltRuralzdRunner(t *testing.T) {
 		t.Errorf("RZ-CFG-003-alias-expansion holds %d diagnostics, want more than one rejection record holds", bytes.Count(e.ExpectedText, []byte("\n")))
 	}
 	dir := t.TempDir()
-	writeFiles(t, dir, unservedBundle(""))
+	writeFiles(t, dir, map[string]string{corpus.BundleDir + "/" + bundleRoot: strings.ReplaceAll(http3Bundle, "VERSION", convert.Default().Newest())})
 	r := run{bundle: filepath.Join(dir, corpus.BundleDir)}
 	want, err := nodePath{s}.validate(t.Context(), r)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := node.validate(t.Context(), r)
+	if want.digest == "" || len(want.after) > 0 {
+		t.Fatalf("the Node path reports digest %q after %q\n%s\nwant a Revision that this release serves", want.digest, want.after, want.text)
+	}
+	want.after = []string{"ruralz.yaml:17:16 error RZ-CFG-040 Upstream/orders spec.httpVersion: HTTP/3 is not served in FIPS 140-3 mode"}
+	got, err := ruralzdBinary{set: builtBinaries, env: []string{"GODEBUG=fips140=on"}}.validate(t.Context(), r)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want.digest == "" || len(want.after) == 0 {
-		t.Fatalf("the Node path reports digest %q after %q\n%s\nwant a Revision this release refuses to serve", want.digest, want.after, want.text)
-	}
 	if got.digest != want.digest || !bytes.Equal(got.text, want.text) || !slices.Equal(got.after, want.after) {
-		t.Errorf("ruralzd reports %q after %q\n%s\nthe Node path %q after %q\n%s", got.digest, got.after, got.text, want.digest, want.after, want.text)
+		t.Errorf("ruralzd reports %q after %q\n%s\nwant %q after %q\n%s", got.digest, got.after, got.text, want.digest, want.after, want.text)
 	}
 }
+
+// http3Bundle has an Upstream that speaks HTTP/3.
+const http3Bundle = `apiVersion: VERSION
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: VERSION
+kind: Upstream
+metadata:
+  name: orders
+spec:
+  protocol: http
+  httpVersion: http3
+  tls: {}
+  endpoints:
+    - address: "127.0.0.1:9443"
+`
 
 // maxRecordFindings is how many diagnostics a rejection record holds
 // before the rest go to debug records (internal/gateway/reload).

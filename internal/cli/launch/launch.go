@@ -13,7 +13,11 @@
 // FindRuralzd returns --ruralzd PATH when given, else the ruralzd beside the
 // running ruralz, else the first ruralzd on PATH; none exits 2 naming both
 // places. Once ruralzd runs, a holder.json in its data directory whose
-// version differs from the CLI's own exits 2.
+// version differs from the CLI's own exits 2. That is too late for a child that
+// must read no topic of its Bundle (Settings.TestMessages), since a ruralzd that
+// does not know RURALZ_TEST_MESSAGES has connected to the brokers by then. So
+// Supervisor.Start asks for the usage text of the binary first, which has a line
+// for each setting, and exits 2 when there is none for that one.
 //
 // # Workspace
 //
@@ -55,7 +59,7 @@
 //
 // # Child
 //
-// Start runs ruralzd with no arguments in its own process group, its
+// Supervisor.Start runs ruralzd with no arguments in its own process group, its
 // standard output and standard error copied to the CLI's standard error:
 // each JSON log line compacted to "<time> <level> <message> key=value..."
 // without the Node, Revision, trace and span IDs when that stream is a
@@ -66,6 +70,9 @@
 // 127.0.0.0/8,::1 when the CLI's environment leaves it unset or empty, and
 // RURALZ_ADMIN_TLS_DIR and RURALZ_ADMIN_METRICS_TOKEN_FILE removed, so its
 // admin port serves plain HTTP on loopback, where the generated token works.
+// RURALZ_TEST_MESSAGES=true is set for ruralz test run on a Bundle with event
+// sources, whose messages are then those of the cases (Admin.TestMessage), and
+// removed for every other child.
 //
 // A Supervisor's AwaitReady polls /readyz every 0.5 s (target) until it
 // answers 200, within the ready timeout counted from the launch; when the
@@ -78,7 +85,8 @@
 // that the child serves, and says where in the admin.json of its data
 // directory, for as long as it listens there. A Supervisor's Admin goes by
 // that, for the readiness wait, for what ruralz dev run asks after a swap
-// (Served, LastRejected) and for the URL that it prints. Another process may
+// (Served, LastRejected), for the messages that ruralz test run sends
+// (TestMessage) and for the URL that ruralz dev run prints. Another process may
 // have such a port before the child or after it, so an Admin that has connected
 // reads admin.json again and sends nothing unless it says the same. The
 // operator token therefore goes to the child alone.
@@ -125,6 +133,8 @@ const (
 	// DrainBound is how long ShutdownAtOnce waits for that answer before it
 	// sends the second SIGTERM without it.
 	DrainBound = 5 * time.Second
+	// UsageBound is how long a ruralzd may take for its usage text.
+	UsageBound = 10 * time.Second
 )
 
 // Names in the private directory.
@@ -163,8 +173,8 @@ type Options struct {
 	// ExtraFiles are inherited by the child as file descriptors 3 and up:
 	// the clock command socket of the controllable-clock ruralzd test build
 	// (docs/engineering/03-testing-and-quality-strategy.md "Hermetic rule
-	// scope"). Start hands them over: it closes them once the child holds
-	// its own copies, so the child's exit ends their peers' streams. The
+	// scope"). Supervisor.Start hands them over: it closes them once the child
+	// holds its own copies, so the child's exit ends their peers' streams. The
 	// CLI passes none.
 	ExtraFiles []*os.File
 	// Dial opens the connections to the child's admin API; nil is the

@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -38,9 +39,12 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/peernet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	testpki "github.com/ravindu-rev/ruralz/internal/testkit/pki"
+	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
 )
 
 // replicaID is the server ID of the backed-up deployment's replica.
@@ -176,7 +180,7 @@ func (d *deployment) openStore(t *testing.T, version string) *raft.Store {
 		t.Fatal(err)
 	}
 	store, err := raft.Open(raft.Config{
-		DataDir: filepath.Join(t.TempDir(), "replica"), ServerID: replicaID, Address: ln.Addr().String(), Listener: ln, TLS: raft.StaticTLS{Cert: cert, Pool: ca.Pool()},
+		DataDir: filepath.Join(t.TempDir(), "replica"), ServerID: replicaID, Address: ln.Addr().String(), Listener: ln, TLS: peernet.StaticTLS{Cert: cert, Pool: ca.Pool()},
 		Bootstrap: true, BinaryVersion: version, Clock: d.clk, Logger: slog.New(slog.DiscardHandler),
 		HeartbeatTimeout: 100 * time.Millisecond, ElectionTimeout: 100 * time.Millisecond, LeaderLeaseTimeout: 100 * time.Millisecond, CommitTimeout: 5 * time.Millisecond,
 	})
@@ -628,6 +632,46 @@ func TestPrepareRefusesALaterRelease(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("restore --prepare left %s: %v", dir, err)
+	}
+}
+
+// TestRestoreWithoutItsDatabase: where the process configuration keeps the
+// Control Store in PostgreSQL, restore reads the connection string that it
+// names. A database that does not answer fails both runs with RZ-CP-015: the
+// first makes no key for the root to sign, the second leaves the prepared key
+// alone, and none shows the password. A release that does not serve the driver
+// refuses the configuration.
+func TestRestoreWithoutItsDatabase(t *testing.T) {
+	const password = "canary-5be0"
+	d := newDeployment(t)
+	file, dir, set, _ := d.prepare(t)
+	url := d.write(t, "url", []byte("postgresql://ruralz:"+password+"@127.0.0.1:"+strconv.Itoa(proc.FreePort(t))+"/ruralz\n"))
+	env := []string{EnvConfig + "=" + d.write(t, "postgres.yaml", []byte("keyEncryptionKeyFile: "+d.path("kek")+"\ncontrolStore:\n  driver: postgres\n  postgres:\n    urlFile: "+url+"\n"))}
+	other := filepath.Join(t.TempDir(), "other")
+	prepare := []string{file, "--prepare", "--data-dir", other, "--backup-key-file", d.path("backup.key")}
+	restore := []string{file, "--data-dir", dir, "--backup-key-file", d.path("backup.key"), "--advertise", "10.0.0.9:8092", "--anchor-set", set}
+	preview, release := milestone.Preview(), milestone.Serving{Release: 3}
+	for _, tt := range []struct {
+		name    string
+		args    []string
+		serving *milestone.Serving
+		want    string
+	}{
+		{"--prepare", prepare, &preview, "RZ-CP-015: there is no connection to the database: "},
+		{"the restore", restore, &preview, "RZ-CP-015: there is no connection to the database: "},
+		{"--prepare of a release without the driver", prepare, &release, "RURALZ_CONFIG: "},
+		{"the restore of a release without the driver", restore, &release, "controlStore.driver postgres is Planned (M4: Multi-region)"},
+	} {
+		code, out, errOut := run(t, Options{Clock: d.clk, Serving: tt.serving}, env, append([]string{"control", "restore"}, tt.args...)...)
+		if code != command.ExitNoResult || out != "" || !strings.Contains(errOut, tt.want) || strings.Contains(errOut, password) {
+			t.Errorf("%s = %d, %q, %q, want 2 and %q, without the password", tt.name, code, out, errOut, tt.want)
+		}
+		if _, err := os.Stat(other); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s made the data directory: %v", tt.name, err)
+		}
+		if got := files(t, dir); !slices.Equal(got, []string{backup.PreparedKeyFile}) {
+			t.Errorf("%s left %v, want the prepared key alone", tt.name, got)
+		}
 	}
 }
 

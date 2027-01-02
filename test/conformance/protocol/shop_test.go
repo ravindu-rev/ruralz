@@ -137,8 +137,9 @@ const (
 	// doFailLate ends it with failure behind the replies.
 	doFailLate = "fail-late"
 	// doBusy ends the first call of a case with UNAVAILABLE at once, before it
-	// reads a message.
-	doBusy = "busy"
+	// reads a message, and doBusyLate does so behind its response headers.
+	doBusy     = "busy"
+	doBusyLate = "busy-late"
 	// doLarge answers with a message of largeMessage bytes.
 	doLarge = "large"
 	// doPack compresses the replies.
@@ -391,6 +392,11 @@ func (s *shop) serve(server string) mockgrpc.Handler {
 				return nil
 			}
 		case do == doBusy && n == 1:
+			return mockgrpc.Status(uint32(codes.Unavailable), "busy")
+		case do == doBusyLate && n == 1:
+			if err := c.SendHeader(); err != nil {
+				return err
+			}
 			return mockgrpc.Status(uint32(codes.Unavailable), "busy")
 		}
 		lead := map[string][]string{leadName: {"one", "two"}, leadName + binaryTag: {binaryOne}, serverName: {server}}

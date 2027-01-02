@@ -117,7 +117,7 @@ func TestStreamReservesFirst(t *testing.T) {
 		works = append(works, allocs.Work{
 			Name: name, Refused: strings.HasSuffix(payloads[len(payloads)-1], ","),
 			// The Reader is there before the first event.
-			Beside: 1 << 10,
+			Beside: 5 << 8,
 			Do: func(b *allocs.Ledger) (any, int64, error) {
 				a := &Answer{budget: b, body: of.body, format: of.format, framing: of.framing}
 				err := a.read(1 << 30)

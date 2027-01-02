@@ -6,6 +6,7 @@ package keys
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -20,11 +21,13 @@ const KEKSize = 32
 
 // KEK is a key-encryption key, read from the file the process setting
 // keyEncryptionKeyFile names and shared by every replica. It wraps the
-// online key and the CA keys in the Control Store with AES-256-GCM; its ID,
-// the SHA-256 of its bytes, tells which key wrapped a record.
+// online key and the CA keys in the Control Store with AES-256-GCM, and keys
+// for other purposes derive from it; its ID, the SHA-256 of its bytes, tells
+// which key wrapped a record.
 type KEK struct {
-	aead cipher.AEAD
-	id   string
+	aead   cipher.AEAD
+	id     string
+	secret [KEKSize]byte
 }
 
 // LoadKEK reads a key-encryption key file, which holds exactly KEKSize
@@ -54,11 +57,27 @@ func NewKEK(key []byte) (*KEK, error) {
 		return nil, fmt.Errorf("key-encryption key: %w", err)
 	}
 	sum := sha256.Sum256(key)
-	return &KEK{aead: aead, id: "sha256:" + hex.EncodeToString(sum[:])}, nil
+	return &KEK{aead: aead, id: "sha256:" + hex.EncodeToString(sum[:]), secret: [KEKSize]byte(key)}, nil
 }
 
 // ID returns the key's ID: sha256: and the hex SHA-256 of its bytes.
 func (k *KEK) ID() string { return k.id }
+
+// String returns the key's ID, so that printing a key never shows its bytes.
+func (k *KEK) String() string { return k.id }
+
+// Derive returns an AES-256 key for a purpose other than wrapping: HKDF-SHA-256
+// of the key-encryption key, with the purpose in its label. Each purpose and
+// salt has a key of its own, which tells nothing about the key-encryption key
+// or another derived one. Every release derives the same, as the replicas of
+// two releases run side by side during an upgrade.
+func (k *KEK) Derive(purpose string, salt []byte) ([]byte, error) {
+	key, err := hkdf.Key(sha256.New, k.secret[:], salt, "ruralz.derived-key.v1\x00"+purpose, KEKSize)
+	if err != nil {
+		return nil, fmt.Errorf("key-encryption key: derive a key: %w", err)
+	}
+	return key, nil
+}
 
 // errUnwrap reports a wrapped key that does not open under its KEK.
 var errUnwrap = errors.New("the wrapped key does not open under its key-encryption key")

@@ -1,0 +1,1 @@
+ruralz.yaml:19:14 error RZ-CFG-005 Gateway/edge spec.eventSources[name=returns].group: event sources "orders" and "returns" share the messages of stream "SHOP" as one group, so each message goes to either of them (give each source a group of its own, or make one source of both) (the same group set in ruralz.yaml:14:14)

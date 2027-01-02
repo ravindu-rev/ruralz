@@ -37,6 +37,12 @@ const (
 	// CodeResponseTooLarge: buffered plain upstreams response over its cap
 	// (502).
 	CodeResponseTooLarge = "RZ-UP-010"
+	// CodeUnconfirmed: the messages of a broker Upstream that wait for their
+	// confirmation are as many as a Node holds (503).
+	CodeUnconfirmed = "RZ-UP-012"
+	// CodeRefused: a broker refused the message or the sign-in of the Node
+	// (502).
+	CodeRefused = "RZ-UP-013"
 	// CodeRouteTimeout: Route timeout expired before any Upstream attempt
 	// (504, area 4).
 	CodeRouteTimeout = "RZ-RT-007"
@@ -67,6 +73,8 @@ func Codes() []CodeInfo {
 		{CodeNoEndpoint, 503, "Endpoint set empty"},
 		{CodeAfterCommit, 0, "Upstream failed after commit; the stream ended with an error"},
 		{CodeResponseTooLarge, 502, "Buffered plain `upstreams` response over its cap"},
+		{CodeUnconfirmed, 503, "The producer buffer of a broker Upstream is full"},
+		{CodeRefused, 502, "A broker refused a message or the sign-in of the Node"},
 	}
 }
 
@@ -75,9 +83,9 @@ func Codes() []CodeInfo {
 // resolves statuses from constants); 0 for RZ-UP-009 and unknown codes.
 func Status(code string) int {
 	switch code {
-	case CodeConnect, CodeTLS, CodeReset, CodeRetriesFailed, CodeResponseTooLarge:
+	case CodeConnect, CodeTLS, CodeReset, CodeRetriesFailed, CodeResponseTooLarge, CodeRefused:
 		return 502
-	case CodeBreakerOpen, CodeBulkheadFull, CodeNoEndpoint:
+	case CodeBreakerOpen, CodeBulkheadFull, CodeNoEndpoint, CodeUnconfirmed:
 		return 503
 	case CodeTimeout, CodeRouteTimeout:
 		return 504
@@ -95,11 +103,13 @@ var (
 	ErrBulkheadFull = errors.New("resilience: bulkhead full")
 	// ErrNoEndpoint is the cause of RZ-UP-008.
 	ErrNoEndpoint = errors.New("resilience: no Endpoint")
+	// ErrUnconfirmed is the cause of RZ-UP-012.
+	ErrUnconfirmed = errors.New("resilience: too many messages wait for their confirmation")
 )
 
 // Gate is a check that refuses a leg (Leg.Begin) or one of its attempts
-// (Leg.StartAttempt for the breaker, and the Upstream core's Endpoint set
-// and bulkhead checks before Leg.AbandonAttempt).
+// (Leg.StartAttempt for the breaker, and the Upstream core's Endpoint set,
+// bulkhead and unconfirmed message checks before Leg.AbandonAttempt).
 type Gate uint8
 
 // Gates.
@@ -113,6 +123,9 @@ const (
 	GateBulkhead
 	// GateNoEndpoint is an empty Endpoint set: RZ-UP-008.
 	GateNoEndpoint
+	// GateUnconfirmed is a broker Upstream with as many messages without a
+	// confirmation as a Node holds: RZ-UP-012.
+	GateUnconfirmed
 )
 
 // Code returns the gate's code, "" for GateNone.
@@ -124,6 +137,8 @@ func (g Gate) Code() string {
 		return CodeBulkheadFull
 	case GateNoEndpoint:
 		return CodeNoEndpoint
+	case GateUnconfirmed:
+		return CodeUnconfirmed
 	default:
 		return ""
 	}
@@ -139,6 +154,8 @@ func (g Gate) Err() error {
 		return errcode.Wrap(CodeBulkheadFull, ErrBulkheadFull)
 	case GateNoEndpoint:
 		return errcode.Wrap(CodeNoEndpoint, ErrNoEndpoint)
+	case GateUnconfirmed:
+		return errcode.Wrap(CodeUnconfirmed, ErrUnconfirmed)
 	default:
 		return nil
 	}
@@ -153,8 +170,8 @@ type Outcome struct {
 	Kind Kind
 	// Attempts is the number of attempts that ran; more than 1 means a
 	// retry ran. A retry that could not start (breaker open, bulkhead
-	// full, no Endpoint) is not an attempt: the leg ends with the previous
-	// attempt's outcome.
+	// full, no Endpoint, too many unconfirmed messages) is not an attempt:
+	// the leg ends with the previous attempt's outcome.
 	Attempts int
 	// Expired is true when the leg or Route deadline expired during the
 	// leg, for example during a backoff.
@@ -169,13 +186,13 @@ type Outcome struct {
 // taking the first match:
 //
 //  1. no attempt ran and a gate refused the leg: the gate's code
-//     (RZ-UP-005, RZ-UP-006, RZ-UP-008);
+//     (RZ-UP-005, RZ-UP-006, RZ-UP-008, RZ-UP-012);
 //  2. the leg or Route deadline expired, or the final attempt hit its
 //     deadline: RZ-UP-003;
 //  3. a retry ran and the last attempt ended in connect, tls or reset:
 //     RZ-UP-007;
 //  4. otherwise the last kind: RZ-UP-001 connect, RZ-UP-002 tls,
-//     RZ-UP-004 reset.
+//     RZ-UP-004 reset, RZ-UP-013 refused, also after a retry.
 //
 // It returns "" when the leg returns a response. An outcome with neither a
 // response nor an error kind (which the attempt loop never produces) is
@@ -194,6 +211,8 @@ func SelectCode(o Outcome) string {
 		return CodeConnect
 	case o.Kind == KindTLS:
 		return CodeTLS
+	case o.Kind == KindRefused:
+		return CodeRefused
 	default:
 		return CodeReset
 	}

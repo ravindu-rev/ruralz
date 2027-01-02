@@ -13,6 +13,8 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -131,7 +133,7 @@ func (h *Holder) endPinned(ctx context.Context, s *snapshot.Snapshot, reason sna
 	s.Pins.End()
 	h.walking.Add(1)
 	walk := h.ws.begin()
-	var wg sync.WaitGroup
+	var callbacks goroutine.Group
 	var ended atomic.Int64
 	s.Pins.Each(func(r *snapshot.PinnedRequest) {
 		if ctx.Err() != nil || !h.ws.visit(r, walk) {
@@ -143,7 +145,7 @@ func (h *Holder) endPinned(ctx context.Context, s *snapshot.Snapshot, reason sna
 			h.ws.forget(r, walk)
 			return
 		}
-		wg.Go(func() {
+		callbacks.Go(func() {
 			defer func() { <-h.sem }()
 			if h.endOne(r, reason, walk) {
 				ended.Add(1)
@@ -154,9 +156,9 @@ func (h *Holder) endPinned(ctx context.Context, s *snapshot.Snapshot, reason sna
 	h.mu.Lock()
 	h.startTaskLocked(func() {
 		defer close(over)
-		wg.Wait()
 		// Unpin waits for a callback only while a walk runs.
-		h.walking.Add(-1)
+		defer h.walking.Add(-1)
+		callbacks.Wait()
 		n := ended.Load()
 		if reason == snapshot.EndGrace && n > 0 {
 			h.endedC.Add(0, uint64(n))
@@ -221,12 +223,10 @@ func (h *Holder) mark(r *snapshot.PinnedRequest, reason snapshot.EndReason) (can
 		return nil, false
 	}
 	cancel = r.Cancel
-	defer func() {
-		if v := recover(); v != nil {
-			h.log.Error("ending callback panicked", catalog.KeyError, fmt.Sprint(v))
-			ended = false
-		}
-	}()
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		h.log.Error("ending callback panicked", faultlog.Attrs(f)...)
+		ended = false
+	})
 	r.Ended = reason
 	if rc := r.RC; rc != nil {
 		// Errors mean the writer supports no deadlines (http.ErrNotSupported);

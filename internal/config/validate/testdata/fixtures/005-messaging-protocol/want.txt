@@ -1,0 +1,5 @@
+extra.yaml:4:33 error RZ-CFG-005 Upstream/ai spec.messaging: messaging applies to protocol kafka, nats or mqtt only, and this Upstream has protocol ai
+extra.yaml:9:88 error RZ-CFG-005 Upstream/graphql spec.messaging: messaging applies to protocol kafka, nats or mqtt only, and this Upstream has protocol graphql
+extra.yaml:14:81 error RZ-CFG-005 Upstream/grpc spec.messaging: messaging applies to protocol kafka, nats or mqtt only, and this Upstream has protocol grpc
+extra.yaml:19:82 error RZ-CFG-005 Upstream/http spec.messaging: messaging applies to protocol kafka, nats or mqtt only, and this Upstream has protocol http
+extra.yaml:24:89 error RZ-CFG-005 Upstream/websocket spec.messaging: messaging applies to protocol kafka, nats or mqtt only, and this Upstream has protocol websocket

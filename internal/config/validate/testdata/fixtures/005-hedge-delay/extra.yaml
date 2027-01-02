@@ -1,0 +1,101 @@
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: zero}
+spec:
+  protocol: http
+  endpoints: [{address: "a.shop.svc:8080"}]
+  retries: {hedgeDelay: 0s}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: no-attempts}
+spec:
+  protocol: http
+  endpoints: [{address: "a.shop.svc:8080"}]
+  retries: {attempts: 0, hedgeDelay: 80ms}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: zero-without-attempts}
+spec:
+  protocol: graphql
+  endpoints: [{address: "a.shop.svc:8080"}]
+  retries: {attempts: 0, hedgeDelay: 0s}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: attempt-over}
+spec:
+  protocol: http
+  endpoints: [{address: "a.shop.svc:8080"}]
+  retries: {perTryTimeout: 1s, hedgeDelay: 1s}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: leg-over}
+spec:
+  protocol: http
+  endpoints: [{address: "a.shop.svc:8080"}]
+  timeout: 3s
+  retries: {attempts: 2, perTryTimeout: 5s, hedgeDelay: 3s}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: share-over}
+spec:
+  protocol: graphql
+  endpoints: [{address: "a.shop.svc:8080"}]
+  timeout: 3s
+  retries: {hedgeDelay: 1500ms}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: third-over}
+spec:
+  protocol: http
+  endpoints: [{address: "a.shop.svc:8080"}]
+  timeout: 3s
+  retries: {attempts: 2, hedgeDelay: 1s}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: attempt-left}
+spec:
+  protocol: http
+  endpoints: [{address: "a.shop.svc:8080"}]
+  retries: {perTryTimeout: 1s, hedgeDelay: 999ms}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: longer-attempt}
+spec:
+  protocol: http
+  endpoints: [{address: "a.shop.svc:8080"}]
+  timeout: 3s
+  retries: {perTryTimeout: 2s, hedgeDelay: 1600ms}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: share-left}
+spec:
+  protocol: graphql
+  endpoints: [{address: "a.shop.svc:8080"}]
+  timeout: 3s
+  retries: {hedgeDelay: 1499ms}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: no-timeout}
+spec:
+  protocol: http
+  endpoints: [{address: "a.shop.svc:8080"}]
+  retries: {hedgeDelay: 1h}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: timeouts-of-the-route}
+spec:
+  protocol: http
+  endpoints: [{address: "a.shop.svc:8080"}]
+  timeout: 0s
+  retries: {perTryTimeout: 0s, hedgeDelay: 1m}

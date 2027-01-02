@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/bits"
 	"math/rand/v2"
+	"net"
 	"net/netip"
 	"slices"
 	"sync"
@@ -16,6 +18,9 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
@@ -83,6 +88,8 @@ type Options struct {
 	// kubernetes, which the Node's Upstreams share; NewProvider needs it
 	// for that type alone.
 	Services *Services
+	// Log has the stack of a lookup that panicked; nil logs nothing.
+	Log *slog.Logger
 }
 
 // Source owns the Endpoint set of one Upstream with static endpoints or dns
@@ -91,6 +98,8 @@ type Options struct {
 // flight.
 type Source struct {
 	reporter
+	upstream      string
+	log           *slog.Logger
 	spec          Spec
 	key           string
 	clk           clock.Clock
@@ -133,6 +142,8 @@ func New(spec Spec, o Options) (*Source, error) {
 		return nil, fmt.Errorf("%w: a Source has static endpoints or dns discovery", ErrInvalidSpec)
 	}
 	s := &Source{
+		upstream:      o.Upstream,
+		log:           logger(o.Log),
 		spec:          spec,
 		key:           spec.key(),
 		clk:           o.Clock,
@@ -284,28 +295,52 @@ type answer struct {
 // ±RefreshJitter after a good answer, the backoff after a failure and
 // while an accepted NXDOMAIN or empty answer keeps the set empty, 0 when
 // the source has nothing to resolve or is closed. A failure keeps the last
-// good Endpoints and raises discovery_stale; a good answer clears it. When
-// ctx ends during the lookups nothing changes and the delay is 0. Run
-// waits for the returned delay before its next refresh.
+// good Endpoints and raises discovery_stale; a good answer clears it. A
+// lookup that panics is a failure too (docs/architecture/03-data-plane.md
+// "Goroutines"). When ctx ends during the lookups nothing changes and the
+// delay is 0. Run waits for the returned delay before its next refresh.
 func (s *Source) Refresh(ctx context.Context) (*Set, time.Duration) {
 	s.refresh.Lock()
 	defer s.refresh.Unlock()
 	if !s.dynamic || s.isClosed() {
 		return s.cur.Load(), 0
 	}
-	var a answer
-	switch {
-	case s.spec.DNS != nil && s.spec.DNS.PortName != "":
-		a = s.resolveSRV(ctx)
-	case s.spec.DNS != nil:
-		a = s.resolveIP(ctx)
-	default:
-		a = s.resolveStatic(ctx)
-	}
+	a := s.resolve(ctx)
 	if ctx.Err() != nil {
 		return s.cur.Load(), 0
 	}
 	return s.apply(a)
+}
+
+// resolve makes the lookups of one refresh.
+func (s *Source) resolve(ctx context.Context) (a answer) {
+	err := goroutine.Try(func() error {
+		switch {
+		case s.spec.DNS != nil && s.spec.DNS.PortName != "":
+			a = s.resolveSRV(ctx)
+		case s.spec.DNS != nil:
+			a = s.resolveIP(ctx)
+		default:
+			a = s.resolveStatic(ctx)
+		}
+		return nil
+	})
+	if err != nil {
+		s.log.ErrorContext(ctx, msgPanic, append([]any{catalog.KeyUpstream, s.upstream, catalog.KeyError, err}, faultlog.Of(err)...)...)
+		a = answer{err: fmt.Errorf("discovery: %w", err)}
+	}
+	return a
+}
+
+// msgPanic is the log message of a lookup, a list or a watch that panicked.
+const msgPanic = "Endpoint discovery panic recovered"
+
+// logger returns l, or a logger that discards for nil.
+func logger(l *slog.Logger) *slog.Logger {
+	if l == nil {
+		return slog.New(slog.DiscardHandler)
+	}
+	return l
 }
 
 // apply publishes the outcome a and returns the next delay (0 once the
@@ -450,9 +485,7 @@ func (s *Source) resolveIP(ctx context.Context) answer {
 // fails and the last set stays.
 func (s *Source) resolveSRV(ctx context.Context) answer {
 	d := s.spec.DNS
-	lctx, cancel := s.lookupContext(ctx)
-	_, records, err := s.res.LookupSRV(lctx, d.PortName, "tcp", d.Service)
-	cancel()
+	records, err := s.lookupSRV(ctx)
 	if err != nil && malformedOnly(err, records) {
 		// The resolver dropped records with invalid target names and
 		// returned the others: a good answer, whose dropped records are
@@ -514,6 +547,14 @@ func (s *Source) resolveSRV(ctx context.Context) answer {
 	return answer{endpoints: eps, publish: true, err: firstErr}
 }
 
+// lookupSRV asks for the SRV records of the service.
+func (s *Source) lookupSRV(ctx context.Context) ([]*net.SRV, error) {
+	ctx, cancel := s.lookupContext(ctx)
+	defer cancel()
+	_, records, err := s.res.LookupSRV(ctx, s.spec.DNS.PortName, "tcp", s.spec.DNS.Service)
+	return records, err
+}
+
 // hostResult is the answer for one host name.
 type hostResult struct {
 	addrs []netip.Addr
@@ -521,31 +562,32 @@ type hostResult struct {
 }
 
 // lookupHosts resolves hosts with at most MaxConcurrentLookups lookups in
-// flight, joining them before it returns; results follow hosts' order.
+// flight, joining them before it returns; results follow hosts' order. The
+// panic of one ends the others and goes on here.
 func (s *Source) lookupHosts(ctx context.Context, hosts []string) []hostResult {
 	results := make([]hostResult, len(hosts))
 	sem := make(chan struct{}, MaxConcurrentLookups)
-	var wg sync.WaitGroup
+	lookups, ctx := goroutine.NewGroup(ctx)
+	defer lookups.Wait()
 	for i, h := range hosts {
 		if a, err := netip.ParseAddr(h); err == nil {
 			results[i] = hostResult{addrs: []netip.Addr{a.Unmap()}}
 			continue
 		}
 		sem <- struct{}{}
-		wg.Go(func() {
+		lookups.Go(func() {
 			defer func() { <-sem }()
 			results[i] = s.lookupHost(ctx, h)
 		})
 	}
-	wg.Wait()
 	return results
 }
 
 // lookupHost resolves one name; an empty answer is errEmptyAnswer.
 func (s *Source) lookupHost(ctx context.Context, host string) hostResult {
-	lctx, cancel := s.lookupContext(ctx)
-	answer, err := s.res.LookupIPAddr(lctx, host)
-	cancel()
+	ctx, cancel := s.lookupContext(ctx)
+	defer cancel()
+	answer, err := s.res.LookupIPAddr(ctx, host)
 	if err == nil {
 		if addrs := ipsOf(answer); len(addrs) > 0 {
 			return hostResult{addrs: addrs}

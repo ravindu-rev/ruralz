@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -779,6 +780,31 @@ func TestRequestTrailersWithoutConnectionOptions(t *testing.T) {
 	}
 	if _, ok := tr["X-Sum"]; !ok {
 		t.Errorf("Outbound.Trailer = %v, want the client's declared X-Sum", tr)
+	}
+}
+
+// TestRequestTrailersWithoutFieldsOfAMessage checks that a declared trailer
+// field with the name of one that only a message has
+// (docs/architecture/07-multi-protocol.md "A message as a request") never
+// reaches the Forwarder, while the other declared fields do.
+func TestRequestTrailersWithoutFieldsOfAMessage(t *testing.T) {
+	k := newKit(t)
+	var tr http.Header
+	fwd := handlertest.ForwardFunc(func(_ context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+		tr = o.Trailer
+		return &snapshot.UpstreamResponse{Status: 200, Header: http.Header{}, Body: http.NoBody}, nil
+	})
+	k.publish(handlertest.Spec{Routes: []handlertest.Route{route("r", fwd)}})
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader("x"))
+	r.Trailer = http.Header{"X-Sum": nil, "Ruralz-Topics": nil}
+	for _, name := range ofMessages {
+		for _, field := range alike(name) {
+			r.Trailer[http.CanonicalHeaderKey(field)] = nil
+		}
+	}
+	k.do(r)
+	if got, want := slices.Sorted(maps.Keys(tr)), []string{"Ruralz-Topics", "X-Sum"}; !slices.Equal(got, want) {
+		t.Errorf("Outbound.Trailer has the fields %q, want %q", got, want)
 	}
 }
 

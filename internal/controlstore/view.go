@@ -4,17 +4,24 @@
 package controlstore
 
 import (
+	"iter"
 	"maps"
 	"slices"
 	"strings"
+	"time"
 )
 
 // View is a read-only view of committed state, valid only inside the
 // function that received it. Returned values are copies of the view's
 // containers; byte slices inside them are shared and never modified.
-type View struct{ st *state }
+type View struct {
+	st *state
+	// log is what the machine remembers of the last entries; nil for a
+	// snapshot and a Mirror.
+	log *changeLog
+}
 
-// Index returns the last applied Raft index.
+// Index returns the last applied log index.
 func (v View) Index() uint64 { return v.st.index }
 
 // Version returns the Control Store version, and false before the first
@@ -24,6 +31,17 @@ func (v View) Version() (Version, bool) { return v.st.version, v.st.versionSet }
 // Epoch returns the current storeEpoch: the version of the anchor set
 // that opened it, zero before any.
 func (v View) Epoch() uint64 { return v.st.epoch }
+
+// Covers reports whether the state has what the deployment knows of a Cluster:
+// of each one on a replica, and on a relay of those alone that it is fed, so that
+// what is missing there of another one means nothing.
+func (v View) Covers(cluster string) bool {
+	return v.st.scope == nil || slices.Contains(v.st.scope, cluster)
+}
+
+// Generation counts the whole states that a relay was fed, each of which may be of
+// other Clusters than the one before at the same index. It is 0 on a replica.
+func (v View) Generation() uint64 { return v.st.generation }
 
 // AnchorSet returns the highest accepted anchor set.
 func (v View) AnchorSet() (AnchorSet, bool) {
@@ -61,6 +79,10 @@ func (v View) Records(bucket, prefix string, fn func(Record) bool) {
 		}
 	}
 }
+
+// Keys returns the keys of bucket in no order, for a reader of most of them that
+// needs none.
+func (v View) Keys(bucket string) iter.Seq[string] { return maps.Keys(v.st.buckets[bucket]) }
 
 // Clusters returns the Clusters with fenced streams in the current
 // epoch, sorted.
@@ -134,6 +156,14 @@ func (v View) Accepted(a Assignment) bool {
 		got.Environment == a.Environment && got.RolloutID == a.RolloutID && string(got.Signed) == string(a.Signed)
 }
 
+// Latest reports whether a carries the fence of its Cluster's last accepted
+// assignment, the only one a stale replica still serves
+// (MayServeAssignment).
+func (v View) Latest(a Assignment) bool {
+	last, ok := v.LatestAssignment(a.Cluster)
+	return ok && last.Fence == a.Fence
+}
+
 // Promotion returns a Cluster's last accepted promotion in the current
 // epoch, which every replica, fresh or stale, sends in HeartbeatReply.
 func (v View) Promotion(cluster string) (Promotion, bool) {
@@ -203,6 +233,20 @@ func (v View) AuditSegments() []AuditSegment {
 	return out
 }
 
+// NewestAudit returns when the newest audit entry committed, sealed or not, and
+// zero before any. Nearly every write commits one, so a replica that knows an
+// entry of some time has what committed before it.
+func (v View) NewestAudit() time.Time {
+	a := v.st.audit
+	if n := len(a.entries); n > 0 {
+		return a.entries[n-1].At
+	}
+	if n := len(a.segments); n > 0 {
+		return a.segments[n-1].LastAt
+	}
+	return v.st.newestAudit
+}
+
 // AuditHead returns the digest of the newest sealed segment, the chain
 // head the next segment links to; zero before the first seal.
 func (v View) AuditHead() Digest { return v.st.audit.head }
@@ -215,10 +259,10 @@ func (v View) Backup() (BackupRecord, bool) {
 	return *v.st.backup, true
 }
 
-// Members returns the committed Raft configuration, sorted by server ID.
+// Members returns the committed members, sorted by server ID.
 func (v View) Members() []Member { return slices.Clone(v.st.members) }
 
-// IsMember reports whether id is in the committed configuration.
+// IsMember reports whether id is a committed member.
 func (v View) IsMember(id ServerID) bool { return v.st.isMember(id) }
 
 // Pending returns the pending members, sorted by server ID.
@@ -234,11 +278,14 @@ func (v View) PendingMember(id ServerID) (PendingMember, bool) {
 	return p, ok
 }
 
-// Revoked reports whether id's peer certificates are revoked.
+// Revoked reports whether id is revoked, and with it its peer certificates.
 func (v View) Revoked(id ServerID) bool {
 	_, ok := v.st.revoked[id]
 	return ok
 }
+
+// RevokedIDs returns the revoked server IDs, sorted.
+func (v View) RevokedIDs() []ServerID { return slices.Sorted(maps.Keys(v.st.revoked)) }
 
 // KnowsMembers reports whether the committed state names any member: a
 // replica that joined applies none until the leader's first snapshot or

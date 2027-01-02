@@ -1,0 +1,5 @@
+apiVersion: ruralz/v1beta1
+kind: Environment
+metadata:
+  name: prod
+spec: {}

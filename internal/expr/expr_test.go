@@ -24,7 +24,7 @@ func TestPlacesTable(t *testing.T) {
 	base := VarsBase
 	// Every place, with its result, variables, rule and milestone.
 	want := map[PlaceID]Place{
-		PlaceRouteMatchWhen:   {PlaceRouteMatchWhen, ResultBool, VarRequest | VarSource | VarNow, RuleInternalError, "M1"},
+		PlaceRouteMatchWhen:   {PlaceRouteMatchWhen, ResultBool, VarRequest | VarSource | VarNow | VarRegion, RuleInternalError, "M1"},
 		PlaceRedirectLocation: {PlaceRedirectLocation, ResultString, base, RuleRedirectFails, "M2"},
 		// A GraphQL operation's variables are the values of a map, each any
 		// JSON value.
@@ -55,9 +55,13 @@ func TestPlacesTable(t *testing.T) {
 		PlaceAccessLogWhen:          {PlaceAccessLogWhen, ResultBool, base | VarResponse | VarUpstream | VarDuration, RuleWriteEntry, "M1"},
 		PlaceSemanticCacheKey:       {PlaceSemanticCacheKey, ResultString, base | VarAI, RuleCacheBypass, "M3"},
 		PlaceTokenBudgetKey:         {PlaceTokenBudgetKey, ResultString, base | VarAI, RuleFailureMode, "M3"},
-		PlaceCandidateWhen:          {PlaceCandidateWhen, ResultBool, base | VarAI | VarRegion, RuleSkipCandidate, "M3"},
+		PlaceCandidateWhen:          {PlaceCandidateWhen, ResultBool, base | VarAI, RuleSkipCandidate, "M3"},
 		PlaceMessagingKey:           {PlaceMessagingKey, ResultString, base, RuleBadGateway, "M4"},
-		PlaceValidationRule:         {PlaceValidationRule, ResultBool, VarSelf, RuleValidationFails, "M2"},
+		PlaceMessagingTopic:         {PlaceMessagingTopic, ResultString, base, RuleBadGateway, "M4"},
+		// The headers of a message are the values of a map.
+		PlaceMessagingHeaders: {PlaceMessagingHeaders, ResultString, base, RuleBadGateway, "M4"},
+		PlaceMessagingID:      {PlaceMessagingID, ResultString, base, RuleBadGateway, "M4"},
+		PlaceValidationRule:   {PlaceValidationRule, ResultBool, VarSelf, RuleValidationFails, "M2"},
 	}
 	places := Places()
 	if len(places) != len(want) {
@@ -99,7 +103,7 @@ func TestPlacesTable(t *testing.T) {
 }
 
 func TestVarNames(t *testing.T) {
-	if got := VarsBase.Names(); !slices.Equal(got, []string{"request", "source", "route", "consumer", "auth", "now"}) {
+	if got := VarsBase.Names(); !slices.Equal(got, []string{"request", "source", "route", "consumer", "auth", "now", "region"}) {
 		t.Fatalf("VarsBase.Names() = %v", got)
 	}
 	all := Var(0)

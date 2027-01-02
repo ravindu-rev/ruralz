@@ -1,0 +1,28 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 22,
+    "column": 13,
+    "resource": {
+      "kind": "Upstream",
+      "name": "orders"
+    },
+    "path": [
+      "spec",
+      "retries",
+      "budget"
+    ],
+    "message": "retries.budget has room for no retry, with percent 0 and min 0, and retries.attempts is 2",
+    "hint": "set retries.attempts to 0 for no retries",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 21,
+        "column": 15,
+        "message": "attempts set in"
+      }
+    ]
+  }
+]

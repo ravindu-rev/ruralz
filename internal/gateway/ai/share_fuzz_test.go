@@ -44,6 +44,7 @@ func askings() []asking {
 		url      = `"https://images.example.com/bee.png"`
 		seen     = `{"model":"chat","messages":[{"role":"user","content":[{"type":"text","text":"Hi"},{"type":"image_url","image_url":{"url":` + url + `}}]}]}`
 		file     = `{"parts":[{"text":"Hi"},{"fileData":{"mimeType":"application/pdf","fileUri":"gs://bees/a.pdf"}}]}`
+		claude   = `"anthropic_version":"bedrock-2023-05-31","max_tokens":9,`
 	)
 	chats := []string{
 		`{"model":"chat",` + hi + `,` + tool + `}`,
@@ -97,6 +98,12 @@ func askings() []asking {
 		{"embed of ollama", v1alpha1.AIDialectOllama, "/api/embed", vectors, ""},
 		{"chat of the façade", "", chatPath, chats, seen},
 		{"embeddings of the façade", "", "/v1/embeddings", vectors, ""},
+		{"invoke", v1alpha1.AIDialectBedrock, "/model/chat/invoke", []string{
+			`{` + claude + `"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"f","input":<json>}]}]}`,
+			`{` + claude + `"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":<text>}]}]}`,
+			`{` + claude + hi + `,"tools":[{"name":"f","input_schema":<json>}]}`,
+			`{` + claude + hi + `,"metadata":<json>}`,
+		}, `{` + claude + `"messages":[{"role":"user","content":[{"type":"document","source":{"type":"url","url":"https://files.example.com/bees.pdf"}}]}]}`},
 	}
 }
 
@@ -211,7 +218,7 @@ func asSet(t *testing.T, a asking, body string) string {
 	if err != nil || !ok {
 		return ""
 	}
-	if !strings.Contains(a.path, "/chat:") && !strings.Contains(a.path, "/chat/converse") {
+	if !strings.Contains(a.path, "/chat:") && !strings.HasPrefix(a.path, "/model/") {
 		o.Set("model", "chat")
 		o.Set("stream", false)
 	}

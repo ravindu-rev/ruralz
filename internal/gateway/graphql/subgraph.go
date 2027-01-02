@@ -175,7 +175,9 @@ func (g *subgraph) RoundTrip(r *http.Request) (answer *http.Response, err error)
 		}
 		f.unit = func() { units.Release(1) }
 	}
-	u, err := g.send(ctx, of, f, text)
+	own := worded(of.o, text, accepted)
+	own.Idempotency = snapshot.IdempotentIf(!planner.Mutates(r))
+	u, err := g.send(ctx, of, f, own)
 	if err != nil {
 		return nil, err
 	}
@@ -193,13 +195,13 @@ func (g *subgraph) RoundTrip(r *http.Request) (answer *http.Response, err error)
 	return &http.Response{StatusCode: u.Status, Body: g.body(ctx, f, u.Body), Request: r}, nil
 }
 
-// send runs the leg of the request f, whose body is text, for the client's request of
-// the run of. Of the latter the subgraph gets the header fields that go on with a fixed
-// operation too (outgoingHeader), and nothing else.
-func (g *subgraph) send(ctx context.Context, of *run, f *fetch, text []byte) (*snapshot.UpstreamResponse, error) {
+// send runs the leg of the request f, which is own, for the client's request of the run
+// of. Of the latter the subgraph gets the header fields that go on with a fixed operation
+// too (outgoingHeader), and nothing else.
+func (g *subgraph) send(ctx context.Context, of *run, f *fetch, own *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
 	clk, o := g.of.engine.clk, of.o
 	f.part.Sent = clk.Now()
-	u, err := g.leg.Leg(ctx, worded(o, text, accepted), upstream.Target{
+	u, err := g.leg.Leg(ctx, own, upstream.Target{
 		Step: g.name, Method: http.MethodPost, Path: g.path, MaxBodyBytes: g.most,
 	})
 	f.part.Received = clk.Now()

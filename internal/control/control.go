@@ -7,12 +7,20 @@
 // configuration file RURALZ_CONFIG names, which it reloads on SIGHUP or
 // when the file changes. Where GOMEMLIMIT is unset it gives the Go runtime
 // 90% of the memory limit of the process's cgroups (internal/cgroup) and logs
-// the value. It runs the Control Store over Raft on 8092, with the CAs the
-// first serve of an empty Control Store creates or loads, replica join and
-// certificate renewal over 8092, the REST API on 8090, the Control Stream on
-// 8091 and port 9902, and, as a replica of the Helm chart whose build serves
-// several apiVersions, the conversion webhook on 8093. SIGTERM fails /readyz,
-// sends the Nodes to other replicas, transfers leadership and stops.
+// the value. It runs the Control Store, with the CAs the first serve of an
+// empty one creates or loads and the renewal of the replicas' certificates:
+// over Raft on 8092, where replicas join, or, as controlStore.driver postgres
+// has it, in a PostgreSQL database, where a start waits for the database and a
+// replica needs no join. Under either driver 8092 serves the regional relays,
+// which join there. It serves the REST API on 8090, the Control Stream on 8091
+// and port 9902, and, as a replica of the Helm chart whose build serves several
+// apiVersions, the conversion webhook on 8093. SIGTERM fails /readyz, sends the
+// Nodes to other replicas, transfers leadership and stops.
+//
+// On a data directory that it joined with a token for the role relay it is a
+// regional relay instead (regional.go), Planned (M4: Multi-region): it serves the
+// Nodes of its Clusters on 8091 what the replicas of the home Region feed it, and
+// port 9902, and nothing else.
 //
 // Run is what ruralz-control calls. It is RunWith on the real machine, so
 // test/integration/control, which runs several replicas in one process
@@ -39,7 +47,11 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/control/builder"
 	"github.com/ravindu-rev/ruralz/internal/control/conversion"
+	"github.com/ravindu-rev/ruralz/internal/control/regional"
+	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/postgres"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/sockbuf"
@@ -55,7 +67,9 @@ const (
 	// ExitRefused is a configuration or start refusal: an invalid process
 	// configuration file or setting, an argument, a missing
 	// RURALZ_ADVERTISE on a first serve, a data directory that does not
-	// match it, or a port another process holds.
+	// match it or belongs to what this release does not serve, a port another
+	// process holds, or a Control Store that halts before the replica serves
+	// from it.
 	ExitRefused = 2
 )
 
@@ -71,7 +85,8 @@ const (
 	EnvBindLoopback = "RURALZ_BIND_LOOPBACK"
 )
 
-// Ports of a replica (docs/_meta/foundation-pack.md section 2).
+// Ports of a replica (docs/_meta/foundation-pack.md section 2). A regional relay
+// has PortStream and PortAdmin alone.
 const (
 	PortAPI     = 8090
 	PortStream  = 8091
@@ -160,6 +175,10 @@ type Options struct {
 	// Raft adjusts the Control Store configuration before it opens, such
 	// as tests shortening raft's timing.
 	Raft func(*raft.Config)
+	// Postgres is Raft for the postgres driver.
+	Postgres func(*postgres.Config)
+	// Relay is Raft for a regional relay.
+	Relay func(*regional.StoreConfig)
 	// Stream wraps the handler of 8091, below TLS, for a test that watches
 	// or faults what Nodes and the replica exchange; nil serves it as it
 	// is.
@@ -189,11 +208,22 @@ type Options struct {
 	// Releases are builder.Options.Releases, for a test that upgrades to a
 	// release that is not made yet; nil is those up to this one.
 	Releases []builder.Release
+	// ObjectVersions are the versions in which the replica reads the objects of
+	// a Kubernetes cluster, such as v1beta1, for a test of a release that reads
+	// them in one alone; nil is every one that it converts.
+	ObjectVersions []string
 
 	// files replaces the root directory of the process, which has the files of
 	// its cgroups, and setMemoryLimit debug.SetMemoryLimit (tests).
 	files          fs.FS
 	setMemoryLimit func(int64) int64
+	// fileLimit replaces fdlimit.Limit (tests).
+	fileLimit func() (uint64, bool)
+	// ceilings replaces ceilingOf (tests).
+	ceilings func(port int) ceiling
+	// store returns what a replica uses in place of the Control Store that it
+	// opened (tests).
+	store func(controlstore.Replica) controlstore.Replica
 }
 
 // getenv returns the configured settings reader.
@@ -228,6 +258,14 @@ func (o Options) clock() clock.Clock {
 	return o.Clock
 }
 
+// ceiling returns the ceiling of a port.
+func (o Options) ceiling(port int) ceiling {
+	if o.ceilings == nil {
+		return ceilingOf(port)
+	}
+	return o.ceilings(port)
+}
+
 // listen binds a port.
 func (o Options) listen(ctx context.Context, port int, loopback bool) (net.Listener, error) {
 	if o.Listen != nil {
@@ -243,8 +281,8 @@ func (o Options) listen(ctx context.Context, port int, loopback bool) (net.Liste
 
 // listenConfig returns how a port is bound. Anybody may connect to 8090, 8091, 8093
 // and 9902, so the kernel holds little for each connection there (internal/sockbuf).
-// Only replicas get past the handshake of 8092, over which a follower takes the
-// whole Control Store at once.
+// Only replicas and regional relays get past the handshake of 8092, over which a
+// follower takes the whole Control Store at once, and a relay its part of it.
 func listenConfig(port int) net.ListenConfig {
 	var lc net.ListenConfig
 	if port != PortPeer {
@@ -310,7 +348,14 @@ func runOnClock(ctx context.Context, args []string, stdout, stderr io.Writer, pr
 
 // RunWith is Run with the process's dependencies replaced, for a process
 // that runs several replicas.
-func RunWith(ctx context.Context, args []string, stdout, stderr io.Writer, o Options) int {
+func RunWith(ctx context.Context, args []string, stdout, stderr io.Writer, o Options) (code int) {
+	// A panic of a part stops the replica in order. What comes here is one of the
+	// start, which took back what it had started, or one of the last step of a
+	// stop, after which no log is left that could tell of it.
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		_, _ = fmt.Fprintf(stderr, "ruralz-control: %v\n", f)
+		code = ExitFailure
+	})
 	if len(args) > 0 {
 		_, _ = fmt.Fprintf(stderr, "ruralz-control takes no flags or arguments; its settings are the RURALZ_* environment variables and the %s file\n", EnvConfig)
 		return ExitRefused

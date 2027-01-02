@@ -18,14 +18,17 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/cel/celtest"
+	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/filter/builtin"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
 	"github.com/ravindu-rev/ruralz/internal/gateway/executor"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
@@ -34,6 +37,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/problem"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // epoch is the fake clock's start for tests that never touch a socket.
@@ -77,10 +81,18 @@ type kitOptions struct {
 	region string
 	// mirrors runs the Node's mirror Runner, on the kit's clock.
 	mirrors bool
+	// stripes are the metric stripes of the Node; 0 is one.
+	stripes int
 	// wall, when set, is the handler's wall clock, apart from its clock.
 	wall *clocktest.Fake
-	// env is the environment of a Node that serves a Bundle (newServed).
-	env map[string]string
+	// env is the environment of a Node that serves a Bundle (newServed), brokers are
+	// its clients of message brokers by protocol, and filters changes what its Filters
+	// are built with.
+	env     map[string]string
+	brokers map[v1alpha1.UpstreamProtocol]messaging.Open
+	// sessions, when set, makes the clock of its GraphQL sessions from that of the kit.
+	sessions func(clock.Clock) clock.Clock
+	filters  func(*builtin.Options)
 }
 
 // newKit returns a kit whose connection comes from 192.0.2.10:40000 on the
@@ -95,7 +107,7 @@ func newKit(t *testing.T, mods ...func(*kitOptions)) *kit {
 		t: t, clk: clocktest.New(o.start), tracer: &handlertest.Tracer{}, alog: &handlertest.AccessLog{},
 		node: handlertest.NewNode(), plan: handlertest.NewPlan(), logs: &logCapture{},
 	}
-	k.holder = retire.New(retire.Config{Clock: k.clk, Stripes: 1})
+	k.holder = retire.New(retire.Config{Clock: k.clk, Stripes: max(o.stripes, 1)})
 	k.units = admission.NewUnits(o.units)
 	k.pre = admission.NewPreRouting(o.preRouting, k.clk)
 	k.budget = body.NewBudget(64<<20, &handlertest.Gauge{})
@@ -163,9 +175,15 @@ func (k *kit) publish(spec handlertest.Spec) *snapshot.Snapshot {
 		spec.Metrics = k.plan
 	}
 	s := handlertest.Snapshot(k.t, spec)
+	s.Pins = snapshot.NewPins(k.holder.Stripes())
 	for _, l := range s.Listeners {
 		if l.Metrics == nil {
 			l.Metrics = k.plan.Listener(l.Name)
+		}
+	}
+	for _, e := range s.EventSources {
+		if e.Requests == nil {
+			e.Requests = k.plan.Listener(e.Name)
 		}
 	}
 	for _, rt := range s.Routes {

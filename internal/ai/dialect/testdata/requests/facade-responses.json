@@ -1,0 +1,35 @@
+{
+  "cache_control": {"type": "ephemeral"},
+  "model": "assistant",
+  "instructions": "Answer in one sentence.",
+  "input": [
+    {"role": "system", "content": [{"type": "input_text", "text": "Name your files.", "cache_control": {"type": "ephemeral", "ttl": "1h"}}]},
+    {"type": "message", "role": "user", "content": [
+      {"type": "input_text", "text": "What is in these?", "prompt_cache_breakpoint": {"mode": "explicit", "ttl": "12h"}},
+      {"type": "input_image", "detail": "auto", "image_url": "data:image/png;base64,iVBORw0KGgo=", "cache_control": {"type": "ephemeral"}},
+      {"type": "input_file", "filename": "menu.pdf", "file_data": "data:application/pdf;base64,JVBERi0="},
+      {"type": "input_audio", "audio_url": "data:audio/wav;base64,UklGRg=="}
+    ]},
+    {"type": "reasoning", "id": "rs_ruralz_AAAABBBBCCCCDDDD_0", "summary": [{"type": "summary_text", "text": "Look at the files."}], "encrypted_content": "ruralz1:tMMMMMMMMTTTTTTTTc2ln"},
+    {"type": "reasoning", "id": "rs_ruralz_AAAABBBBCCCCDDDD_1", "summary": []},
+    {"type": "reasoning", "id": "rs_1", "summary": [{"type": "summary_text", "text": "Ask for the weather."}], "encrypted_content": "gAAAAABoISQ24OyVRYbk==", "status": null},
+    {"type": "reasoning", "id": "rs_2", "summary": []},
+    {"type": "message", "id": "msg_ruralz_AAAABBBBCCCCDDDD_2", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "Let me look.", "annotations": [], "logprobs": []}]},
+    {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "phase": "commentary", "content": [{"type": "output_text", "text": "One more thing.", "annotations": []}, {"type": "refusal", "refusal": "No more than that."}]},
+    {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "look_up", "arguments": "{\"city\": \"Oslo\"}", "status": "completed", "caller": {"type": "direct"}, "async": false},
+    {"type": "function_call_output", "id": "fco_1", "call_id": "call_1", "output": [{"type": "input_text", "text": "7 degrees", "cache_control": {"type": "ephemeral"}}]},
+    {"type": "custom_tool_call", "id": "ctc_1", "call_id": "call_2", "name": "shell", "input": "ls files"},
+    {"type": "custom_tool_call_output", "id": "ctco_1", "call_id": "call_2", "output": "total 0"},
+    {"type": "item_reference", "id": "msg_2"}
+  ],
+  "include": ["reasoning.encrypted_content"],
+  "max_output_tokens": 4000,
+  "parallel_tool_calls": true,
+  "prompt_cache_key": "thread 17",
+  "reasoning": {"effort": "low", "summary": "auto"},
+  "store": false,
+  "stream": true,
+  "text": {"verbosity": "medium", "format": {"type": "json_schema", "name": "summary", "description": "What the files hold", "strict": true, "schema": {"type": "object", "properties": {"files": {"type": "integer"}}}}},
+  "tool_choice": {"type": "allowed_tools", "mode": "auto", "tools": [{"type": "function", "name": "look_up"}]},
+  "tools": [{"type": "function", "name": "look_up", "description": "Weather of a city", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}, "strict": false}]
+}

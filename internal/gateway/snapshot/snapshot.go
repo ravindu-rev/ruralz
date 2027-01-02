@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package snapshot is the compiled, immutable form of one Revision that
-// the request path reads lock-free: Routers per listener, compiled Routes
-// with per-Phase Filter arrays and forwarders, listener and Gateway
-// settings, compiled Consumers, CEL programs and metric handles. It is
+// the request path reads lock-free: Routers per listener and event source,
+// compiled Routes with per-Phase Filter arrays and forwarders, listener and
+// Gateway settings, compiled Consumers, CEL programs and metric handles. It is
 // built by internal/gateway/compile, published and retired by
 // internal/gateway/retire, and read by the handler, executor, Router and
 // Upstream layer. It also fixes the request-path contracts between those
@@ -22,6 +22,7 @@ package snapshot
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"net/http"
@@ -58,7 +59,10 @@ type Snapshot struct {
 	Gateway Gateway
 	// Listeners are the client listeners in name order.
 	Listeners []*Listener
-	// Routers holds one Router per listener name.
+	// EventSources are the event sources by name.
+	EventSources map[string]*EventSource
+	// Routers holds one Router per listener and per event source, by its name, which
+	// no two of them share.
 	Routers map[string]Router
 	// Routes are indexed by Route.Index.
 	Routes []*Route
@@ -69,6 +73,10 @@ type Snapshot struct {
 	Documents graphql.Documents
 	// Consumers are the compiled Consumers by name.
 	Consumers map[string]*expr.Consumer
+	// ConsumerDigests says, by name, what each Consumer is but for its
+	// credentials, for the open connections of devices (ListenerMQTT); nil
+	// without an mqtt or mqtts listener.
+	ConsumerDigests map[string]Digest
 	// Programs is the CEL program set, passed as prev to the next Builder.
 	Programs expr.ProgramSet
 	// Metrics is the admission plan of the Revision.
@@ -89,6 +97,8 @@ type Snapshot struct {
 	Legs LegRunner
 	// MirrorLegs sends the mirror legs of the Routes' mirrors.
 	MirrorLegs MirrorLegs
+	// Letters publishes the dead letters of the event sources.
+	Letters LetterLegs
 	// StateStore and CacheStore are the retained State Store handles.
 	StateStore, CacheStore StoreHandle
 	// Resources are closed at zero pins unless a newer snapshot shares them.
@@ -177,8 +187,10 @@ type Listener struct {
 	ProxyProtocol bool
 	// Hostnames limits the listener; empty accepts any host.
 	Hostnames []string
-	// TLS is set for https.
+	// TLS is set for https and mqtts.
 	TLS *ListenerTLS
+	// MQTT is set for mqtt and mqtts, whose connections are those of devices.
+	MQTT *ListenerMQTT
 	// HTTP3 serves HTTP/3 on the UDP port of the same number; https only.
 	HTTP3 bool
 	// AltSvc is the Alt-Svc field of every HTTP/1.1 and HTTP/2 response,
@@ -208,10 +220,40 @@ type ListenerTLS struct {
 	MinVersion uint16
 	// Certificates in name order; values come from the secret Store.
 	Certificates []Certificate
-	// RequestClientCert is true when a Route bound to the listener has
-	// auth.mtls in its effective chain.
+	// RequestClientCert is true when a Route bound to the https listener has
+	// auth.mtls in its effective chain, or when that is the Policy that signs
+	// the devices of the mqtts listener in.
 	RequestClientCert bool
 }
+
+// ListenerMQTT is what a listener needs to serve devices
+// (docs/architecture/07-multi-protocol.md "MQTT listeners").
+type ListenerMQTT struct {
+	// MaxConnections bounds the open connections of the listener.
+	MaxConnections int
+	// MaxKeepAlive is the longest keep-alive that the Node accepts.
+	MaxKeepAlive time.Duration
+	// ReceiveMaximum bounds how many messages of one connection run at once.
+	ReceiveMaximum int
+	// SignIn is the chain that judges the CONNECT of a device: the one Policy
+	// that mqtt.authentication names, in onRequestHeaders.
+	SignIn Chain
+	// Keeper is the Filter of that Policy, which judges the sign-in of an open
+	// connection.
+	Keeper filter.Keeper
+	// Digest says what the open connections of the listener go by.
+	Digest Digest
+}
+
+// Digest says what something of a Revision is, by its content: it is another one
+// where the content is, whichever snapshot holds it. An open connection of a device
+// outlives the snapshot of its sign-in, and tells by the digests of a later one
+// whether the sign-in still stands: that of its listener, over the port, the protocol,
+// proxyProtocol, the tls block, the name in mqtt.authentication and the spec of that
+// Policy, and that of its Consumer, over the labels and the spec but for the
+// credentials, which the Policy judges by themselves (filter.Keeper)
+// (docs/architecture/07-multi-protocol.md "Life of a connection").
+type Digest [sha256.Size]byte
 
 // Certificate references one served certificate and key.
 type Certificate struct {
@@ -220,7 +262,8 @@ type Certificate struct {
 	PrivateKey  secret.Ref
 }
 
-// Router is one listener's compiled Router (internal/gateway/router).
+// Router is the compiled Router of one listener or one event source
+// (internal/gateway/router).
 type Router interface {
 	// Match selects a Route. params is caller storage for the winner's
 	// captures; with room for them, Match allocates nothing outside
@@ -233,11 +276,12 @@ type Router interface {
 type MatchRequest struct {
 	// Host is the request host (r.Host); the Router normalizes it.
 	Host string
-	// Path is the normalized path (routematch.NormalizePath).
+	// Path is the normalized path (routematch.NormalizePath). For a message it is that
+	// of its topic (routematch.TopicPath).
 	Path   string
 	Method string
 	Header http.Header
-	// Vars is the pre-route activation (request, source, now) for
+	// Vars is the pre-route activation (request, source, now, region) for
 	// match.when; Match sets its request.pathParams.
 	Vars *expr.Vars
 	// Operation is what the request was found to carry for match.graphql. Only
@@ -283,7 +327,8 @@ type Route struct {
 	Name  string
 	// View is the CEL route variable.
 	View *expr.Route
-	// Listeners are the bound listener names.
+	// Listeners are the names, in order, of the listeners or of the event sources that
+	// the Route takes its requests from.
 	Listeners []string
 	// Protocol is the protocol of the Route's upstreams, all of one
 	// protocol: graphql for a supergraph, and http for a composition,
@@ -478,11 +523,11 @@ type BodyNeeds struct {
 	// stream (Chunks), so that the legs ask for a response the Node can read
 	// (Outbound.Readable).
 	Readable bool
-	// StrictJSON is set when a CEL field of the Route, or a Policy on its
-	// client leg or on an Upstream leg, reads the JSON of the request body: a
-	// body that claims to be JSON and is not strict JSON is refused before a
-	// Policy reads it, 400 RZ-RT-028 (docs/architecture/03-data-plane.md
-	// "Transform Policies").
+	// StrictJSON is set when a CEL field of the Route, one of messaging of its
+	// broker Upstream, or a Policy on its client leg or on an Upstream leg reads
+	// the JSON of the request body: a body that claims to be JSON and is not strict
+	// JSON is refused before a Policy reads it, 400 RZ-RT-028
+	// (docs/architecture/03-data-plane.md "Transform Policies").
 	StrictJSON bool
 	// DecodedJSON takes the place of StrictJSON on a Route whose Decoder refuses
 	// such a body itself, in the words of its protocol.
@@ -493,9 +538,9 @@ type BodyNeeds struct {
 	ResponseJSON bool
 }
 
-// RequestJSON reports whether a CEL field or a Policy of the Route reads the JSON of the
-// request body. Where nothing does, a body that is whole for another reason is not
-// decoded for CEL.
+// RequestJSON reports whether a CEL field of the Route or of its broker Upstream, or a
+// Policy, reads the JSON of the request body. Where nothing does, a body that is whole
+// for another reason is not decoded for CEL.
 func (n BodyNeeds) RequestJSON() bool { return n.StrictJSON || n.DecodedJSON }
 
 // Chain is a Route's compiled Filter Chain, built from hub.Chain.
@@ -622,6 +667,10 @@ type Outbound struct {
 	// all in memory, and the Policies of an Upstream read them in the place of the
 	// client's (filter.Leg.Body).
 	Own bool
+	// Idempotency says whether the request may be hedged, and repeated by default. A
+	// Forwarder of GraphQL sets it by the type of the operation, which the method does
+	// not tell. What a transcoded request was made into has its own (Sent.Idempotency).
+	Idempotency Idempotency
 	// Written has the parameters of the request's query string that Policies
 	// wrote (filter.Message.EditQuery), whatever the client sent, for a
 	// Forwarder that leaves the client's own ones behind
@@ -651,8 +700,14 @@ type Outbound struct {
 	// client sent (docs/architecture/07-multi-protocol.md "HTTP
 	// intermediary behavior"): the client hop's protocol version and the
 	// pseudonym ruralz: "1.1 ruralz", "2 ruralz" or "3 ruralz"; "" adds none,
-	// as for a Response Cache replay, which has no client hop.
+	// as for a Response Cache replay, which has no client hop, and for a
+	// message, which came over none of HTTP.
 	Via string
+	// Unforwarded says that the request came from no client, as the message of an
+	// event source: every leg removes the forwarding fields that a Policy of the
+	// Route wrote and adds none
+	// (docs/architecture/08-security-and-identity.md "IP filtering and GeoIP").
+	Unforwarded bool
 	// Trailer is the client request's trailer section
 	// (http.Request.Trailer): the field names the client declared, whose
 	// values net/http fills once the body was read to its end. A leg that
@@ -661,7 +716,7 @@ type Outbound struct {
 	// body; nil forwards none.
 	Trailer http.Header
 	// Replay marks a Response Cache revalidation (internal/gateway/replay):
-	// every leg removes the forwarding fields and adds none.
+	// every leg removes the forwarding fields and adds none, and has no hedge.
 	Replay bool
 	// Readable has every leg ask for a response whose body the Node can read,
 	// since a Policy, the composition engine or a Filter's internal request
@@ -728,10 +783,16 @@ type Outbound struct {
 	Transcoded Transcoding
 	// Reached, when set, records that an attempt of the request reached an
 	// Upstream: the transport gave it a connection, connected and past
-	// TLS, so the Upstream may have served it. Composition steps share the
+	// TLS, so the Upstream may have served it, or a message broker got the
+	// message or may have. Composition steps share the
 	// pointer, so it holds for the whole request
 	// (filter.Final.UpstreamReached).
 	Reached *atomic.Bool
+	// Taken, when set, records that an Upstream may have taken the request: as
+	// Reached does, but not for a message that a broker refused and keeps nothing of
+	// (messaging.Taken). Whoever sends a request again without an end goes by it
+	// (docs/architecture/07-multi-protocol.md "How a message ends").
+	Taken *atomic.Bool
 	// Shares has the connections that a leg to an Upstream takes its place on
 	// whose sessions share them (websocket.mode multiplex). The Server of a
 	// Route with such an Upstream sets it; every other leg leaves it alone.
@@ -740,6 +801,16 @@ type Outbound struct {
 	// answer any more, and false for a request that the Node itself ends. nil
 	// says that nobody knows. It may be called until onLog.
 	Gone func() bool
+}
+
+// Reach records that an attempt of the request reached an Upstream that may serve it.
+func (o *Outbound) Reach() {
+	if o.Reached != nil {
+		o.Reached.Store(true)
+	}
+	if o.Taken != nil {
+		o.Taken.Store(true)
+	}
 }
 
 // Messages is what a leg to a grpc Upstream must know of the call besides its
@@ -770,6 +841,32 @@ type MessageMemory interface {
 	Await(ctx context.Context, size, n int64) error
 	// Release gives back n of the bytes, as the message is read.
 	Release(n int64)
+}
+
+// Idempotency says whether an Upstream may get a request twice. Hedging and the
+// default retryOn ask that of every request
+// (docs/architecture/09-traffic-management-and-resilience.md "Retries" and "Hedging").
+type Idempotency uint8
+
+const (
+	// IdempotentByMethod leaves it to the method that the leg sends: GET, HEAD,
+	// OPTIONS, PUT and DELETE may come twice, and at a grpc Upstream the call of a
+	// unary method whose descriptor declares an idempotency level.
+	IdempotentByMethod Idempotency = iota
+	// Idempotent is a request that may come twice whatever its method: a GraphQL
+	// query, or what such a call became at an http Upstream.
+	Idempotent
+	// NotIdempotent is one that may not, whatever its method: a GraphQL mutation or
+	// subscription, or what any other call became.
+	NotIdempotent
+)
+
+// IdempotentIf returns Idempotent when ok is true, and NotIdempotent otherwise.
+func IdempotentIf(ok bool) Idempotency {
+	if ok {
+		return Idempotent
+	}
+	return NotIdempotent
 }
 
 // EarlyHints relays an Upstream's 103 Early Hints responses to the client
@@ -823,6 +920,21 @@ type RequestBody interface {
 	Buffered() []byte
 }
 
+// BodyHolder is a body in memory that may be read for longer than its request lasts, as
+// the client of a message broker does that still has the value of a message to send when
+// nobody waits for its confirmation any more
+// (docs/architecture/07-multi-protocol.md "Connections to brokers"). A gated RequestBody
+// is one. Where the Body of an outgoing request is one, what a Policy of the Upstream
+// puts in its place (filter.Message.SetBody) is one too.
+type BodyHolder interface {
+	// Hold returns the whole body without a copy, nil for one of no bytes. The bytes
+	// stay as they are, and keep their place in limits.maxBufferedBytes, until release is
+	// called, once, from any goroutine and after the request as well. For the Body of
+	// an outgoing request it is called at most once, while its leg goes on. The error
+	// is filter.ErrBudget when limits.maxBufferedBytes has no room for it.
+	Hold() (b []byte, release func(), err error)
+}
+
 // LegHooks run upstream-leg Phases; the executor implements them over the
 // request's RequestState.
 type LegHooks interface {
@@ -858,9 +970,11 @@ type LegHooks interface {
 	BeginSubscription(ctx context.Context) *filter.Response
 }
 
-// LegRun is one leg's hooks; its methods are called from the leg's
-// goroutine only. End must be called exactly once, after the leg's last
-// attempt or, when Keep says so, after its response's stream; it runs Finish
+// LegRun is one leg's hooks; its methods are called from one goroutine at a
+// time: the leg's or, while a hedge of its first attempt runs, that of the hedge.
+// The Phases of the two attempts then follow each other in any order, each with the
+// filter.Leg of its own attempt. End must be called exactly once, after the leg's
+// last attempt or, when Keep says so, after its response's stream; it runs Finish
 // for the leg's Filters and releases the leg view.
 type LegRun interface {
 	// Bodiless is LegHooks.BeginSubscription for the onUpstreamResponseBody Policies of
@@ -879,14 +993,19 @@ type LegRun interface {
 	// failure (401 RZ-AUTH-020 for upstream-auth), ends the leg without
 	// retry.
 	Sign(ctx context.Context, leg *filter.Leg) *filter.Response
+	// Drop says that nobody gets the response that OnUpstreamRequest or Sign just
+	// returned: it was made for a hedge, and the first attempt goes on. The Policy
+	// that made it then neither short-circuited nor rejected the request.
+	Drop()
 	// OnUpstreamResponseHeaders runs in reverse order once per attempt that
 	// was sent: with the response headers, or, for an attempt that got none,
 	// with leg.Response nil and leg.ErrorKind set (an attempt the caller
 	// canceled runs it not). retry is true when a Filter returned
-	// filter.Retry; replace is a leg response set by a failure (502
-	// RZ-RT-012), which ends the leg.
+	// filter.Retry; replace is a leg response set by a Filter's Respond or a
+	// failure (502 RZ-RT-012), which ends the leg.
 	OnUpstreamResponseHeaders(ctx context.Context, leg *filter.Leg) (retry bool, replace *filter.Response)
-	// OnUpstreamResponseBody runs once per leg when subscribed.
+	// OnUpstreamResponseBody runs once per leg when subscribed; a non-nil
+	// response takes the place of the leg's.
 	OnUpstreamResponseBody(ctx context.Context, leg *filter.Leg) *filter.Response
 	// Keep reports whether a Policy of the leg subscribes to onChunk, the
 	// last Phase of a leg. The leg then outlives the call that ran it: it
@@ -984,6 +1103,12 @@ type RequestState interface {
 	// Filter metrics labels and /tap.
 	RecordShortCircuit(p *Policy, ph phase.Phase, status int)
 	RecordFailure(p *Policy, ph phase.Phase, mode v1alpha1.FailureMode)
+	// DropShortCircuit takes back what RecordShortCircuit, or the closed failure of
+	// RecordFailure, made of a leg state, whose response nobody gets (LegRun.Drop):
+	// no Policy then short-circuited or rejected the request there. That a Policy
+	// could not decide stays recorded. A no-op on the client state, whose
+	// short-circuit always answers.
+	DropShortCircuit()
 	// OpenStream opens a stream over chain on the Node's buffer budget, with
 	// chunks up to limits.maxChunkBytes (stream.Open), which the caller
 	// closes.

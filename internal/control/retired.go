@@ -9,13 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/control/stream"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
@@ -35,11 +35,10 @@ const detailRetired = "a retirement record names this deployment, which a restor
 // Node presented to this replica or the Control Store holds. The replica
 // then serves neither 8090 nor 8091 and takes no forwarded request and no
 // joining replica, while 8092 keeps the Control Store going, so every other
-// replica learns of the record, and 9902 reports what happened.
+// replica learns of the record, and 9902 reports what happened. A regional relay
+// ends its 8091 alike, by the record that a Node gave it or that the home Region
+// sent.
 type retirement struct {
-	// kept is the record the data directory held at start, which the leader
-	// has yet to commit; nil for none.
-	kept *signed.Envelope
 	// told is closed when a Node presented the record, committed when the
 	// Control Store holds it.
 	told, committed chan struct{}
@@ -53,35 +52,43 @@ func newRetirement() *retirement {
 	return &retirement{told: make(chan struct{}), committed: make(chan struct{})}
 }
 
+// heldRetirement returns the retirement record that the data directory keeps,
+// one that a Node presented before the leader could commit it, if there is any.
+func (r *replica) heldRetirement() (record signed.Envelope, held bool, err error) {
+	raw, held, err := r.dir.Retirement()
+	if err != nil || !held {
+		return signed.Envelope{}, false, err
+	}
+	if record, err = signed.ParseEnvelope(raw); err != nil {
+		return signed.Envelope{}, false, fmt.Errorf("the retirement record in %s: %w", r.dir.Root, err)
+	}
+	return record, true, nil
+}
+
 // retiredAtStart reports whether the replica must not serve 8090 and 8091 at
 // all: its Control Store holds the retirement record of its deployment, or
-// its data directory holds one a Node presented before the leader could
-// commit it, which the leader is then given again. A record in the data
-// directory that names this deployment no longer is without effect.
+// its data directory does, which the Control Stream then gives the leader
+// again. A record in the data directory that names this deployment no longer is
+// without effect.
 func (r *replica) retiredAtStart() (bool, error) {
-	raw, held, err := r.dir.Retirement()
+	record, held, err := r.heldRetirement()
 	if err != nil {
 		return false, err
 	}
-	var record signed.Envelope
-	if held {
-		if record, err = signed.ParseEnvelope(raw); err != nil {
-			return false, fmt.Errorf("the retirement record in %s: %w", r.dir.Root, err)
-		}
-	}
-	var retired bool
+	var retired, kept bool
 	var readErr error
 	if err := r.store.View(func(v controlstore.View) {
 		if retired, readErr = stream.Retired(v); retired || readErr != nil || !held {
 			return
 		}
-		if retired, readErr = stream.OwnRetirement(v, record); retired {
-			r.retirement.kept = &record
-		}
+		kept, readErr = stream.OwnRetirement(v, record)
 	}); err != nil {
 		return false, err
 	}
-	return retired, readErr
+	if kept {
+		r.nodes.Retire(record)
+	}
+	return retired || kept, readErr
 }
 
 // onRetired takes the retirement record a Node presented, which names this
@@ -142,28 +149,24 @@ func (r *replica) holdsRetirement() (bool, error) {
 	return held, readErr
 }
 
-// endService closes 8090 and 8091 for good. The requests in flight have
-// retireBound to end.
+// endService closes 8090 and 8091 for good, a relay its 8091. The requests in
+// flight have retireBound to end.
 func (r *replica) endService(ctx context.Context) {
 	if r.retirement.over.Swap(true) {
 		return
 	}
 	r.bound.Store(false)
-	r.log.ErrorContext(ctx, "this deployment is retired: it serves neither 8090 nor 8091 any more", slog.String(catalog.KeyReason, detailRetired))
-	if r.up.Load() { // Else the start sends it with READY=1.
+	if r.isRelay() {
+		r.log.ErrorContext(ctx, "this deployment is retired: its relay serves 8091 no more", slog.String(catalog.KeyReason, detailRetired))
+	} else {
+		r.log.ErrorContext(ctx, "this deployment is retired: it serves neither 8090 nor 8091 any more", slog.String(catalog.KeyReason, detailRetired))
+	}
+	if r.up.Load() { // Else it follows once the replica began.
 		r.syncStatus(ctx)
 	}
 	bounded, cancel := context.WithTimeout(ctx, retireBound)
 	defer cancel()
-	var wg sync.WaitGroup
-	for _, srv := range []*http.Server{r.api, r.stream} {
-		wg.Go(func() {
-			if err := srv.Shutdown(bounded); errors.Is(err, context.DeadlineExceeded) {
-				_ = srv.Close()
-			}
-		})
-	}
-	wg.Wait()
+	closeServers(bounded, r.api, r.stream)
 }
 
 // leadUntilRetired runs every service's leader half for one term, or until
@@ -172,26 +175,30 @@ func (r *replica) endService(ctx context.Context) {
 // that the deployment in its place now writes, and each service only ends what
 // it has outside of the deployment.
 func (r *replica) leadUntilRetired(term context.Context) {
+	r.leadUntil(term, r.retirement.committed)
+	select {
+	case <-r.retirement.committed:
+		r.leaveServices(term)
+	default:
+	}
+}
+
+// leadUntil runs every service's leader half until term ends or over is closed.
+func (r *replica) leadUntil(term context.Context, over <-chan struct{}) {
 	ctx, cancel := context.WithCancel(term)
+	var watch goroutine.Group
+	defer watch.Wait()
 	defer cancel()
-	var watch sync.WaitGroup
 	watch.Go(func() {
 		select {
-		case <-r.retirement.committed:
+		case <-over:
 			cancel()
 		case <-ctx.Done():
 		}
 	})
 	select {
-	case <-r.retirement.committed:
+	case <-over:
 	default:
 		r.leadServices(ctx)
-	}
-	cancel()
-	watch.Wait()
-	select {
-	case <-r.retirement.committed:
-		r.leaveServices(term)
-	default:
 	}
 }

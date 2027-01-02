@@ -75,13 +75,16 @@ func (f *form) stopSequences(w *writer) {
 func (f *form) chatMessages(w *writer) {
 	said := false
 	w.field("messages").array(func() {
-		for i := 0; f.more(w, i, len(f.turns)); i++ {
-			t := &f.turns[i]
-			if t.role != RoleTool && t.pieces.from == t.pieces.to && t.calls.from == t.calls.to {
+		for i := 0; f.more(w, i, len(f.turns)); {
+			t := f.turns[i]
+			for i++; f.goesOn(&t, i); i++ {
+				t.pieces.to, t.calls.to = f.turns[i].pieces.to, f.turns[i].calls.to
+			}
+			if n, _ := f.audible(&t); t.role != RoleTool && n == 0 && t.calls.from == t.calls.to {
 				continue
 			}
 			said = true
-			w.object(func() { f.chatMessage(w, t) })
+			w.object(func() { f.chatMessage(w, &t) })
 		}
 	})
 	if !said {
@@ -89,16 +92,37 @@ func (f *form) chatMessages(w *writer) {
 	}
 }
 
+// goesOn reports whether the turn i is a part of the message t in front of it. What the
+// model has said in one answer is one message of Chat Completions, with its calls behind
+// its text, and several items of a Responses request.
+func (f *form) goesOn(t *turn, i int) bool {
+	return f.api == APIResponses && t.role == RoleAssistant && i < len(f.turns) && f.turns[i].role == RoleAssistant
+}
+
+// audible returns how many pieces of the message t say anything, with the last of them.
+func (f *form) audible(t *turn) (n int, last *piece) {
+	pieces := f.piecesOf(t)
+	for i := range pieces {
+		if c := &pieces[i]; !c.kind.silent() {
+			n, last = n+1, c
+		}
+	}
+	return n, last
+}
+
 // chatMessage writes the members of the message t.
 func (f *form) chatMessage(w *writer, t *turn) {
 	w.field("role").string(t.role.String())
-	switch pieces := f.piecesOf(t); {
-	case len(pieces) == 1 && pieces[0].kind == pieceText:
-		w.field("content").raw(f.x.Raw(pieces[0].value))
-	case len(pieces) > 0:
+	switch n, last := f.audible(t); {
+	case n == 1 && last.kind == pieceText:
+		w.field("content").raw(f.x.Raw(last.value))
+	case n > 0:
 		w.field("content").array(func() {
+			pieces := f.piecesOf(t)
 			for i := 0; f.more(w, i, len(pieces)); i++ {
-				w.object(func() { f.chatPart(w, pieces[i]) })
+				if !pieces[i].kind.silent() {
+					w.object(func() { f.chatPart(w, pieces[i]) })
+				}
 			}
 		})
 	case t.role == RoleTool:
@@ -157,29 +181,38 @@ func (f *form) chatPart(w *writer, c piece) {
 				w.field("detail").raw(f.x.Raw(c.note))
 			}
 		})
-	case pieceAudio:
+	case pieceAudio, pieceClip:
+		format, data := f.sound(c, "")
 		w.field("type").string("input_audio")
 		if mistral {
-			w.field("input_audio").base64(f.audioData(c))
+			w.field("input_audio").base64(data)
 			return
 		}
 		w.field("input_audio").object(func() {
-			w.field("data").base64(f.audioData(c))
-			if c.note != 0 {
+			switch w.field("data").base64(data); {
+			case format != "":
+				w.field("format").string(format)
+			case c.note != 0:
 				w.field("format").raw(f.x.Raw(c.note))
 			}
 		})
-	case pieceFile:
+	case pieceFile, pieceLink:
 		if !mistral {
 			f.cannot(c.at)
 			return
 		}
 		w.field("type").string("document_url")
-		w.field("document_url")
-		f.file(c).url(w)
+		if w.field("document_url"); c.kind == pieceLink {
+			f.link(c)
+			w.raw(f.x.Raw(c.value))
+		} else {
+			f.file(c).url(w)
+		}
 		if c.note != 0 {
 			w.field("document_name").raw(f.x.Raw(c.note))
 		}
+	default:
+		f.cannot(c.at)
 	}
 }
 

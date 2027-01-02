@@ -77,7 +77,7 @@ func oneJSON(b []byte) (any, bool) {
 }
 
 // secrets are the values that a case reads from files, so that neither the
-// case file nor an output holds them.
+// case file nor an output holds them, and the password of a device.
 type secrets []secret
 
 // secret is one value and what messages show in its place.
@@ -87,8 +87,8 @@ type secret struct{ value, shown string }
 // loses the white space around its value on the way, so the secret is what is
 // left without it, and a value of white space alone is none. A target that
 // repeats an Authorization header may leave its scheme out, so the credential
-// after the scheme is a secret by itself. The longest value comes first: one
-// that holds another is replaced as a whole.
+// after the scheme is a secret by itself. One that holds another is replaced as
+// a whole.
 func (s secrets) with(name, value string, f *localFile) secrets {
 	value = strings.TrimSpace(value)
 	add := []string{value}
@@ -98,10 +98,18 @@ func (s secrets) with(name, value string, f *localFile) secrets {
 		}
 	}
 	for _, v := range add {
-		if v != "" {
-			s = append(s, secret{value: v, shown: "{file: " + f.text + "}"})
-		}
+		s = s.hiding(v, "{file: "+f.text+"}")
 	}
+	return s
+}
+
+// hiding returns s and value, which shows as shown; an empty value is none. The longest
+// value comes first.
+func (s secrets) hiding(value, shown string) secrets {
+	if value == "" {
+		return s
+	}
+	s = append(s, secret{value: value, shown: shown})
 	slices.SortStableFunc(s, func(a, b secret) int { return cmp.Compare(len(b.value), len(a.value)) })
 	return s
 }

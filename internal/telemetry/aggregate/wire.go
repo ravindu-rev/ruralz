@@ -4,6 +4,8 @@
 package aggregate
 
 import (
+	"slices"
+
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -12,7 +14,9 @@ import (
 // the enumeration index of each array matches the catalog label order
 // (emit constants).
 
-func wireListener(m *emit.ListenerMetrics, name string, hs handleSet) {
+// wireListener stores the handles of a listener of kind k. An event source and a listener
+// of devices have one protocol, so their handles leave the label protocol out.
+func wireListener(m *emit.ListenerMetrics, name string, k listenerKind, hs handleSet) {
 	switch name {
 	case catalog.HTTPListenerRequestsTotal:
 		m.Requests = hs.listenerReq()
@@ -40,8 +44,46 @@ func wireListener(m *emit.ListenerMetrics, name string, hs handleSet) {
 		for p := range m.Sessions {
 			m.Sessions[p] = hs.hist(p)
 		}
+	case catalog.MQTTConnections:
+		for v := range m.Devices.Connections {
+			m.Devices.Connections[v] = hs.gauge(v)
+		}
+	case catalog.MQTTConnectsTotal:
+		for v := range m.Devices.Connects {
+			for r := range m.Devices.Connects[v] {
+				m.Devices.Connects[v][r] = hs.counter(v*emit.NumConnectResults + r)
+			}
+		}
+	case catalog.MQTTDisconnectsTotal:
+		for r := range m.Devices.Disconnects {
+			m.Devices.Disconnects[r] = hs.counter(r)
+		}
+	case catalog.IngressMessagesTotal:
+		ends := &m.Devices.Messages
+		if k.isSource() {
+			ends = &m.Source.Messages
+		}
+		for r := range ends {
+			ends[r] = hs.counter(protocolIndex(k)*emit.NumIngressResults + r)
+		}
+	case catalog.IngressLagMessages:
+		if i := slices.Index(catalog.LagProtocols(), k.messages()); i >= 0 {
+			m.Source.Lag = hs.gauge(i)
+		}
+	case catalog.IngressHoldsTotal:
+		m.Source.Holds = hs.counter(protocolIndex(k))
+	case catalog.IngressHeldMessages:
+		m.Source.Held = hs.gauge(protocolIndex(k))
+	case catalog.IngressPausedPartitions:
+		m.Source.Paused = hs.gauge(protocolIndex(k))
+	case catalog.IngressHoldExpiriesTotal:
+		m.Source.HoldExpiries = hs.counter(0)
 	}
 }
+
+// protocolIndex returns where the protocol of the messages that a listener of kind k takes
+// stands in catalog.MessageProtocols.
+func protocolIndex(k listenerKind) int { return slices.Index(catalog.MessageProtocols(), k.messages()) }
 
 func wireRoute(m *emit.RouteMetrics, name string, hs handleSet) {
 	switch name {
@@ -96,6 +138,10 @@ func wireUpstream(m *emit.UpstreamMetrics, name string, hs handleSet) {
 		m.Retries = hs.counter(0)
 	case catalog.UpstreamRetryBudgetExhaustedTotal:
 		m.RetryBudgetExhausted = hs.counter(0)
+	case catalog.UpstreamHedgesTotal:
+		for i := range m.Hedges {
+			m.Hedges[i] = hs.counter(i)
+		}
 	case catalog.UpstreamBreakerStateInfo:
 		for i := range m.BreakerState {
 			m.BreakerState[i] = hs.gauge(i)
@@ -119,6 +165,14 @@ func wireUpstream(m *emit.UpstreamMetrics, name string, hs handleSet) {
 	case catalog.UpstreamPoolConnections:
 		for i := range m.PoolConnections {
 			m.PoolConnections[i] = hs.gauge(i)
+		}
+	case catalog.UpstreamUnconfirmedMessages:
+		m.Unconfirmed = hs.gauge(0)
+	case catalog.UpstreamSignInAgeSeconds:
+		m.Credential.Age = hs.gauge(0)
+	case catalog.UpstreamRefreshFailuresTotal:
+		for i := range m.Credential.Failures {
+			m.Credential.Failures[i] = hs.counter(i)
 		}
 	}
 }

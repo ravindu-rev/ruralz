@@ -1,0 +1,50 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+  limits:
+    maxBufferedBytes: 64Mi
+  eventSources:
+    - name: orders
+      upstream: events
+      topics: [orders]
+      group: ruralz
+    - name: returns
+      upstream: events
+      topics: [returns]
+      group: ruralz
+      maxFetchBytes: 1Mi
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: events
+spec:
+  protocol: kafka
+  endpoints:
+    - address: "kafka.shop.svc:9092"
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: hooks
+spec:
+  protocol: http
+  endpoints:
+    - address: "hooks.shop.svc:8080"
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: hooks
+spec:
+  match:
+    topic: "{topic}"
+  eventSources: [orders, returns]
+  upstreams:
+    - name: hooks

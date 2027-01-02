@@ -6,7 +6,7 @@
 package plugins
 
 import (
-	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -27,18 +27,18 @@ import (
 )
 
 // world is a topology whose Nodes trust an in-process OCI registry holding
-// examples as signed Plugin artifacts, with a trust policy of the signing
+// modules as signed Plugin artifacts, with a trust policy of the signing
 // key and an Upstream mock.
 type world struct {
 	top *topology.Topology
-	// images are the pushed examples' images, by example name.
+	// images are the pushed Plugins' images, by name.
 	images map[string]string
 	// env gives a Node the trust policy.
 	env  []string
 	mock *mockup.Server
 }
 
-// newWorld pushes the named examples of modules, signed by a fresh key, to
+// newWorld pushes the named Plugins of modules, signed by a fresh key, to
 // a new registry and returns their world, skipping t against a release
 // build.
 func newWorld(t *testing.T, modules map[string][]byte, names ...string) *world {
@@ -154,23 +154,32 @@ type answer struct {
 // send sends a request and returns its answer.
 func send(t *testing.T, c *http.Client, method, url string, header http.Header, body string) answer {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), method, url, bytes.NewReader([]byte(body)))
+	a, err := exchange(t.Context(), c, method, url, header, body)
 	if err != nil {
 		t.Fatal(err)
+	}
+	return a
+}
+
+// exchange sends a request and returns its answer, or why there is none.
+func exchange(ctx context.Context, c *http.Client, method, url string, header http.Header, body string) (answer, error) {
+	req, err := http.NewRequestWithContext(ctx, method, url, strings.NewReader(body))
+	if err != nil {
+		return answer{}, err
 	}
 	for k, vs := range header {
 		req.Header[k] = vs
 	}
 	resp, err := c.Do(req)
 	if err != nil {
-		t.Fatal(err)
+		return answer{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
-		t.Fatal(err)
+		return answer{}, err
 	}
-	return answer{status: resp.StatusCode, header: resp.Header, body: string(b)}
+	return answer{status: resp.StatusCode, header: resp.Header, body: string(b)}, nil
 }
 
 // lastRequest returns the newest request the mock got on path.

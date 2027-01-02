@@ -7,19 +7,18 @@
 // (docs/engineering/03-testing-and-quality-strategy.md "Conformance
 // suites", docs/architecture/05-wasm-plugin-system.md "Test harness"): the
 // promise to Plugin authors that a PDK passing it runs on every Node. It
-// builds the conformance guests of each PDK, the Go PDK's with TinyGo, the
-// Rust PDK's with cargo for each wasm32 target and the TypeScript PDK's as
-// ruralz plugin build does, from testdata, and
-// runs them on the Plugin host a Node runs through
-// internal/pluginhost/harness: every Host Function and its error results,
-// the header list encoding, the WASI table, advisory and sticky errors,
-// key handles that sign, verify and compute HMACs while no key byte
-// reaches the guest, secrets that reach only rz_configure, per-request
-// state that never crosses requests, a Plugin without credentials.read
-// that cannot read authorization, and the scaffold guests activating. The
-// Plugin limits run on a manually advanced clock, so a deadline fires only
-// where a case advances it. A PDK whose toolchain is missing skips, unless
-// RURALZ_TEST_PDK_TOOLCHAINS is required, as in CI
+// builds the conformance guests of each PDK from testdata, the Go PDK's with
+// TinyGo, the Rust PDK's with cargo for each wasm32 target and the TypeScript
+// PDK's and the C# PDK's as ruralz plugin build does, and runs them on the
+// Plugin host a Node runs through internal/pluginhost/harness: every Host
+// Function and its error results, the header list encoding, the WASI table,
+// advisory and sticky errors, key handles that sign, verify and compute HMACs
+// while no key byte reaches the guest, secrets that reach only rz_configure,
+// per-request state that never crosses requests, a Plugin without
+// credentials.read that cannot read authorization, and the scaffold guests
+// activating. The Plugin limits run on a manually advanced clock, so a deadline
+// fires only where a case advances it. A PDK whose toolchain is missing skips,
+// unless RURALZ_TEST_PDK_TOOLCHAINS is required, as in CI
 // (internal/testkit/pluginbuild).
 package plugin
 

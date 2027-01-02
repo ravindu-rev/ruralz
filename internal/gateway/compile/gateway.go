@@ -12,8 +12,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ravindu-rev/ruralz/internal/brokermsg"
 	"github.com/ravindu-rev/ruralz/internal/clientaddr"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
+	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter/header"
@@ -112,7 +114,8 @@ func (b *build) prepare() {
 	routes := b.b.Routes()
 	b.views = make(map[string]*expr.Route, len(routes))
 	caps := expr.InputCaps{
-		RequestHeaderBytes: b.limits.MaxRequestHeaderBytes, AddedHeaderBytes: b.addedHeaderBytes(), ClaimsBytes: claimsBytes,
+		RequestHeaderBytes: b.limits.MaxRequestHeaderBytes, AddedHeaderBytes: b.addedHeaderBytes(),
+		MessageBodyBytes: b.limits.MaxRequestBodyBytes, ClaimsBytes: claimsBytes,
 	}
 	caps.Routes.Add(nil)
 	for _, rt := range routes {
@@ -139,7 +142,8 @@ func (b *build) prepare() {
 // expression reads them (expr.InputCaps.AddedHeaderBytes): over the
 // Route's effective chain, the request side of each headers Policy
 // (header.AddedRequestBytes) and each transform.request Policy
-// (request.AddedRequestBytes).
+// (request.AddedRequestBytes). It is -1, for no bound, where a Plugin may write
+// header fields of that request.
 func (b *build) addedHeaderBytes() int64 {
 	var most int64
 	for _, ch := range b.v.Chains {
@@ -152,6 +156,9 @@ func (b *build) addedHeaderBytes() int64 {
 			if r == nil {
 				continue
 			}
+			if b.writesRequest(r) {
+				return -1
+			}
 			switch cfg := r.res.Config.(type) {
 			case *v1alpha1.HeadersConfig:
 				sum += header.AddedRequestBytes(cfg)
@@ -162,6 +169,17 @@ func (b *build) addedHeaderBytes() int64 {
 		most = max(most, sum)
 	}
 	return most
+}
+
+// writesRequest reports whether a, of a client leg, runs a Plugin that may write
+// header fields of the client's request.
+func (b *build) writesRequest(a *attachment) bool {
+	if a.pol.Spec.Type != v1alpha1.PolicyTypePlugin ||
+		!a.key.phases.Has(phase.OnRequestHeaders) && !a.key.phases.Has(phase.OnRequestBody) {
+		return false
+	}
+	p, ok := b.b.Plugin(a.pol.Spec.Plugin)
+	return ok && slices.Contains(p.Spec.Capabilities, v1alpha1.CapabilityRequestHeadersWrite)
 }
 
 // compileGateway compiles the Node-wide settings of the Revision: the
@@ -209,13 +227,15 @@ func (b *build) compileGateway() error {
 	return nil
 }
 
-// compileListeners returns the client listeners in name order, an https
-// listener with its TLS settings: the minimum version, the certificates
+// compileListeners returns the client listeners in name order, an https or
+// mqtts listener with its TLS settings: the minimum version, the certificates
 // in name order as secret references, and a client certificate request
-// when a Route bound to it holds auth.mtls in its effective chain. With
-// http3 it also serves HTTP/3, which its Alt-Svc value advertises on
-// http3AdvertisedPort, by default the listener's port.
-func (b *build) compileListeners() []*snapshot.Listener {
+// when a Route bound to the https listener holds auth.mtls in its effective
+// chain, or when that is how the devices of the mqtts listener sign in. With
+// http3 an https listener also serves HTTP/3, which its Alt-Svc value
+// advertises on http3AdvertisedPort, by default the listener's port. One that
+// takes devices gets what it signs them in with (devicesOf).
+func (b *build) compileListeners() ([]*snapshot.Listener, error) {
 	mtls := map[string]bool{}
 	for _, rt := range b.routes {
 		for _, p := range rt.Chain.Policies {
@@ -236,8 +256,16 @@ func (b *build) compileListeners() []*snapshot.Listener {
 		if l.ProxyProtocol != nil {
 			sl.ProxyProtocol = *l.ProxyProtocol
 		}
-		if l.Protocol == v1alpha1.ListenerProtocolHTTPS && l.TLS != nil {
-			t := &snapshot.ListenerTLS{MinVersion: tls.VersionTLS13, RequestClientCert: mtls[l.Name]}
+		certificate := mtls[l.Name]
+		if hub.TakesDevices(l.Protocol) {
+			m, err := b.devicesOf(&l)
+			if err != nil {
+				return nil, err
+			}
+			sl.MQTT, certificate = m, m.SignIn.Policies[0].Type == v1alpha1.PolicyTypeAuthMTLS
+		}
+		if hub.OverTLS(l.Protocol) && l.TLS != nil {
+			t := &snapshot.ListenerTLS{MinVersion: tls.VersionTLS13, RequestClientCert: certificate}
 			if v := l.TLS.MinVersion; v != nil && *v == v1alpha1.TLSVersion12 {
 				t.MinVersion = tls.VersionTLS12
 			}
@@ -248,7 +276,7 @@ func (b *build) compileListeners() []*snapshot.Listener {
 			}
 			slices.SortFunc(t.Certificates, func(x, y snapshot.Certificate) int { return cmp.Compare(x.Name, y.Name) })
 			sl.TLS = t
-			if l.HTTP3 != nil && *l.HTTP3 {
+			if l.Protocol == v1alpha1.ListenerProtocolHTTPS && l.HTTP3 != nil && *l.HTTP3 {
 				port := l.Port
 				if l.HTTP3AdvertisedPort != nil {
 					port = *l.HTTP3AdvertisedPort
@@ -259,7 +287,7 @@ func (b *build) compileListeners() []*snapshot.Listener {
 		out = append(out, sl)
 	}
 	slices.SortFunc(out, func(x, y *snapshot.Listener) int { return cmp.Compare(x.Name, y.Name) })
-	return out
+	return out, nil
 }
 
 // altSvcMaxAge is how many seconds a client may remember that a listener
@@ -305,7 +333,9 @@ func (b *build) warningsOf() []Warning {
 // connectionsOf returns the summed circuitBreaker.maxConnections of the
 // reached Upstreams, the default 1,024 for one that sets none; for an ai
 // Upstream it bounds the connections of each candidate of its models. The
-// AIProviders that Policies call themselves come on top.
+// AIProviders that Policies call themselves come on top. A broker Upstream adds
+// nothing: its clients have a few connections each, whatever the load
+// (docs/architecture/03-data-plane.md "Bounded resources").
 func (b *build) connectionsOf() int {
 	n := 0
 	if b.ai != nil {
@@ -313,7 +343,7 @@ func (b *build) connectionsOf() int {
 	}
 	for _, name := range b.upstreams {
 		u, ok := b.b.Upstream(name)
-		if !ok {
+		if !ok || brokermsg.IsBroker(u.Spec.Protocol) {
 			continue
 		}
 		c := resilience.DefaultMaxConnections

@@ -5,12 +5,10 @@ package postcommit
 
 import (
 	"context"
-	"fmt"
-	"log/slog"
-	"runtime/debug"
 
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
-	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
 // classAt returns the class whose turn t is: settlement first and
@@ -53,6 +51,7 @@ func (q *Queue) nextSemantic(dst []item) (int, statestore.WriteClass) {
 func (q *Queue) run(ctx context.Context, batch int, wake <-chan struct{}, next func(dst []item) (int, statestore.WriteClass)) {
 	items := make([]item, batch)
 	writes := make([]*statestore.Write, batch)
+	defer q.abandon(ctx, items)
 	for ctx.Err() == nil {
 		n, cl := next(items)
 		if n == 0 {
@@ -67,12 +66,23 @@ func (q *Queue) run(ctx context.Context, batch int, wake <-chan struct{}, next f
 			q.signal(cl)
 		}
 		q.write(ctx, cl, items[:n], writes)
-		clear(items[:n])
+	}
+}
+
+// abandon drops the writes that are left in items, those of a writer that a
+// panic ends, so a flush does not wait for them.
+func (q *Queue) abandon(ctx context.Context, items []item) {
+	for i := range items {
+		if it := items[i]; it.b != nil {
+			items[i] = item{}
+			q.drop(ctx, it)
+		}
 	}
 }
 
 // write sends one batch of class cl, one Store.Write per Target in the
-// order the Targets first appear, then settles every write.
+// order the Targets first appear, then settles every write and takes it out of
+// items.
 func (q *Queue) write(ctx context.Context, cl statestore.WriteClass, items []item, writes []*statestore.Write) {
 	var taken uint64 // bit i: items[i] was sent; len(items) <= 64
 	for i := range items {
@@ -92,27 +102,27 @@ func (q *Queue) write(ctx context.Context, cl statestore.WriteClass, items []ite
 		for j := i; j < len(items); j++ {
 			if items[j].b == b {
 				q.settle(ctx, cl, items[j])
+				items[j] = item{}
 			}
 		}
 	}
 }
 
 // send calls t.Write; a panic fails every write the target left without
-// an outcome.
+// an outcome, and is logged by its type alone: its value may hold a client's
+// data.
 func (q *Queue) send(ctx context.Context, t Target, batch []*statestore.Write) {
 	for _, w := range batch {
 		w.Err, w.Applied = nil, false
 	}
-	defer func() {
-		if v := recover(); v != nil {
-			for _, w := range batch {
-				if w.Err == nil && !w.Applied {
-					w.Err = statestore.ErrFailed
-				}
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		for _, w := range batch {
+			if w.Err == nil && !w.Applied {
+				w.Err = statestore.ErrFailed
 			}
-			q.panicked(ctx, "post-commit write panicked", v)
 		}
-	}()
+		q.log.ErrorContext(ctx, "post-commit write panicked", faultlog.Attrs(f)...)
+	})
 	t.Write(ctx, batch)
 }
 
@@ -150,17 +160,8 @@ func (q *Queue) observe(ctx context.Context, w *statestore.Write) {
 	if w.Semantic == nil || w.Semantic.Observer == nil {
 		return
 	}
-	defer func() {
-		if v := recover(); v != nil {
-			q.panicked(ctx, "post-commit observer panicked", v)
-		}
-	}()
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		q.log.ErrorContext(ctx, "post-commit observer panicked", faultlog.Attrs(f)...)
+	})
 	w.Semantic.Observer.SemanticStored(w.Semantic, w.Err)
-}
-
-// panicked logs a panic that a writer recovered from, by its type alone: its
-// value may hold a client's data.
-func (q *Queue) panicked(ctx context.Context, msg string, v any) {
-	q.log.ErrorContext(ctx, msg, //nolint:sloglint // one of two constant messages
-		slog.String(catalog.KeyPanicType, fmt.Sprintf("%T", v)), slog.String(catalog.KeyStack, string(debug.Stack())))
 }

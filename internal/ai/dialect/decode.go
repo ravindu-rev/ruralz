@@ -60,16 +60,14 @@ func Decode(d v1alpha1.AIDialect, in Input, o Options) (*Request, error) {
 }
 
 // DecodeFacade decodes a request of an ai Upstream with surface: openai:
-// Chat Completions, embeddings and the model list, as OpenAI defines them,
-// with cache_control on content parts and on the request as an extension
-// (docs/architecture/06-ai-llm-gateway.md "OpenAI-compatible façade").
+// Chat Completions, Responses, embeddings and the model list, as OpenAI
+// defines them, with cache_control on content parts and on the request as an
+// extension (docs/architecture/06-ai-llm-gateway.md "OpenAI-compatible
+// façade").
 func DecodeFacade(in Input, o Options) (*Request, error) {
 	e, err := Match(v1alpha1.AIDialectOpenAI, in.Method, in.Path)
 	if err != nil {
 		return nil, err
-	}
-	if e.API != APIChat {
-		return nil, refuse("path", "names no operation of the façade")
 	}
 	// The API of the façade is that of openai, whatever a model speaks.
 	o.Dialect = nil
@@ -102,6 +100,11 @@ func newDecoder(e Endpoint, facade bool, in Input, o Options) (*decoder, error) 
 	if c := in.Header.Get("Content-Encoding"); c != "" && !strings.EqualFold(c, "identity") {
 		return nil, refuse("header.content-encoding", "names a coding of the body")
 	}
+	if e.API == APIInvoke {
+		if err := checkInvoke(in.Header); err != nil {
+			return nil, err
+		}
+	}
 	b := budget{max: o.MaxCost, memory: o.Memory}
 	x, err := jsonval.NewIndex(in.Body, b.indexing(jsonval.IndexOptions{}))
 	if err != nil {
@@ -118,6 +121,12 @@ func newDecoder(e Endpoint, facade bool, in Input, o Options) (*decoder, error) 
 		}
 	}
 	r := &Request{Endpoint: e, Facade: facade, Model: e.Model, Stream: e.Stream, Content: Content{Body: in.Body}}
+	if e.namesGuardrail(in.Header) {
+		if err := checkGuardrail(in.Header); err != nil {
+			return nil, err
+		}
+		r.guardrail = GuardrailOf(in.Header)
+	}
 	d := &decoder{walker: walker{x: x, budget: b}, r: r, c: &r.Content, message: -1}
 	if d.open(nil); d.err != nil {
 		return nil, d.err
@@ -144,6 +153,10 @@ func (d *decoder) request() (*Request, error) {
 		d.converse()
 	case APIOllama:
 		d.ollama()
+	case APIInvoke:
+		d.invoke()
+	default:
+		d.err = refuse("path", "names an API that the Node does not read")
 	}
 	d.sweep(0)
 	d.join(new(flow), nil)
@@ -158,7 +171,7 @@ func (d *decoder) request() (*Request, error) {
 	case r.Operation == OpEmbed:
 		r.size.entries = d.x.Entries()
 	default:
-		r.size = measure(d.x)
+		r.size = measure(d.x, r.API)
 	}
 	r.cost = d.cost - d.scratch
 	return r, nil
@@ -476,6 +489,7 @@ const (
 	otherModels  = "names other models, which is up to the operator"
 	otherModel   = "chooses another model, which is up to the operator"
 	otherAccount = "names an account, which is up to the operator"
+	otherProject = "names a project, which is up to the operator"
 	otherStore   = "names where the provider stores the answer, which is up to the operator"
 )
 

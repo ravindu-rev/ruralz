@@ -35,7 +35,7 @@ var errTooLarge = errors.New("body over its bound")
 // method that classifies a failure.
 type inflight struct {
 	c      *Client
-	op     string // "GET <url>"
+	op     string // "GET <url>", or POST
 	cancel context.CancelCauseFunc
 
 	mu          sync.Mutex
@@ -47,14 +47,18 @@ type inflight struct {
 	expired DeadlineKind
 }
 
-// roundTrip sends one GET to u and returns the response with its call,
-// which the caller finishes once it has read the body or the stream ends.
-// The token file is read again and a fresh traceparent drawn for the
-// request. The header deadline starts once the transport holds the
-// connection; a call that does not stream also runs under the client's
-// call deadline from the start.
-func (c *Client) roundTrip(ctx context.Context, u *url.URL, stream bool) (*http.Response, *inflight, error) {
-	op := http.MethodGet + " " + u.String()
+// roundTrip sends one GET to u, or where body is not nil a POST with that
+// JSON document, and returns the response with its call, which the caller
+// finishes once it has read the body or the stream ends. The token file is
+// read again and a fresh traceparent drawn for the request. The header
+// deadline starts once the transport holds the connection; a call that does
+// not stream also runs under the client's call deadline from the start.
+func (c *Client) roundTrip(ctx context.Context, u *url.URL, body []byte, stream bool) (*http.Response, *inflight, error) {
+	method, content := http.MethodGet, io.Reader(nil)
+	if body != nil {
+		method, content = http.MethodPost, bytes.NewReader(body)
+	}
+	op := method + " " + u.String()
 	if ctx.Err() != nil {
 		return nil, nil, canceled(ctx, op)
 	}
@@ -72,13 +76,16 @@ func (c *Client) roundTrip(ctx context.Context, u *url.URL, stream bool) (*http.
 		fl.callTimer = c.clock.AfterFunc(c.timeout, func() { fl.expire(DeadlineCall, errCallTimeout) })
 	}
 	trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { fl.armHeaderTimer() }}
-	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(callCtx, trace), http.MethodGet, u.String(), nil)
+	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(callCtx, trace), method, u.String(), content)
 	if err != nil {
 		fl.finish()
 		return nil, nil, command.NoResultf("%s: %w", op, err)
 	}
 	req.Header.Set("User-Agent", "ruralz/"+c.version)
 	req.Header.Set("Traceparent", tp)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}

@@ -19,6 +19,7 @@ import (
 	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
 	"github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1/controlv1connect"
 	"github.com/ravindu-rev/ruralz/internal/nodecert"
+	"github.com/ravindu-rev/ruralz/internal/portlimit"
 )
 
 // Peer is the Node at the other end of a connection, named by its verified
@@ -89,7 +90,7 @@ func NewHandler(h Handler) (string, http.Handler) {
 	_, stream := controlv1connect.NewControlStreamHandler(svc, connect.WithReadMaxBytes(MaxMessageBytes), send)
 	refuse := connect.NewErrorWriter()
 	return procedurePrefix, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/grpc") || strings.HasPrefix(ct, "application/grpc-web") {
+		if !isGRPC(r) {
 			http.Error(w, "the Control Stream speaks gRPC", http.StatusUnsupportedMediaType)
 			return
 		}
@@ -109,6 +110,23 @@ func NewHandler(h Handler) (string, http.Handler) {
 	})
 }
 
+// isGRPC reports whether a request is a gRPC call.
+func isGRPC(r *http.Request) bool {
+	ct := r.Header.Get("Content-Type")
+	return strings.HasPrefix(ct, "application/grpc") && !strings.HasPrefix(ct, "application/grpc-web")
+}
+
+// IsStream reports whether the handler of NewHandler serves r as a Control
+// Stream, which goes on for as long as the Node and the Handler want: a call
+// of Stream on a connection with a Node's certificate.
+func IsStream(r *http.Request) bool {
+	if r.URL.Path != controlv1connect.ControlStreamStreamProcedure || !isGRPC(r) {
+		return false
+	}
+	_, err := PeerOf(r)
+	return err == nil
+}
+
 // headerKey keys the header of an RPC in its context.
 type headerKey struct{}
 
@@ -126,7 +144,6 @@ func RequestHeader(ctx context.Context) http.Header {
 // the Node dials again with a renewed certificate. A request that is not
 // gRPC is refused with the status 403 and the code in its body.
 func RequireUnexpired(now func() time.Time, next http.Handler) http.Handler {
-	refuse := connect.NewErrorWriter()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
 			next.ServeHTTP(w, r)
@@ -137,14 +154,20 @@ func RequireUnexpired(now func() time.Time, next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		err := errcode.Errorf(CodeIdentity, "the Node certificate expired at %s", leaf.NotAfter.UTC().Format(time.RFC3339))
-		w.Header().Set("Connection", "close")
-		if refuse.IsSupported(r) {
-			_ = refuse.Write(w, r, toWire(err))
-			return
-		}
-		http.Error(w, err.Error(), http.StatusForbidden)
+		Refuse(w, r, errcode.Errorf(CodeIdentity, "the Node certificate expired at %s", leaf.NotAfter.UTC().Format(time.RFC3339)), http.StatusForbidden)
 	})
+}
+
+// Refuse answers a request with err, whatever it asks for, and has its connection
+// close: a call of the Control Stream with the code of err, and any other request
+// with a status and the text of err.
+func Refuse(w http.ResponseWriter, r *http.Request, err error, status int) {
+	w.Header().Set("Connection", "close")
+	if refuse := connect.NewErrorWriter(); refuse.IsSupported(r) {
+		_ = refuse.Write(w, r, toWire(err))
+		return
+	}
+	http.Error(w, err.Error(), status)
 }
 
 // PeerOf returns the Node a request's verified client certificate names,
@@ -227,10 +250,19 @@ func (s service) Stream(ctx context.Context, bidi *connect.BidiStream[controlv1.
 	return toWire(s.h.Stream(ctx, c.peer, serverStream{BidiStream: bidi, c: c}))
 }
 
-// HTTP2 returns the HTTP/2 settings of the 8091 server and of a Node's
-// client: pings find a dead peer, as a stream has no timeout.
+// HTTP2 returns the HTTP/2 settings of the 8091 server: those of every port,
+// and the end of a connection whose peer takes no byte.
 func HTTP2() *http.HTTP2Config {
-	return &http.HTTP2Config{SendPingTimeout: pingAfter, PingTimeout: pingTimeout, WriteByteTimeout: writeTimeout}
+	c := portlimit.HTTP2()
+	c.WriteByteTimeout = writeTimeout
+	return c
+}
+
+// clientHTTP2 returns the HTTP/2 settings of a Node's client, which finds a
+// dead peer as the server does. What it may be sent ahead of its reads is as
+// much as net/http takes, for the sake of Snapshots and artifacts.
+func clientHTTP2() *http.HTTP2Config {
+	return &http.HTTP2Config{SendPingTimeout: portlimit.PingAfter, PingTimeout: portlimit.PingTimeout, WriteByteTimeout: writeTimeout}
 }
 
 // writeTimeout closes a connection whose peer takes no byte of a pending

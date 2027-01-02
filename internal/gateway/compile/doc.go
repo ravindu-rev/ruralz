@@ -19,7 +19,9 @@
 // kinds, fields and enum values of the served-feature table
 // (registry.Registry.CheckFeatures, generated from the +ruralz:planned
 // markers) present with a value other than their default, and the Policy
-// types the Policy type registry does not serve (CheckServed).
+// types the Policy type registry does not serve (CheckServed). An Upstream
+// whose message broker the Node has no client for (upstream.Options.Brokers) is
+// refused alike.
 //
 // # Pinned images and policy artifacts (step 1)
 //
@@ -52,7 +54,8 @@
 // what some Route reaches: a Policy that some Route's effective Filter
 // Chain runs, built once per attachment, its (Policy, scope, Phase set),
 // never per Route; an Upstream that some Route names in upstreams, a
-// composition step, graphql.subgraphs or a mirror. The Filters come from the
+// composition step, graphql.subgraphs or a mirror. A Policy that signs the
+// devices of a listener in is reached by that. The Filters come from the
 // injected Filter tables
 // (filter.Registry), each with the attachment's filter.BuildEnv: its
 // CEL sites (pipeline.Pipeline.PolicySite, the sites stage J checked),
@@ -79,18 +82,30 @@
 // needs: the request body is gated when a client Policy gates it (an
 // onRequestBody Policy, a transform.request whose config needs the body),
 // when an Upstream-scope transform.request needs it, or when its composition,
-// its Decoder or its Transcoder does; a JSON body is decoded for CEL, and has to be
-// strict JSON, where a CEL field of the Route reads request.body, or a Policy on its
-// client leg or on an Upstream leg reads the body, in a CEL field or by what its
-// Filter says (filter.JSONReader), and where the Route has a Decoder, that one refuses
-// any other body; the client response is gated for a client transform.response whose
-// config or when reads the body, and for an ai.guardrail, which leaves a stream
-// that it reads event by event ungated; a response is decoded for CEL where a field
-// of a Policy on either leg reads response.body; it is teed for the Response Cache on
-// a Route whose chain holds a cache Policy; and the legs ask their Upstreams for
-// event streams without a content coding where a Policy of the Route or of an
-// Upstream it reaches subscribes to onChunk. One Router compiles per listener
+// its Decoder, its Transcoder or a broker Upstream does, whose message has the body
+// as its value; a JSON body is decoded for CEL, and has to be strict JSON, where a CEL
+// field of the Route, or one of messaging of its broker Upstream, reads request.body,
+// or a Policy on its client leg or on an Upstream leg reads the body, in a CEL field or
+// by what its Filter says (filter.JSONReader), and where the Route has a Decoder, that
+// one refuses any other body; the client response is gated for a client
+// transform.response whose config or when reads the body, and for an ai.guardrail,
+// which leaves a stream that it reads event by event ungated; a response is decoded for
+// CEL where a field of a Policy on either leg reads response.body; it is teed for the
+// Response Cache on a Route whose chain holds a cache Policy; and the legs ask their
+// Upstreams for event streams without a content coding where a Policy of the Route or
+// of an Upstream it reaches subscribes to onChunk. One Router compiles per listener
 // from the Routes bound to it, with their compiled match.when.
+//
+// # Routes for messages
+//
+// A Route with match.topic takes the messages of the event sources that it names, or of
+// the devices at the listeners that it names, by default at every mqtt and mqtts listener
+// (docs/architecture/07-multi-protocol.md "Topic ingress"). Each of these has a Router for
+// topics, beside those of the other listeners and under its own name, over the levels of
+// its protocol. What no message runs is not in the chain of such a Route, which comes out of
+// the pipeline without it: the response Phases, and the Policy that has signed the device in.
+// The snapshot knows an event source by what the requests of its messages need
+// (snapshot.EventSource).
 //
 // # AI Routes
 //
@@ -114,8 +129,19 @@
 // names. The calls of each Route have a Report of their own, which counts the
 // fallbacks and the conditions that fail.
 //
+// # Listeners of devices
+//
+// An mqtt or mqtts listener gets its limits and the chain that judges a CONNECT
+// (snapshot.ListenerMQTT): the one Policy of mqtt.authentication, attached as one of the
+// Gateway is, in onRequestHeaders. An open connection outlives the snapshot that signed its
+// device in, so the snapshot also says what its listener and its Consumer are, by content
+// (snapshot.Digest): a Revision that leaves both as they were, and whose Policy still takes
+// the credential (filter.Keeper), ends no connection
+// (docs/architecture/07-multi-protocol.md "Life of a connection").
+//
 // Every refusal of the compile is a finding: each Filter a Factory
-// refuses, each Upstream the Upstream layer refuses (upstream.Check), each
+// refuses, each Upstream the Upstream layer refuses (upstream.Manager.Check) or
+// whose message broker takes no settings such as its own (upstream.RefusedError), each
 // AIProvider that no attempt could reach or authenticate to, each Router,
 // forwarder and composition, and each compiled CEL field (RZ-CFG-014,
 // RZ-CFG-015).
@@ -180,7 +206,9 @@
 // activation warnings (a Revision that attaches cache or ai.semantic-cache and
 // a limit Policy type on a redis State Store without stateStore.cache; the
 // balancer budget's fallbacks) and the summed circuitBreaker.maxConnections of
-// its Upstreams. Activate, at the snapshot swap, switches the Node's Upstream
+// its Upstreams. The clients of its message brokers connect from the compile on, so
+// that they can be connected by the time it serves. Activate, at the snapshot swap,
+// switches the Node's Upstream
 // runtimes and secret resolver to it; Discard releases one that is never
 // published. A rejected compile, a canceled one and one that panics close every
 // Filter, Upstream set, Credential, routing.Set, supergraph and State Store

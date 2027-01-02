@@ -16,6 +16,7 @@ import (
 	"github.com/wundergraph/graphql-go-tools/v2/pkg/engine/resolve"
 	"github.com/wundergraph/graphql-go-tools/v2/pkg/operationreport"
 
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/graphql/supergraph"
 	"github.com/ravindu-rev/ruralz/internal/graphql/syntax"
@@ -140,7 +141,7 @@ func (e *engine) attempt(p *supergraph.Prepared, with supergraph.Participants, m
 		if r := recover(); r != nil {
 			// The engine is a large library that works on what a client
 			// chose, and an operation it stumbles over must not end the Node.
-			made, err = nil, fmt.Errorf("the engine stopped: %v", r)
+			made, err = nil, fmt.Errorf("the engine stopped: it %w", goroutine.Recovered(r).Err())
 		}
 	}()
 	raw, err := e.arrange(p, with, m)

@@ -35,6 +35,9 @@ type nodeParts struct {
 	Stores compile.StateStores
 	// Root is RURALZ_SECRET_ROOT; empty makes a temporary directory.
 	Root string
+	// Tools are the configuration pipeline and the CEL compiler of the build; nil are
+	// those of tools.
+	Tools *toolchain
 }
 
 // nodeCompiler is one Node's snapshot compiler.
@@ -53,7 +56,10 @@ const secretFile = "oauth-client-secret" //nolint:gosec // G101: a file name, no
 // composition engine and meter. The test's end closes what it opened.
 func newNodeCompiler(t testing.TB, clk *clocktest.Fake, parts nodeParts) *nodeCompiler {
 	t.Helper()
-	tc := tools(t)
+	tc := parts.Tools
+	if tc == nil {
+		tc = tools(t)
+	}
 	root := parts.Root
 	if root == "" {
 		root = t.TempDir()

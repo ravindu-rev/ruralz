@@ -1,0 +1,77 @@
+{
+  "format": "ruralz.diff.v1",
+  "from": {
+    "revision": "rev-372014a483c7",
+    "digest": "sha256:372014a483c7237c688b6d45105601742741056247fd29eb213a73f180ee2986"
+  },
+  "to": {
+    "revision": "rev-810c42a8298f",
+    "bundle": "./topics-only",
+    "digest": "sha256:810c42a8298fa282b82fefeac83fb38831c96673969e5f0fcb33c852a6a5a62e"
+  },
+  "environment": "prod",
+  "resources": [
+    {
+      "kind": "Gateway",
+      "name": "edge",
+      "change": "modified",
+      "source": "ruralz.yaml",
+      "impact": [
+        "routing"
+      ],
+      "ops": [
+        {
+          "op": "add",
+          "path": [
+            "spec",
+            "eventSources",
+            {
+              "name": "returns"
+            }
+          ],
+          "to": {
+            "group": "shop",
+            "name": "returns",
+            "topics": [
+              "orders.returned"
+            ],
+            "upstream": "shop-kafka"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "Route",
+      "name": "orders",
+      "change": "modified",
+      "source": "ruralz.yaml",
+      "impact": [
+        "routing"
+      ],
+      "ops": [
+        {
+          "op": "add",
+          "path": [
+            "spec",
+            "eventSources",
+            {
+              "item": "returns"
+            }
+          ],
+          "to": "returns"
+        }
+      ]
+    }
+  ],
+  "effective": [],
+  "summary": {
+    "changed": 2,
+    "added": 0,
+    "removed": 0,
+    "modified": 2,
+    "routeChainsChanged": 0,
+    "impact": [
+      "routing"
+    ]
+  }
+}

@@ -35,8 +35,7 @@ func testTime() time.Time { return time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 func TestEntryIsTheBundleFormOfItsObject(t *testing.T) {
 	// The group changes, and of the metadata the name, labels and
 	// annotations stay; every number keeps the text the API server sent. The
-	// API server answers in the version objects are stored in, whose content
-	// is the hub's.
+	// version is the hub's, whichever one the object was read in.
 	e := newEntry(v1alpha1.KindRoute, kube.Object{
 		Name: "orders", Version: "12", Generation: 3, Labels: map[string]string{"team": "a&b"}, Annotations: map[string]string{"note": "${HOST}"},
 		Spec: []byte(`{"timeouts":{"request":"5s"},"weight":9007199254740993}`), Created: testTime(),
@@ -153,8 +152,8 @@ func TestEntryChangedIsTheNewestChange(t *testing.T) {
 
 func TestKindsAreTheGeneratedDefinitions(t *testing.T) {
 	// Every kind of deploy/crds/ruralz-crds.yaml is read under the plural,
-	// group and scope it is generated with, in the version that is stored,
-	// however many are served.
+	// group and scope it is generated with, and in every version that the
+	// definition serves or stores.
 	data, err := os.ReadFile("../../../deploy/crds/ruralz-crds.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -165,6 +164,7 @@ func TestKindsAreTheGeneratedDefinitions(t *testing.T) {
 	}
 	generated := map[string]kube.Resource{}
 	scopes := map[string]string{}
+	converted := convert.Default().Served()
 	for _, d := range docs {
 		spec, _ := d.Root.Get("spec")
 		get := func(path ...string) string {
@@ -174,19 +174,14 @@ func TestKindsAreTheGeneratedDefinitions(t *testing.T) {
 			}
 			return n.Text
 		}
-		var stored []string
-		served, _ := spec.Get("versions")
-		for _, v := range served.Items {
-			if storage, _ := v.Get("storage"); storage.Bool {
-				name, _ := v.Get("name")
-				stored = append(stored, name.Text)
+		k := get("names", "kind")
+		of, _ := spec.Get("versions")
+		for _, v := range of.Items {
+			if name, _ := v.Get("name"); !slices.Contains(converted, "ruralz/"+name.Text) {
+				t.Errorf("%s has the version %s, which is not read: %v are", k, name.Text, converted)
 			}
 		}
-		k := get("names", "kind")
-		if len(stored) != 1 {
-			t.Fatalf("%s is stored in the versions %v, want one", k, stored)
-		}
-		generated[k] = kube.Resource{Group: get("group"), Version: stored[0], Kind: k, Plural: get("names", "plural")}
+		generated[k] = kube.Resource{Group: get("group"), Kind: k, Plural: get("names", "plural")}
 		scopes[k] = get("scope")
 	}
 	if n := len(bundleKinds()) + len(controlKinds()); len(generated) != n {
@@ -197,6 +192,18 @@ func TestKindsAreTheGeneratedDefinitions(t *testing.T) {
 			if name := string(k.name); generated[name] != k.resource() || scopes[name] != scope {
 				t.Errorf("%s is read as %+v (%s), generated as %+v (%s)", name, k.resource(), scope, generated[name], scopes[name])
 			}
+		}
+	}
+}
+
+func TestEveryVersionSaysTheSame(t *testing.T) {
+	// An entry names the hub's version for an object read in any other one,
+	// which holds only while the versions differ in nothing but their names. A
+	// version with fields of its own is to be converted here first.
+	all := versions.All()
+	for _, v := range all.Served() {
+		if !all.Alike(convert.HubAPIVersion, v) {
+			t.Errorf("an object read in %s is taken for one of %s, which has other fields", v, convert.HubAPIVersion)
 		}
 	}
 }

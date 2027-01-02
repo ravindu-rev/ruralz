@@ -35,17 +35,17 @@ func caseStreamWaits(t *testing.T, n *dialectNode) {
 				defer gate.Open()
 				n.enqueue(t, c.dialect, mockai.Generate, mockai.Answer{Text: []string{"one ", "two"}, Holds: []mockai.Hold{{At: mockai.AfterPiece(1), Gate: gate}}})
 				s := n.openStream(ctx, t, p, c.request(string(c.dialect)))
-				for !bytes.Contains(s.got, []byte("one ")) && s.end == nil {
+				for !bytes.Contains(readable(t, s.got), []byte("one ")) && s.end == nil {
 					s.read(ctx)
 				}
 				first := string(s.got)
-				if s.status != http.StatusOK || s.end != nil || strings.Contains(first, "two") {
+				if s.status != http.StatusOK || s.end != nil || bytes.Contains(readable(t, s.got), []byte("two")) {
 					t.Fatalf("%v: %d %s (%v), want the first word alone", s, s.status, brief(s.got), s.end)
 				}
 				gate.Open()
 				whole := s.rest(ctx)
 				n.top.Capture("client", []byte(whole))
-				if !strings.HasPrefix(whole, first) || !strings.Contains(whole[len(first):], "two") || !errors.Is(s.end, io.EOF) {
+				if !strings.HasPrefix(whole, first) || !bytes.Contains(readable(t, []byte(whole)), []byte("two")) || !errors.Is(s.end, io.EOF) {
 					t.Errorf("%v: the stream goes on with %s (%v), want the second word and the end", s, brief([]byte(whole)), s.end)
 				}
 			})
@@ -129,7 +129,7 @@ func lastEvent(t testing.TB, r *response) (before []byte, name string, doc []byt
 			t.Fatalf("the stream %s ends without an exception", brief(r.Body))
 		}
 		for _, m := range messages[:len(messages)-1] {
-			before = append(before, m.payload...)
+			before = append(before, m.event(t)...)
 		}
 		m := messages[len(messages)-1]
 		return before, m.header[":exception-type"], m.payload
@@ -149,6 +149,43 @@ func lastEvent(t testing.TB, r *response) (before []byte, name string, doc []byt
 type awsMessage struct {
 	header  map[string]string
 	payload []byte
+}
+
+// event returns the JSON text of the event in m: that of InvokeModel is in base64 in a
+// message of the name chunk.
+func (m awsMessage) event(t testing.TB) []byte {
+	t.Helper()
+	if m.header[":event-type"] != "chunk" {
+		return m.payload
+	}
+	var chunk struct{ Bytes []byte }
+	if err := json.Unmarshal(m.payload, &chunk); err != nil {
+		t.Fatalf("%v in the chunk %q", err, m.payload)
+	}
+	return chunk.Bytes
+}
+
+// readable returns b, the bytes of an answer as far as they have come, with the texts of its
+// events as JSON has them: of an AWS event stream the events of the messages that are
+// complete, and of any other answer the bytes themselves.
+func readable(t testing.TB, b []byte) []byte {
+	t.Helper()
+	if len(b) == 0 || b[0] != 0 {
+		// A message of an event stream begins with its length, whose first byte is 0.
+		return b
+	}
+	var out []byte
+	for len(b) >= 4 {
+		size := int(binary.BigEndian.Uint32(b))
+		if size > len(b) {
+			break
+		}
+		for _, m := range awsMessages(t, b[:size]) {
+			out = append(append(out, m.event(t)...), '\n')
+		}
+		b = b[size:]
+	}
+	return out
 }
 
 // awsMessages returns the messages of b, an AWS event stream
@@ -222,7 +259,7 @@ func caseStreamOverCap(t *testing.T, n *dialectNode) {
 
 				n.enqueue(t, c.dialect, mockai.Generate, mockai.Answer{Text: append(slices.Clone(words[:43]), " end")})
 				r := n.do(t, p, c.request(string(c.dialect)))
-				if r.Status != http.StatusOK || r.Broken != nil || r.WasReset || !bytes.Contains(r.Body, []byte(" end")) || bytes.Contains(r.Body, []byte("RZ-AI")) {
+				if got := readable(t, r.Body); r.Status != http.StatusOK || r.Broken != nil || r.WasReset || !bytes.Contains(got, []byte(" end")) || bytes.Contains(got, []byte("RZ-AI")) {
 					t.Errorf("response %v, want all 44 tokens and the end of the answer", r)
 				}
 			})
@@ -253,7 +290,7 @@ func caseReaderLeaves(t *testing.T, n *dialectNode) {
 				defer gate.Open()
 				n.enqueue(t, c.dialect, mockai.Generate, mockai.Answer{Text: []string{"one ", "two"}, Holds: []mockai.Hold{{At: mockai.AfterPiece(1), Gate: gate}}})
 				s := n.openStream(ctx, t, p, c.request(string(c.dialect)))
-				for !bytes.Contains(s.got, []byte("one ")) && s.end == nil {
+				for !bytes.Contains(readable(t, s.got), []byte("one ")) && s.end == nil {
 					s.read(ctx)
 				}
 				if s.end != nil {

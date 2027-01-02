@@ -147,9 +147,10 @@ func (ReconnectReason) EnumDescriptor() ([]byte, []int) {
 
 // Signed carries one signed object: a Revision record, an assignment, a
 // promotion, an anchor set, a root link, a retirement record, a revocation
-// entry, a high-water mark or a Node's answer to a RevocationUpdate. A
-// receiver verifies payload's bytes before it parses them, so a field a
-// newer leader adds never breaks an older Node's verification.
+// entry, a high-water mark, a Node's answer to a RevocationUpdate or the
+// proof of its RenewRequest. A receiver verifies payload's bytes before it
+// parses them, so a field a newer leader adds never breaks an older Node's
+// verification.
 type Signed struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The RFC 8785 canonical JSON of the object's signed content.
@@ -1251,8 +1252,9 @@ type Ack struct {
 	// The assignment_seq of the assignment the Node activated.
 	AssignmentSeq uint64 `protobuf:"varint,4,opt,name=assignment_seq,json=assignmentSeq,proto3" json:"assignment_seq,omitempty"`
 	// For a RevocationUpdate, the Node's signature with its enrollment key
-	// over the update's nonce and its high-water mark's sequence, so no relay
-	// or replica can forge the answer; unset otherwise.
+	// over the update's nonce and its high-water mark's sequence. A regional
+	// Ruralz Control shows it to the leader, so it cannot answer for the Node;
+	// unset otherwise.
 	Signature     *Signed `protobuf:"bytes,5,opt,name=signature,proto3" json:"signature,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1901,7 +1903,14 @@ func (x *RevocationUpdate) GetHighWaterMark() *Signed {
 type RenewRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The PKCS #10 certificate request, DER, for the Node's next key pair.
-	Csr           []byte `protobuf:"bytes,1,opt,name=csr,proto3" json:"csr,omitempty"`
+	Csr []byte `protobuf:"bytes,1,opt,name=csr,proto3" json:"csr,omitempty"`
+	// The Node's signature, with the key of the certificate that its stream
+	// presented, over the digest of csr and the time of asking: the CSR proves
+	// its own key alone, and whoever passes the request on has the certificate.
+	// The leader refuses a proof that does not verify with RZ-CP-004, and a
+	// request without one that came through a regional Ruralz Control. A ruralzd
+	// before release 0.6.0 leaves it unset.
+	Proof         *Signed `protobuf:"bytes,2,opt,name=proof,proto3" json:"proof,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1939,6 +1948,13 @@ func (*RenewRequest) Descriptor() ([]byte, []int) {
 func (x *RenewRequest) GetCsr() []byte {
 	if x != nil {
 		return x.Csr
+	}
+	return nil
+}
+
+func (x *RenewRequest) GetProof() *Signed {
+	if x != nil {
+		return x.Proof
 	}
 	return nil
 }
@@ -2208,9 +2224,10 @@ const file_ruralz_control_v1_control_stream_proto_rawDesc = "" +
 	"\x10RevocationUpdate\x12\x14\n" +
 	"\x05nonce\x18\x01 \x01(\fR\x05nonce\x123\n" +
 	"\aentries\x18\x02 \x03(\v2\x19.ruralz.control.v1.SignedR\aentries\x12A\n" +
-	"\x0fhigh_water_mark\x18\x03 \x01(\v2\x19.ruralz.control.v1.SignedR\rhighWaterMark\" \n" +
+	"\x0fhigh_water_mark\x18\x03 \x01(\v2\x19.ruralz.control.v1.SignedR\rhighWaterMark\"Q\n" +
 	"\fRenewRequest\x12\x10\n" +
-	"\x03csr\x18\x01 \x01(\fR\x03csr\"r\n" +
+	"\x03csr\x18\x01 \x01(\fR\x03csr\x12/\n" +
+	"\x05proof\x18\x02 \x01(\v2\x19.ruralz.control.v1.SignedR\x05proof\"r\n" +
 	"\rRenewResponse\x12+\n" +
 	"\x11certificate_chain\x18\x01 \x03(\fR\x10certificateChain\x124\n" +
 	"\x05error\x18\x02 \x01(\v2\x1e.ruralz.control.v1.ErrorDetailR\x05error\"\x83\x01\n" +
@@ -2319,19 +2336,20 @@ var file_ruralz_control_v1_control_stream_proto_depIdxs = []int32{
 	2,  // 38: ruralz.control.v1.TrustUpdate.retirement_records:type_name -> ruralz.control.v1.Signed
 	2,  // 39: ruralz.control.v1.RevocationUpdate.entries:type_name -> ruralz.control.v1.Signed
 	2,  // 40: ruralz.control.v1.RevocationUpdate.high_water_mark:type_name -> ruralz.control.v1.Signed
-	3,  // 41: ruralz.control.v1.RenewResponse.error:type_name -> ruralz.control.v1.ErrorDetail
-	29, // 42: ruralz.control.v1.Reconnect.retry_after:type_name -> google.protobuf.Duration
-	1,  // 43: ruralz.control.v1.Reconnect.reason:type_name -> ruralz.control.v1.ReconnectReason
-	15, // 44: ruralz.control.v1.Heartbeat.RolloutCountersEntry.value:type_name -> ruralz.control.v1.RolloutCounters
-	4,  // 45: ruralz.control.v1.ControlStream.Enroll:input_type -> ruralz.control.v1.EnrollRequest
-	6,  // 46: ruralz.control.v1.ControlStream.Stream:input_type -> ruralz.control.v1.StreamRequest
-	5,  // 47: ruralz.control.v1.ControlStream.Enroll:output_type -> ruralz.control.v1.EnrollResponse
-	7,  // 48: ruralz.control.v1.ControlStream.Stream:output_type -> ruralz.control.v1.StreamResponse
-	47, // [47:49] is the sub-list for method output_type
-	45, // [45:47] is the sub-list for method input_type
-	45, // [45:45] is the sub-list for extension type_name
-	45, // [45:45] is the sub-list for extension extendee
-	0,  // [0:45] is the sub-list for field type_name
+	2,  // 41: ruralz.control.v1.RenewRequest.proof:type_name -> ruralz.control.v1.Signed
+	3,  // 42: ruralz.control.v1.RenewResponse.error:type_name -> ruralz.control.v1.ErrorDetail
+	29, // 43: ruralz.control.v1.Reconnect.retry_after:type_name -> google.protobuf.Duration
+	1,  // 44: ruralz.control.v1.Reconnect.reason:type_name -> ruralz.control.v1.ReconnectReason
+	15, // 45: ruralz.control.v1.Heartbeat.RolloutCountersEntry.value:type_name -> ruralz.control.v1.RolloutCounters
+	4,  // 46: ruralz.control.v1.ControlStream.Enroll:input_type -> ruralz.control.v1.EnrollRequest
+	6,  // 47: ruralz.control.v1.ControlStream.Stream:input_type -> ruralz.control.v1.StreamRequest
+	5,  // 48: ruralz.control.v1.ControlStream.Enroll:output_type -> ruralz.control.v1.EnrollResponse
+	7,  // 49: ruralz.control.v1.ControlStream.Stream:output_type -> ruralz.control.v1.StreamResponse
+	48, // [48:50] is the sub-list for method output_type
+	46, // [46:48] is the sub-list for method input_type
+	46, // [46:46] is the sub-list for extension type_name
+	46, // [46:46] is the sub-list for extension extendee
+	0,  // [0:46] is the sub-list for field type_name
 }
 
 func init() { file_ruralz_control_v1_control_stream_proto_init() }

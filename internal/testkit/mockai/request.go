@@ -4,6 +4,7 @@
 package mockai
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -53,6 +54,15 @@ type request struct {
 	// container is the container that the call names, previous the response it
 	// follows.
 	container, previous string
+	// invoked is what a call of bedrock asks for beside the answer.
+	invoked
+
+	// signedBy finds the reasoning that the account has signed with a signature, nil for
+	// one that checks none. behind is a hash of the conversation that the answer goes on
+	// with, and sealed asks for the reasoning of Responses encrypted.
+	signedBy func(signature string) (given []thought, known bool)
+	behind   [sha256.Size]byte
+	sealed   bool
 }
 
 // refusal is why the mock does not answer a request as a provider would.
@@ -186,6 +196,10 @@ func routeBedrock(method, path string) *request {
 	case "converse":
 	case "converse-stream":
 		q.stream = true
+	case "invoke":
+		q.wire = wireInvoke
+	case "invoke-with-response-stream":
+		q.wire, q.stream = wireInvoke, true
 	case "count-tokens":
 		q.op = CountTokens
 	default:
@@ -249,6 +263,11 @@ func (q *request) read(d v1alpha1.AIDialect, r *http.Request, body []byte, known
 	if q.wire == wireMessages && r.Header.Get("Anthropic-Version") == "" {
 		return refuse(Invalid, "anthropic-version: header is required")
 	}
+	if d == v1alpha1.AIDialectBedrock {
+		if why := q.readInvokeHeader(r.Header); why != nil {
+			return why
+		}
+	}
 	if q.op == ListModels {
 		return nil
 	}
@@ -259,7 +278,7 @@ func (q *request) read(d v1alpha1.AIDialect, r *http.Request, body []byte, known
 	if err := json.Unmarshal(body, &doc); err != nil || doc == nil {
 		return refuse(Invalid, "the body is not a JSON object")
 	}
-	if q.wire != wireGemini && q.wire != wireConverse {
+	if !q.wire.inPath() {
 		q.model, _ = get[string](doc, "model")
 		// Only the moderation and the count of openai have a default model.
 		optional := d == v1alpha1.AIDialectOpenAI && (q.op == Moderate || q.op == CountTokens)
@@ -340,7 +359,7 @@ func (q *request) readGenerate(d v1alpha1.AIDialect, doc map[string]any, known f
 	if q.wire == wireResponses && len(q.prompt) == 0 {
 		return refuse(Invalid, "input: a text or a list of items is required")
 	}
-	if v, sent := doc["stream"]; sent && q.wire != wireGemini && q.wire != wireConverse {
+	if v, sent := doc["stream"]; sent && !q.wire.inPath() {
 		on, ok := v.(bool)
 		if !ok {
 			return refuse(Invalid, "stream: a boolean is required")
@@ -357,11 +376,23 @@ func (q *request) readGenerate(d v1alpha1.AIDialect, doc map[string]any, known f
 			}
 			q.usage, _ = get[bool](options, "include_usage")
 		}
-	case wireMessages:
+	case wireConverse:
+		if why := q.readGuardrail(doc); why != nil {
+			return why
+		}
+	case wireMessages, wireInvoke:
+		if q.wire == wireInvoke {
+			if why := q.readInvoke(doc); why != nil {
+				return why
+			}
+		}
 		if n, ok := get[float64](doc, "max_tokens"); !ok || n < 1 {
 			return refuse(Invalid, "max_tokens: Field required")
 		}
 	default:
+	}
+	if why := q.readReasoning(doc); why != nil {
+		return why
 	}
 	return q.readStored(d, doc, known)
 }
@@ -403,7 +434,7 @@ func (q *request) readStored(d v1alpha1.AIDialect, doc map[string]any, known fun
 			audio, _ := get[map[string]any](x, "audio")
 			name(fmt.Sprintf("messages[%d].audio.id", i), audio["id"])
 		}
-	case wireMessages:
+	case wireMessages, wireInvoke:
 		if q.container = name("container", doc["container"]); q.container == "" {
 			container, _ := get[map[string]any](doc, "container")
 			q.container = name("container.id", container["id"])
@@ -526,7 +557,7 @@ func prompt(w wire, doc map[string]any) []string {
 	switch w {
 	case wireResponses:
 		fields = []string{"instructions", "input"}
-	case wireMessages, wireConverse:
+	case wireMessages, wireConverse, wireInvoke:
 		fields = []string{"system", "messages"}
 	case wireGemini:
 		fields = []string{"systemInstruction", "system_instruction", "contents"}

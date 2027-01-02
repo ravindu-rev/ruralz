@@ -41,14 +41,15 @@ const decodeBytes = 64 << 10
 //     decodes an object into a struct member by member, in order, into
 //     the fields it matches, so consecutive batches set the same fields.
 //     A large member value is decoded into its field directly when the
-//     member name is exactly the JSON name of one field of the struct
-//     itself (not promoted, not a ",string" field) and no other member
-//     the decode sees has that name under case folding (strings.EqualFold,
-//     as encoding/json matches names): only then is the field still zero
-//     when its member comes, as a direct decode needs, since encoding/json
-//     decodes a second member of a field into what the first left (a
-//     slice keeps its elements). Otherwise the member is a one-member
-//     batch, decoded by encoding/json into the field as it stands.
+//     member name is exactly the JSON name of one field of the struct or
+//     of a struct it embeds by value (not a ",string" field) and no other
+//     member the decode sees has that name under case folding
+//     (strings.EqualFold, as encoding/json matches names): only then is
+//     the field still zero when its member comes, as a direct decode
+//     needs, since encoding/json decodes a second member of a field into
+//     what the first left (a slice keeps its elements). Otherwise the
+//     member is a one-member batch, decoded by encoding/json into the
+//     field as it stands.
 //   - A map with string keys receives batches of its members, into the
 //     same map (encoding/json keeps the entries it has; member names are
 //     unique); a large member value is decoded into a new element.
@@ -356,15 +357,42 @@ func memberTarget(v reflect.Value, name string) (reflect.Value, bool) {
 	if t.Kind() == reflect.Map {
 		return reflect.New(t.Elem()).Elem(), true
 	}
-	index, found := -1, 0
+	index, found := fieldNamed(t, name)
+	if found != 1 || index == nil {
+		return reflect.Value{}, false
+	}
+	return v.FieldByIndex(index), true
+}
+
+// fieldNamed returns the index of the field of the struct t, or of a struct
+// that t embeds by value, whose JSON name is exactly name, and how many of
+// their fields have it. encoding/json picks among several by their depth and
+// their tags, which a caller with one field need not know. The index is nil
+// for a ",string" field, and every name of a struct that embeds a pointer
+// counts as ambiguous, since a field behind it has no place before
+// encoding/json makes one.
+func fieldNamed(t reflect.Type, name string) (index []int, found int) {
 	for i := range t.NumField() {
 		sf := t.Field(i)
-		if !sf.IsExported() || sf.Anonymous {
-			continue
-		}
 		tag := sf.Tag.Get("json")
 		jsonName, opts, _ := strings.Cut(tag, ",")
 		if jsonName == "-" && opts == "" && !strings.HasPrefix(tag, "-,") {
+			continue
+		}
+		if sf.Anonymous && jsonName == "" {
+			switch sf.Type.Kind() {
+			case reflect.Struct:
+				inner, n := fieldNamed(sf.Type, name)
+				if found += n; inner != nil {
+					index = append([]int{i}, inner...)
+				}
+				continue
+			case reflect.Pointer:
+				return nil, 2
+			default: // A field named after its type.
+			}
+		}
+		if !sf.IsExported() {
 			continue
 		}
 		if jsonName == "" {
@@ -375,13 +403,10 @@ func memberTarget(v reflect.Value, name string) (reflect.Value, bool) {
 		}
 		found++
 		if !strings.Contains(","+opts+",", ",string,") {
-			index = i
+			index = []int{i}
 		}
 	}
-	if found != 1 || index < 0 {
-		return reflect.Value{}, false
-	}
-	return v.Field(index), true
+	return index, found
 }
 
 // list decodes the elements of n into v, a slice, in batches counted as

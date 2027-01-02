@@ -25,7 +25,6 @@ package raft
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -42,15 +41,12 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/contentdir"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/peernet"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/upkeep"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
-
-// ReportInterval is how often every replica reports its status to the
-// leader over the status-forwarding class: the 5 s (target) cadence of
-// status forwarding (docs/architecture/04-control-plane-and-gitops.md
-// "Replica roles"). A replica also reports at once when the leader
-// changes and after each snapshot.
-const ReportInterval = 5 * time.Second
 
 // snapshotsKept is how many state-machine snapshots a replica keeps: two
 // (docs/operations/03-capacity-planning.md "Ruralz Control sizing").
@@ -72,7 +68,7 @@ type Config struct {
 	// others replaces it.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 	// TLS supplies the peer certificate and peer CA pool.
-	TLS TLSSource
+	TLS peernet.TLSSource
 	// Bootstrap starts a single-voter cluster on an empty Control Store:
 	// the first ruralz control serve. A directory join or restore wrote
 	// never bootstraps.
@@ -110,12 +106,19 @@ type Config struct {
 	CommitTimeout      time.Duration
 	// ForwardHandler and JoinHandler serve the write-forwarding and Join
 	// classes; a connection of a class without one closes.
-	ForwardHandler Handler
-	JoinHandler    Handler
+	ForwardHandler controlstore.Handler
+	JoinHandler    controlstore.Handler
+	// RelayHandlers serve the classes that a regional relay may open. Without
+	// them 8092 admits no relay.
+	RelayHandlers map[controlstore.Class]controlstore.Handler
 	// StatusHandler serves, on the leader, the status-forwarding requests
 	// of kinds other than the store's own replica reports, which
 	// followers send with SendStatus; nil refuses them.
-	StatusHandler func(ctx context.Context, from controlstore.PeerIdentity, kind string, payload json.RawMessage) (json.RawMessage, error)
+	StatusHandler controlstore.StatusHandler
+	// KeepChanges and ClusterOf are the options of controlstore.NewMachine of
+	// these names: what the replica remembers for the relays that it feeds.
+	KeepChanges int
+	ClusterOf   func(bucket string, value []byte) string
 	// beforeInitVersion, set only by tests, runs before a new store's first
 	// leader proposes the Control Store version.
 	beforeInitVersion func()
@@ -127,8 +130,11 @@ type Config struct {
 	OnHalt func(*controlstore.HaltError)
 }
 
-// Store is one replica's Control Store on Raft.
+// Store is one replica's Control Store on Raft. Its Keeper does what no
+// driver does its own way.
 type Store struct {
+	*upkeep.Keeper
+
 	cfg     Config
 	id      controlstore.ServerID
 	binary  controlstore.Version
@@ -136,10 +142,10 @@ type Store struct {
 	rclk    clock.Clock
 	log     *slog.Logger
 	machine *controlstore.Machine
-	content *contentStore
+	content *contentdir.Dir
 	logs    *commitLog
 	snaps   *hraft.FileSnapshotStore
-	trans   *transport
+	net     *peernet.Net
 	nt      *raftTransport
 	r       *hraft.Raft
 	ready   chan struct{}
@@ -147,7 +153,8 @@ type Store struct {
 
 	ctx    context.Context
 	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	// wg is the store's goroutines, which Run watches.
+	wg goroutine.Group
 	// futures counts the raft calls under way, whose futures drain waits for.
 	futures sync.WaitGroup
 
@@ -162,25 +169,19 @@ type Store struct {
 	leadChanged chan struct{}
 	leaderUntil time.Time
 	halted      *controlstore.HaltError
-	// tunedCh is closed and replaced at each SetTimedSoak and
-	// SetAuditRetention, waking the leader loops that use them.
-	tunedCh chan struct{}
-	closed  bool
+	closed      bool
 	// drained is set once no raft call starts any more.
 	drained bool
-	live    map[controlstore.ServerID]liveReport
-
-	// soak and retention hold the timed soak and the audit retention,
-	// which a process configuration reload changes.
-	soak      atomic.Int64
-	retention atomic.Int64
+	// steppedDown is set once the replica tried to hand leadership over for a
+	// stop.
+	steppedDown atomic.Bool
 
 	// beforeBarrier, set only by tests, runs when this replica becomes
 	// raft leader, before its Barrier.
 	beforeBarrier atomic.Pointer[func()]
-	// afterShutdownTransfer, set only by tests, gets the result of the
-	// leadership transfer of a stopping leader.
-	afterShutdownTransfer atomic.Pointer[func(error)]
+	// afterStepDown, set only by tests, gets the result of the leadership
+	// transfer of a stopping leader.
+	afterStepDown atomic.Pointer[func(error)]
 	// beforeTransfer, set only by tests, runs before each leadership
 	// transfer attempt; an error it returns fails the attempt.
 	beforeTransfer atomic.Pointer[func() error]
@@ -193,14 +194,8 @@ type leadState struct {
 	lost    chan struct{}
 }
 
-// liveReport is the leader's newest status report from one replica.
-type liveReport struct {
-	status replicaStatus
-	at     time.Time
-}
-
 // Compile-time check of the contract.
-var _ controlstore.Store = (*Store)(nil)
+var _ controlstore.Replica = (*Store)(nil)
 
 // validate checks the configuration.
 func (c *Config) validate() (controlstore.Version, error) {
@@ -213,10 +208,9 @@ func (c *Config) validate() (controlstore.Version, error) {
 		return controlstore.Version{}, fmt.Errorf("%w: an 8092 listener", controlstore.ErrInvalid)
 	case c.TLS == nil:
 		return controlstore.Version{}, fmt.Errorf("%w: peer TLS credentials", controlstore.ErrInvalid)
-	case c.TimedSoak < 0 || c.AuditRetention < 0:
-		return controlstore.Version{}, fmt.Errorf("%w: a negative timed soak or audit retention", controlstore.ErrInvalid)
-	case c.TimedSoak > 0 && c.TimedFinalizeAudit == nil:
-		return controlstore.Version{}, fmt.Errorf("%w: a timed soak needs its audit entry", controlstore.ErrInvalid)
+	}
+	if err := upkeep.CheckSettings(c.AuditRetention, c.TimedSoak, c.TimedFinalizeAudit); err != nil {
+		return controlstore.Version{}, err
 	}
 	if err := c.ServerID.Validate(); err != nil {
 		return controlstore.Version{}, err
@@ -243,18 +237,19 @@ func Open(cfg Config) (*Store, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.New(slog.DiscardHandler)
 	}
-	if cfg.AuditRetention <= 0 {
-		cfg.AuditRetention = controlstore.DefaultAuditRetention
-	}
 	s := &Store{
 		cfg: cfg, id: cfg.ServerID, binary: binary, clk: cfg.Clock, rclk: clock.Real(),
 		log:     cfg.Logger.With(slog.String(catalog.KeyComponent, "controlstore")),
-		machine: controlstore.NewMachine(binary), ready: make(chan struct{}),
+		machine: controlstore.NewMachine(binary, controlstore.KeepChanges(cfg.KeepChanges), controlstore.ClusterOf(cfg.ClusterOf)),
+		ready:   make(chan struct{}),
 		fetchCh: make(chan struct{}, 1), reportCh: make(chan struct{}, 1), truncCh: make(chan struct{}, 1), haltCh: make(chan struct{}, 1),
-		leadChanged: make(chan struct{}), live: map[controlstore.ServerID]liveReport{}, tunedCh: make(chan struct{}),
+		leadChanged: make(chan struct{}),
 	}
-	s.soak.Store(int64(cfg.TimedSoak))
-	s.retention.Store(int64(cfg.AuditRetention))
+	s.Keeper = upkeep.New(upkeep.Config{
+		Machine: s.machine, Clock: s.clk, Logger: s.log, Check: s.check, CheckLeader: s.checkLeader, Commit: s.propose,
+		Admit: s.admit, StatusHandler: cfg.StatusHandler,
+		AuditRetention: cfg.AuditRetention, TimedSoak: cfg.TimedSoak, TimedFinalizeAudit: cfg.TimedFinalizeAudit,
+	})
 	s.started = s.rclk.Now()
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	if err := s.open(); err != nil {
@@ -263,6 +258,7 @@ func Open(cfg Config) (*Store, error) {
 		_ = cfg.Listener.Close()
 		return nil, err
 	}
+	s.wg.Go(func() { s.net.Run(s.ctx) })
 	s.wg.Go(s.haltLoop)
 	s.wg.Go(s.leadershipLoop)
 	s.wg.Go(s.fetchLoop)
@@ -274,7 +270,7 @@ func Open(cfg Config) (*Store, error) {
 	return s, nil
 }
 
-// open builds the stores, the transport and raft.
+// open builds the stores, this replica's side of 8092 and raft.
 func (s *Store) open() error {
 	dir := s.cfg.DataDir
 	for _, d := range []string{dir, filepath.Join(dir, "raft"), filepath.Join(dir, "snapshots")} {
@@ -284,7 +280,7 @@ func (s *Store) open() error {
 	}
 	rlog := newRaftLogger(s.cfg.Logger)
 	var err error
-	if s.content, err = openContent(filepath.Join(dir, "content"), s.referenced); err != nil {
+	if s.content, err = contentdir.Open(filepath.Join(dir, "content"), s.referenced); err != nil {
 		return err
 	}
 	if s.logs, err = openLog(filepath.Join(dir, "raft", "raft.db")); err != nil {
@@ -301,16 +297,9 @@ func (s *Store) open() error {
 	if s.cfg.peerClock != nil {
 		peerClock = s.cfg.peerClock
 	}
-	s.trans = newTransport(s.cfg.Listener, s.cfg.Address, s.cfg.TLS, s.clk, peerClock, s.log, s.authorizePeer, map[controlstore.Class]Handler{
-		controlstore.ClassContent: s.serveContent,
-		controlstore.ClassStatus:  s.serveStatus,
-		controlstore.ClassForward: s.cfg.ForwardHandler,
-		controlstore.ClassJoin:    s.cfg.JoinHandler,
-	})
-	if s.cfg.Dial != nil {
-		s.trans.connect = s.cfg.Dial
-	}
-	s.nt = newRaftTransport(s.trans, rc.ElectionTimeout, rlog)
+	layer := newStreamLayer(s.cfg.Address)
+	s.net = s.newNet(layer, peerClock)
+	s.nt = newRaftTransport(layer, peerClock, rc.ElectionTimeout, s.log, rlog)
 	existing, err := hraft.HasExistingState(s.logs, s.logs, s.snaps)
 	if err != nil {
 		return fmt.Errorf("controlstore: read raft state: %w", err)
@@ -335,8 +324,29 @@ func (s *Store) open() error {
 		return err
 	}
 	// Only now may peers reach the handlers, which use raft.
-	s.trans.start()
+	s.net.Start()
 	return nil
+}
+
+// newNet returns this replica's side of 8092, on which layer has the
+// connections of raft.
+func (s *Store) newNet(layer *streamLayer, peerClock clock.Clock) *peernet.Net {
+	layer.net = peernet.New(peernet.Config{
+		Listener: s.cfg.Listener, Dial: s.cfg.Dial, TLS: s.cfg.TLS, Clock: s.clk, PeerClock: peerClock, Logger: s.log,
+		Authorize: s.authorizePeer, Changed: s.machine.Changed,
+		Handlers: peernet.Handlers{
+			controlstore.RoleReplica: {
+				controlstore.ClassRaft:    layer.serve,
+				controlstore.ClassContent: s.serveContent,
+				controlstore.ClassStatus:  s.serveStatus,
+				controlstore.ClassForward: s.cfg.ForwardHandler,
+				controlstore.ClassJoin:    s.cfg.JoinHandler,
+			},
+			controlstore.RoleRelay: s.cfg.RelayHandlers,
+			"":                     {controlstore.ClassJoin: s.cfg.JoinHandler},
+		},
+	})
+	return layer.net
 }
 
 // loadLocal loads the Control Store before raft starts: the newest
@@ -406,7 +416,7 @@ func (s *Store) applyLocal(l *hraft.Log) error {
 			}
 			return err
 		}
-		s.content.release(res.Released)
+		s.content.Release(res.Released)
 	case hraft.LogConfiguration:
 		s.machine.SetConfiguration(l.Index, members(hraft.DecodeConfiguration(l.Data)))
 	default:
@@ -472,7 +482,7 @@ func (s *Store) newestSnapshot() uint64 {
 	return list[0].Index
 }
 
-// closeStores closes the bbolt file and the transport after a failed Open.
+// closeStores closes the bbolt file and 8092 after a failed Open.
 func (s *Store) closeStores() {
 	if s.r != nil {
 		_ = s.r.Shutdown().Error()
@@ -480,19 +490,31 @@ func (s *Store) closeStores() {
 	if s.nt != nil {
 		_ = s.nt.Close()
 	}
-	if s.trans != nil {
-		s.trans.close()
+	if s.net != nil {
+		s.net.Close()
 	}
 	if s.logs != nil {
 		_ = s.logs.Close()
 	}
 }
 
+// Run watches the goroutines of the store until ctx ends: a panic of one goes on
+// in Run, whose caller stops the replica. They end with Shutdown, not with ctx.
+// hashicorp/raft starts goroutines of its own, which call the state machine and
+// the logs; a panic there ends the process.
+func (s *Store) Run(ctx context.Context) { s.wg.Watch(ctx) }
+
 // ServerID returns this replica's server ID.
 func (s *Store) ServerID() controlstore.ServerID { return s.id }
 
 // Ready is closed once the Control Store loaded.
 func (s *Store) Ready() <-chan struct{} { return s.ready }
+
+// Waiting returns "": the Control Store loads from this replica's own disk.
+func (s *Store) Waiting() string { return "" }
+
+// WriteQuorum returns how many of voters voters a write needs, a majority.
+func (s *Store) WriteQuorum(voters int) int { return voters/2 + 1 }
 
 // Halted returns the halt that stopped this replica, or nil.
 func (s *Store) Halted() error {
@@ -571,19 +593,10 @@ func (s *Store) referenced(d controlstore.Digest) bool {
 	return ok
 }
 
-// authorizePeer is the transport's membership rule: a revoked server ID is
-// refused, and once this replica knows the membership, so is one that is
-// neither a member nor pending.
-func (s *Store) authorizePeer(p controlstore.PeerIdentity) error {
+// authorizePeer is what the committed state says of a peer.
+func (s *Store) authorizePeer(p controlstore.PeerIdentity, _ string) error {
 	var err error
-	s.machine.View(func(v controlstore.View) {
-		switch _, pending := v.PendingMember(p.ServerID); {
-		case v.Revoked(p.ServerID):
-			err = fmt.Errorf("server %s is revoked", p.ServerID)
-		case v.KnowsMembers() && !v.IsMember(p.ServerID) && !pending:
-			err = fmt.Errorf("server %s is neither a member nor pending", p.ServerID)
-		}
-	})
+	s.machine.View(func(v controlstore.View) { err = v.RefusesPeer(p) })
 	return err
 }
 
@@ -595,11 +608,10 @@ func signal(ch chan struct{}) {
 	}
 }
 
-// Shutdown transfers leadership when this replica leads and another voter
-// exists, waiting up to TransferWait on the store's clock or until ctx
-// ends, then stops raft, the transport and the background work and closes
-// the stores.
-func (s *Store) Shutdown(ctx context.Context) error {
+// Shutdown steps down, unless the replica did, then stops raft, 8092 and the
+// background work and closes the stores. A panic, also one that Run did not hear
+// of, goes on once all of them stopped.
+func (s *Store) Shutdown(ctx context.Context) (err error) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -607,38 +619,39 @@ func (s *Store) Shutdown(ctx context.Context) error {
 	}
 	s.closed = true
 	s.mu.Unlock()
-	if s.r.State() == hraft.Leader && len(s.otherVoters()) > 0 {
-		tctx, cancel := context.WithCancel(ctx)
-		t := s.clk.AfterFunc(controlstore.TransferWait, cancel)
-		err := s.transferLeadership(tctx)
-		if hook := s.afterShutdownTransfer.Load(); hook != nil {
-			(*hook)(err)
-		}
-		if err != nil {
-			s.log.WarnContext(ctx, "leadership transfer at shutdown failed", slog.String(catalog.KeyError, err.Error()))
-		}
-		t.Stop()
-		cancel()
+	defer func() { err = s.stop() }()
+	if err := s.StepDown(ctx); err != nil {
+		s.log.WarnContext(ctx, "leadership transfer at shutdown failed", slog.String(catalog.KeyError, err.Error()))
 	}
+	return nil
+}
+
+// stop stops what Open started and closes the stores.
+func (s *Store) stop() (err error) {
 	s.cancel()
 	s.drain()
-	err := s.r.Shutdown().Error()
+	err = s.r.Shutdown().Error()
 	// The state machine stopped: persist what it applied, so a restart
 	// applies it again before any leader contact.
 	if perr := s.logs.persistApplied(s.machine.Index()); err == nil {
 		err = perr
 	}
 	_ = s.nt.Close()
-	s.trans.close()
-	s.wg.Wait()
-	if cerr := s.logs.Close(); err == nil {
-		err = cerr
-	}
+	// A panic goes on once the log is closed, which nothing uses by then.
+	defer s.wg.Wait()
+	defer func() {
+		<-s.wg.Done()
+		if cerr := s.logs.Close(); err == nil {
+			err = cerr
+		}
+	}()
+	s.net.Close()
 	return err
 }
 
 // wait makes a call of raft and waits for its future or ctx. The goroutine
-// reading the future ends when it resolves, and drain waits for it.
+// reading the future ends when it resolves, and drain waits for it. Its panic goes
+// on in wait, or, once ctx ended and nobody waits, in Run.
 func (s *Store) wait(ctx context.Context, call func() hraft.Future) error {
 	s.mu.Lock()
 	if s.drained {
@@ -647,13 +660,23 @@ func (s *Store) wait(ctx context.Context, call func() hraft.Future) error {
 	}
 	s.futures.Add(1)
 	s.mu.Unlock()
-	done := make(chan error, 1)
-	go func() {
+	done := make(chan error)
+	s.wg.Go(func() {
 		defer s.futures.Done()
-		done <- call().Error()
-	}()
+		err := goroutine.Try(func() error { return call().Error() })
+		select {
+		case done <- err:
+		case <-ctx.Done():
+			if f, ok := errors.AsType[goroutine.Fault](err); ok {
+				f.Raise()
+			}
+		}
+	})
 	select {
 	case err := <-done:
+		if f, ok := errors.AsType[goroutine.Fault](err); ok {
+			f.Raise()
+		}
 		return err
 	case <-ctx.Done():
 		return ctx.Err()
@@ -707,7 +730,7 @@ func (f *fsm) Apply(l *hraft.Log) any {
 		return &applyResponse{err: err}
 	}
 	f.s.logs.noteApplied(l.Index)
-	f.s.content.release(res.Released)
+	f.s.content.Release(res.Released)
 	if res.Advanced {
 		signal(f.s.truncCh)
 	}

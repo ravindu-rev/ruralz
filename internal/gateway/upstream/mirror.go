@@ -48,11 +48,11 @@ func (s *Set) MirrorKey(upstream string, vars *expr.Vars, stripe emit.Stripe) sn
 }
 
 // Mirror implements snapshot.MirrorLegs: one mirror leg to the named
-// Upstream (Upstream.mirror); an Upstream the snapshot does not hold is
-// filter.ErrNotAvailable.
+// Upstream (Upstream.mirror); an Upstream the snapshot does not hold, and one
+// whose protocol is that of a broker, is filter.ErrNotAvailable.
 func (s *Set) Mirror(ctx context.Context, upstream string, c *snapshot.MirrorCopy) error {
 	u, ok := s.ups[upstream]
-	if !ok {
+	if !ok || u.broker != nil {
 		return unknownUpstream(upstream, filter.ErrNotAvailable)
 	}
 	return u.mirror(ctx, c)
@@ -165,12 +165,14 @@ func (u *Upstream) mirror(ctx context.Context, c *snapshot.MirrorCopy) error {
 		}))
 	}
 	r = r.WithContext(rctx)
-	resp, err := pl.send.RoundTrip(r)
 	defer func() {
 		if conn != nil {
 			conn.end()
 		}
+		// It has ended, unless a panic ends the leg.
+		ha.Cancel()
 	}()
+	resp, err := pl.send.RoundTrip(r)
 	vars := mirrorVars(r, ep.identity, u.name)
 	// Once the headers arrived the attempt and leg deadlines stop applying,
 	// and the body is read under ctx alone.
@@ -183,7 +185,7 @@ func (u *Upstream) mirror(ctx context.Context, c *snapshot.MirrorCopy) error {
 			return fmt.Errorf("upstream: mirror leg canceled: %w", err)
 		}
 		vars.Error = &expr.AttemptError{Kind: kind.String()}
-		failed := u.mirrorFailureWhen(vars, c.Stripe)
+		failed := u.failureWhen(vars, c.Stripe)
 		if tracked {
 			ha.End(m.clk.Now(), health.Outcome{Failed: failed, Cause: hcause, Passive: u.passive, Stripe: c.Stripe})
 		}
@@ -202,7 +204,7 @@ func (u *Upstream) mirror(ctx context.Context, c *snapshot.MirrorCopy) error {
 		ha.Headers(m.clk.Now())
 	}
 	vars.Response = &expr.Response{Status: resp.StatusCode, Header: resp.Header}
-	failed := u.mirrorFailureWhen(vars, c.Stripe)
+	failed := u.failureWhen(vars, c.Stripe)
 	if tracked {
 		ha.End(m.clk.Now(), health.Outcome{Failed: failed, Passive: u.passive, Stripe: c.Stripe})
 	}
@@ -214,10 +216,10 @@ func (u *Upstream) mirror(ctx context.Context, c *snapshot.MirrorCopy) error {
 	return nil
 }
 
-// mirrorFailureWhen evaluates circuitBreaker.failureWhen for a mirror leg;
-// a runtime error counts as a failure and in
+// failureWhen evaluates circuitBreaker.failureWhen for a mirror leg, or for one to a
+// broker; a runtime error counts as a failure and in
 // ruralz_upstream_cel_errors_total.
-func (u *Upstream) mirrorFailureWhen(v *expr.Vars, stripe emit.Stripe) bool {
+func (u *Upstream) failureWhen(v *expr.Vars, stripe emit.Stripe) bool {
 	failed, err := resilience.EvalFailureWhen(u.res.Breaker.FailureWhen, v)
 	if err != nil {
 		u.metrics.CELErrors[emit.CELFailureWhen].Add(stripe, 1)

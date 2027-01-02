@@ -118,7 +118,8 @@ type PolicySpec struct {
 	// StateStoreTimeout bounds State Store calls; default Gateway spec.stateStore.timeout.
 	StateStoreTimeout *Duration `json:"stateStoreTimeout,omitempty"`
 	// When skips the Policy when false.
-	// +ruralz:cel=request,source,route,consumer,auth,now,response,ai:bool
+	// +ruralz:cel=request,source,route,consumer,auth,now,response,ai,region:bool
+	// +ruralz:celSince=region:1
 	When string `json:"when,omitempty"`
 	// Plugin is the metadata.name of a Plugin; required when type is plugin.
 	// +ruralz:ref=Plugin

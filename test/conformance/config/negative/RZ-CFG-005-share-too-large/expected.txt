@@ -1,0 +1,1 @@
+consumers/partner-acme.yaml:13:14 error RZ-CFG-005 Consumer/partner-acme spec.quotas[name=daily-requests].limit: integer 9007199254740992 is outside the I-JSON range -9007199254740991 to 9007199254740991 [environment=prod-us]

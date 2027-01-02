@@ -1,0 +1,39 @@
+<!-- Copyright 2027 Revington -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+<!--
+  The settings of every project of the C# PDK
+  (docs/engineering/02-repository-layout-and-conventions.md, "C# PDK toolchain").
+  All output goes below bin/. The same sources give the same bytes, wherever
+  the checkout lies: no project writes debugging symbols, which name its path.
+-->
+<Project>
+  <PropertyGroup>
+    <!--
+      The version of the package Ruralz.Pdk, which nothing else declares. While
+      IsPackable is false, no release publishes it.
+    -->
+    <Version>0.1.0</Version>
+    <IsPackable>true</IsPackable>
+  </PropertyGroup>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>14.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AnalysisLevel>10.0-recommended</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <Deterministic>true</Deterministic>
+    <DebugType>none</DebugType>
+    <PathMap>$(MSBuildThisFileDirectory)=/_/sdk/dotnet/</PathMap>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <MSBuildEnableWorkloadResolver>false</MSBuildEnableWorkloadResolver>
+    <NuGetAudit>false</NuGetAudit>
+    <BaseOutputPath>$(MSBuildThisFileDirectory)bin/out/$(MSBuildProjectName)/</BaseOutputPath>
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)bin/obj/$(MSBuildProjectName)/</BaseIntermediateOutputPath>
+    <Company>Revington</Company>
+    <Copyright>Copyright 2027 Revington</Copyright>
+  </PropertyGroup>
+</Project>

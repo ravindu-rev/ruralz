@@ -1,0 +1,8 @@
+ruralz bundle diff: rev-372014a483c7 -> rev-810c42a8298f (environment: prod)
+
+~ Gateway/edge                                  ruralz.yaml                  [routing]
+    + spec.eventSources[name=returns]: {"group":"shop","name":"returns","topics":["orders.returned"],"upstream":"shop-kafka"}
+~ Route/orders                                  ruralz.yaml                  [routing]
+    + spec.eventSources[item=returns]
+
+2 resources changed: 0 added, 0 removed, 2 modified; 0 Route chains changed; impact: routing

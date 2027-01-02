@@ -1,0 +1,20 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 23,
+    "column": 14,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "messaging",
+      "credentials",
+      "token"
+    ],
+    "message": "messaging.credentials.token applies to protocol nats only, and this Upstream has protocol kafka"
+  }
+]

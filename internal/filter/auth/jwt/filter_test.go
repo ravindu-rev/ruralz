@@ -800,3 +800,52 @@ func TestP384KeyNotUsed(t *testing.T) {
 	x := bearer(mint(t, k, nil, nil))
 	wantDeny(t, fx.f.Handle(t.Context(), phase.OnRequestHeaders, x), x, auth.CodeUnknownKID)
 }
+
+// ofPage returns a handshake of a WebSocket with the Authorization lines values, whose
+// page sent tokens as subprotocols.
+func ofPage(values []string, tokens ...string) *filtertest.Exchange {
+	x := exchange(values...)
+	x.ReceivedV.Upgrade = true
+	for _, tok := range tokens {
+		x.ReceivedV.PageCredentials = append(x.ReceivedV.PageCredentials, b64(tok))
+	}
+	return x
+}
+
+// TestTokenOfAPage checks docs/architecture/08-security-and-identity.md "Credentials of a
+// page that opens a WebSocket": a token that came as a subprotocol is judged as one of an
+// Authorization field, which has nothing, with its limit and codes. It stands alone, without
+// the name of a scheme, goes into no field for the Upstream, and is not read beside a
+// field that is there, whatever its scheme.
+func TestTokenOfAPage(t *testing.T) {
+	fx := newFixture(t, options{})
+	good, other := mint(t, fx.keys.es, nil, nil), mint(t, fx.keys.ed, nil, map[string]any{"sub": "user-2"})
+	x := ofPage(nil, good)
+	if id := wantAllow(t, fx.f.Handle(t.Context(), phase.OnRequestHeaders, x), x); id.Method != filter.MethodJWT || id.Principal != "jwt:"+issA+"#user-1" {
+		t.Errorf("identity = %+v, want that of the token", id)
+	}
+	if len(x.Hdr) != 0 {
+		t.Errorf("the token is in the header section: %v", x.Hdr)
+	}
+	x = ofPage([]string{"Bearer " + other}, good)
+	if id := wantAllow(t, fx.f.Handle(t.Context(), phase.OnRequestHeaders, x), x); id.Principal != "jwt:"+issA+"#user-2" {
+		t.Errorf("identity = %+v, want that of the field", id)
+	}
+	for _, tt := range []struct {
+		name string
+		x    *filtertest.Exchange
+		code string
+	}{
+		{"one of another issuer", ofPage(nil, mint(t, fx.keys.es, nil, map[string]any{"iss": issB})), auth.CodeClaims},
+		{"one that has expired", ofPage(nil, mint(t, fx.keys.es, nil, map[string]any{"exp": t0.Add(-time.Hour).Unix()})), auth.CodeClaims},
+		{"one over 16 KiB", ofPage(nil, mint(t, fx.keys.es, nil, map[string]any{"pad": strings.Repeat("a", MaxTokenBytes)})), auth.CodeInvalid},
+		{"one with its scheme", ofPage(nil, "Bearer "+good), auth.CodeInvalid},
+		{"two", ofPage(nil, good, good), auth.CodeInvalid},
+		{"one beside another scheme", ofPage([]string{"Basic YTpi"}, good), auth.CodeMissing},
+		{"one beside two lines", ofPage([]string{"Bearer " + good, "Bearer " + good}, good), auth.CodeInvalid},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			wantDeny(t, fx.f.Handle(t.Context(), phase.OnRequestHeaders, tt.x), tt.x, tt.code)
+		})
+	}
+}

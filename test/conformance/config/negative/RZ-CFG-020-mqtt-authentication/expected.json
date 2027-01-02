@@ -1,0 +1,32 @@
+[
+  {
+    "code": "RZ-CFG-020",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 11,
+    "column": 25,
+    "resource": {
+      "kind": "Gateway",
+      "name": "edge"
+    },
+    "path": [
+      "spec",
+      "listeners",
+      {
+        "name": "devices"
+      },
+      "mqtt",
+      "authentication"
+    ],
+    "message": "Policy \"cors-shop\" of type cors signs no connection in",
+    "hint": "name a Policy of type auth.jwt, auth.api-key, auth.basic or auth.mtls",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 18,
+        "column": 9,
+        "message": "type set in"
+      }
+    ]
+  }
+]

@@ -17,6 +17,8 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -245,8 +247,8 @@ const (
 	// Vary names or no TTL, or an entry that could not be read or encoded.
 	OutcomeEnded
 	// OutcomeKept: the replay got a 5xx or no response (an error, the
-	// Deadline, a missing Route or Upstream); the entry stays for
-	// stale-if-error and its TTL.
+	// Deadline, a missing Route or Upstream), or the job panicked; the entry
+	// stays for stale-if-error and its TTL.
 	OutcomeKept
 	// OutcomeLeaseHeld: another holder had the partition's lease.
 	OutcomeLeaseHeld
@@ -333,7 +335,8 @@ type Options struct {
 	// Rand draws lease tokens; nil uses the math/rand/v2 runtime
 	// generator.
 	Rand rand.Source
-	// Logger receives failed jobs at debug level; nil discards them.
+	// Logger receives failed jobs at debug level, and those that panicked at
+	// error level; nil discards them.
 	Logger *slog.Logger
 	// Drops are the ruralz_cache_revalidation_drops_total handles by Drop*
 	// reason (DropCounters looks them up); a nil handle records nothing.
@@ -575,42 +578,61 @@ func (r *Revalidator) room(now time.Time) bool {
 // the saturation share every SaturatedCheck so the degraded reason clears
 // once drops stop. It then waits for the workers, clears the reason, drops
 // the jobs still queued (OutcomeCanceled) and returns nil; later Enqueue
-// calls drop. A Run while another is active returns ErrRunning; a stopped
-// Revalidator may run again.
+// calls drop. A panic of a job is a revalidation that failed; any other one
+// of a worker goes on in Run, after all that
+// (docs/architecture/03-data-plane.md "Goroutines"). A Run while another is
+// active returns ErrRunning; a stopped Revalidator may run again.
 func (r *Revalidator) Run(ctx context.Context) error {
 	if !r.state.CompareAndSwap(stateIdle, stateRunning) && !r.state.CompareAndSwap(stateStopped, stateRunning) {
 		return ErrRunning
 	}
-	var wg sync.WaitGroup
+	defer r.cancelQueued()
+	workers, ctx := goroutine.NewGroup(ctx)
+	defer workers.Wait()
 	for range Workers {
-		wg.Go(func() { r.work(ctx) })
+		workers.Go(func() { r.work(ctx) })
 	}
 	tm := r.clk.NewTimer(SaturatedCheck)
+	defer tm.Stop()
 	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
 		case <-tm.C():
-			r.mu.Lock()
-			r.evaluate(r.clk.Now())
-			r.mu.Unlock()
+			r.check()
 			tm.Reset(SaturatedCheck)
 		}
 	}
-	tm.Stop()
-	wg.Wait()
+	return nil
+}
+
+// check re-evaluates the saturation share.
+func (r *Revalidator) check() {
 	r.mu.Lock()
-	r.state.Store(stateStopped)
-	r.setSaturated(false)
-	r.mu.Unlock()
+	defer r.mu.Unlock()
+	r.evaluate(r.clk.Now())
+}
+
+// cancelQueued stops the Revalidator, whose workers have ended, and drops the
+// jobs that none of them took.
+func (r *Revalidator) cancelQueued() {
+	r.close()
 	for {
 		select {
 		case it := <-r.queue:
 			r.release(it.job.Key)
 			r.finish(OutcomeCanceled, nil)
 		default:
-			return nil
+			return
 		}
 	}
+}
+
+// close has Enqueue refuse every job and clears the degraded reason.
+func (r *Revalidator) close() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.state.Store(stateStopped)
+	r.setSaturated(false)
 }
 
 // Stats returns the counters.
@@ -647,7 +669,7 @@ func (r *Revalidator) handle(ctx context.Context, it *item) {
 		o = OutcomeExpired
 		r.expire(it.job.Key, start)
 	default:
-		o = r.revalidate(ctx, &it.job, start)
+		o = r.attempt(ctx, &it.job, start)
 		r.hold(it.job.Key, start.Add(Deadline))
 	}
 	r.finish(o, it.job.Metrics)
@@ -689,6 +711,17 @@ func (r *Revalidator) token() uint64 {
 			return t
 		}
 	}
+}
+
+// attempt is revalidate for a worker, which outlives a panic of the job: the
+// entry is kept, as when the replay gets no response.
+func (r *Revalidator) attempt(ctx context.Context, j *Job, start time.Time) (o Outcome) {
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		r.log.ErrorContext(ctx, "cache revalidation panic recovered; entry kept",
+			append([]any{catalog.KeyUpstream, j.Upstream}, faultlog.Attrs(f)...)...)
+		o = OutcomeKept
+	})
+	return r.revalidate(ctx, j, start)
 }
 
 // revalidate runs j within Deadline of start: take the lease, replay the

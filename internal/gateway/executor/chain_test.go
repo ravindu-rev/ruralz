@@ -462,6 +462,68 @@ func TestOnUpstreamRequestShortCircuitEndsOnlyTheLeg(t *testing.T) {
 	}
 }
 
+// TestAnswerInAResponsePhase: a Policy that answers in a response Phase before
+// commit puts its response in the place of the one there, whatever its failureMode.
+// It counts as a short-circuit, and none of the Phase's other Policies runs on a leg
+// that it ends, while those of onResponse go on with the generated response.
+func TestAnswerInAResponsePhase(t *testing.T) {
+	for _, tt := range []struct {
+		ph   phase.Phase
+		want []string
+	}{
+		{phase.OnUpstreamResponseHeaders, []string{"p.onUpstreamResponseHeaders"}},
+		{phase.OnUpstreamResponseBody, []string{"p.onUpstreamResponseBody"}},
+		{phase.OnResponse, []string{"p.onResponse", "first.onResponse"}},
+	} {
+		for _, mode := range []v1alpha1.FailureMode{v1alpha1.FailureModeClosed, v1alpha1.FailureModeOpen} {
+			t.Run(tt.ph.String()+"/"+string(mode), func(t *testing.T) {
+				h := newHarness(t)
+				m, pr := newProbe()
+				on, scope := []phase.Phase{tt.ph}, phase.ScopeRoute
+				if tt.ph != phase.OnResponse {
+					scope = phase.ScopeUpstream
+				}
+				// A response Phase runs the other way round than a request Phase.
+				ps := []*snapshot.Policy{
+					policy(spec{name: "first", class: phase.ClassTransform, scope: scope, phases: on, f: &fakeFilter{name: "first", ev: h.ev}}),
+					policy(spec{
+						name: "p", class: phase.ClassCustom, scope: scope, mode: mode, phases: on,
+						f: &fakeFilter{name: "p", ev: h.ev, script: map[phase.Phase]result{tt.ph: respondWith(403, "")}},
+					}),
+				}
+				ps[1].Metrics = m
+				ch := chain(ps, nil)
+				if scope == phase.ScopeUpstream {
+					ch = chain(nil, map[string][]*snapshot.Policy{"up": ps})
+				}
+				out := h.runPhase(tt.ph, ch, "")
+				if got(out.resp) != "403 " || out.retry {
+					t.Fatalf("response %s, retry %v, want the Policy's answer", got(out.resp), out.retry)
+				}
+				if tt.ph == phase.OnResponse && h.st.x.Replaced != out.resp {
+					t.Errorf("the exchange has %v, want the Policy's answer", h.st.x.Replaced)
+				}
+				if evs := h.ev.list(); !slices.Equal(evs, tt.want) {
+					t.Errorf("events %v, want %v", evs, tt.want)
+				}
+				st := h.st
+				if out.leg != nil {
+					st = out.leg
+				}
+				if want := []shortRec{{"p", tt.ph, 403}}; !slices.Equal(st.shorts, want) || len(st.fails) != 0 {
+					t.Errorf("recorded %+v and failures %+v, want %+v alone", st.shorts, st.fails, want)
+				}
+				if pr.short[tt.ph].by[403] != 1 {
+					t.Errorf("short-circuits by status %v, want one 403", pr.short[tt.ph].by)
+				}
+				if spans := h.tr.named("p"); len(spans) != 1 || spans[0].attr(catalog.AttrOutcome) != emit.OutcomeRespond || spans[0].status != 403 {
+					t.Errorf("spans %+v, want one that responded with 403", spans)
+				}
+			})
+		}
+	}
+}
+
 func TestFilterRetryOnlyInResponseHeaders(t *testing.T) {
 	// Retry in onUpstreamResponseHeaders asks for a retry and skips the
 	// rest of the Phase for this attempt; the next attempt runs the chain
@@ -513,6 +575,43 @@ func TestFilterRetryOnlyInResponseHeaders(t *testing.T) {
 	}
 	if h.st.legs[0].ended != 2 {
 		t.Fatalf("attempts ended = %d, want the one before each onUpstreamRequest", h.st.legs[0].ended)
+	}
+}
+
+// TestDropTakesTheAnswerOfALegBack: LegRun.Drop takes back what the leg recorded for
+// an answer that went to nobody, and the leg goes on: the Phases of its other attempt
+// run. A leg without Policies has nothing to take back.
+func TestDropTakesTheAnswerOfALegBack(t *testing.T) {
+	h := newHarness(t)
+	p := policy(spec{
+		name: "a", class: phase.ClassUpstreamAuth, scope: phase.ScopeUpstream,
+		phases: []phase.Phase{phase.OnUpstreamRequest, phase.OnUpstreamResponseHeaders},
+		f:      &fakeFilter{name: "a", ev: h.ev, script: map[phase.Phase]result{phase.OnUpstreamRequest: respondWith(403, "")}},
+	})
+	ctx := context.Background()
+	r := h.e.Begin(h.st, chain(nil, map[string][]*snapshot.Policy{"up": {p}}), nil)
+	defer r.Release()
+	l := r.BeginLeg(ctx, "up", "")
+	if resp := l.OnUpstreamRequest(ctx, &filter.Leg{Upstream: "up", Attempt: 2}); got(resp) != "403 " {
+		t.Fatalf("OnUpstreamRequest = %s", got(resp))
+	}
+	l.Drop()
+	if st := h.st.legs[0]; st.drops != 1 || len(st.shorts) != 1 || h.st.drops != 0 {
+		t.Errorf("%d answers of the leg and %d of the request taken back of %d, want 1 and 0 of 1", st.drops, h.st.drops, len(st.shorts))
+	}
+	if again, repl := l.OnUpstreamResponseHeaders(ctx, &filter.Leg{Upstream: "up", Attempt: 1}); again || repl != nil {
+		t.Errorf("OnUpstreamResponseHeaders = %v, %s, want the answer of the first attempt as it is", again, got(repl))
+	}
+	l.End(ctx)
+	if evs := fmt.Sprint(h.ev.list()); evs != "[a.onUpstreamRequest a.onUpstreamResponseHeaders]" {
+		t.Errorf("events %s", evs)
+	}
+
+	none := r.BeginLeg(ctx, "plain", "")
+	none.Drop()
+	none.End(ctx)
+	if h.st.drops != 0 || len(h.st.legs) != 1 {
+		t.Error("a leg without Policies took an answer back")
 	}
 }
 

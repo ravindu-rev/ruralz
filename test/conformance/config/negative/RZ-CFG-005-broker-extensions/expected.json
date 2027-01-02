@@ -1,0 +1,81 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 28,
+    "column": 17,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "messaging",
+      "credentials",
+      "oauth2",
+      "extensions",
+      "auth"
+    ],
+    "message": "messaging.credentials.oauth2.extensions \"auth\": auth is the name of the access token itself"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 29,
+    "column": 27,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "messaging",
+      "credentials",
+      "oauth2",
+      "extensions",
+      "identityPoolId"
+    ],
+    "message": "messaging.credentials.oauth2.extensions \"identityPoolId\": the value is empty, which a Kafka broker refuses"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 30,
+    "column": 28,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "messaging",
+      "credentials",
+      "oauth2",
+      "extensions",
+      "logical-cluster"
+    ],
+    "message": "messaging.credentials.oauth2.extensions \"logical-cluster\": the name of a SASL extension is letters of the alphabet alone"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 49,
+    "column": 11,
+    "resource": {
+      "kind": "Upstream",
+      "name": "payments"
+    },
+    "path": [
+      "spec",
+      "messaging",
+      "credentials",
+      "oauth2",
+      "extensions"
+    ],
+    "message": "messaging.credentials.oauth2.extensions has 17 entries, and a sign-in has at most 16 of them"
+  }
+]

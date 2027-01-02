@@ -48,27 +48,28 @@ func TestRunKeepsTimeForItsLastWrites(t *testing.T) {
 		return code == http.StatusOK
 	})
 
+	n.cancel()
+	// The admin port gives a body 10 s (docs/architecture/03-data-plane.md "Admin
+	// endpoints"), so the request begins 1 s before the deadline: nothing but the Drain
+	// ends it then.
+	n.clk.Advance(drain.AcceptWindow + drain.Deadline - time.Second)
 	var d net.Dialer
 	c, err := d.DialContext(t.Context(), "tcp", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = c.Close() }()
-	// Once the first request has its answer the server waits for the body of the
-	// second.
-	request := "GET " + admin.PathHealthz + " HTTP/1.1\r\nHost: " + addr + "\r\n"
-	if _, err := io.WriteString(c, request+"\r\n"+request+"Content-Length: 1\r\n\r\n"); err != nil {
+	// The server asks for the body once it waits for it.
+	if _, err := io.WriteString(c, "GET "+admin.PathHealthz+" HTTP/1.1\r\nHost: "+addr+
+		"\r\nContent-Length: 1\r\nExpect: 100-continue\r\n\r\n"); err != nil {
 		t.Fatal(err)
 	}
 	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("the first request got %+v, %v", resp, err)
+	if err != nil || resp.StatusCode != http.StatusContinue {
+		t.Fatalf("the request got %+v, %v, want the server to ask for its body", resp, err)
 	}
 	_ = resp.Body.Close()
-
-	n.cancel()
-	n.still("the Drain started", func() bool { return len(records(n.logs.String(), "drain started")) == 1 })
-	n.clk.Advance(drain.AcceptWindow + drain.Deadline)
+	n.clk.Advance(time.Second)
 	n.still("the Drain deadline", func() bool { return len(records(n.logs.String(), "drain deadline reached")) == 1 })
 	// The clock moves once the admin request alone is left, since it bounds the end of
 	// all that stops before: the admin server takes no connection any more then.

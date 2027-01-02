@@ -1,0 +1,1 @@
+{"id":"msg_bdrk_000000000000000000000002","type":"message","role":"assistant","model":"claude-m","content":[{"type":"text","text":"No.","citations":null}],"stop_reason":"end_turn","stop_sequence":null,"stop_details":null,"container":null,"amazon-bedrock-guardrailAction":"INTERVENED"}

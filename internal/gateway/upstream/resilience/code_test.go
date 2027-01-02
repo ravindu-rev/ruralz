@@ -25,6 +25,8 @@ const codeTable = `
 | RZ-UP-008 | 503 | Endpoint set empty |
 | RZ-UP-009 | n/a | Upstream failed after commit; the stream ended with an error |
 | RZ-UP-010 | 502 | Buffered plain ` + "`upstreams`" + ` response over its cap |
+| RZ-UP-012 | 503 | The producer buffer of a broker Upstream is full |
+| RZ-UP-013 | 502 | A broker refused a message or the sign-in of the Node |
 `
 
 // TestCodes holds Codes() equal to the TMR "Error codes this document
@@ -77,6 +79,8 @@ func TestSelectCode(t *testing.T) {
 		{"timeout per-try", KindTimeout, false},
 		{"timeout leg", KindTimeout, true},
 		{"timeout Route", KindTimeout, true},
+		{"refused", KindRefused, false},
+		{"refused at the end of the leg", KindRefused, true},
 	}
 	want := map[string][2]string{ // [no retry, retry]
 		"connect":         {"RZ-UP-001", "RZ-UP-007"},
@@ -85,6 +89,9 @@ func TestSelectCode(t *testing.T) {
 		"timeout per-try": {"RZ-UP-003", "RZ-UP-003"},
 		"timeout leg":     {"RZ-UP-003", "RZ-UP-003"},
 		"timeout Route":   {"RZ-UP-003", "RZ-UP-003"},
+		"refused":         {"RZ-UP-013", "RZ-UP-013"},
+
+		"refused at the end of the leg": {"RZ-UP-003", "RZ-UP-003"},
 	}
 	for _, f := range failures {
 		for i, attempts := range []int{1, 3} {
@@ -104,6 +111,7 @@ func TestSelectCode(t *testing.T) {
 		{"breaker open", Outcome{Gate: GateBreaker}, "RZ-UP-005"},
 		{"bulkhead and waiters full", Outcome{Gate: GateBulkhead}, "RZ-UP-006"},
 		{"empty Endpoint set", Outcome{Gate: GateNoEndpoint}, "RZ-UP-008"},
+		{"too many messages without a confirmation", Outcome{Gate: GateUnconfirmed}, "RZ-UP-012"},
 		{"retry that cannot start keeps the previous outcome", Outcome{Kind: KindReset, Attempts: 1, Gate: GateBulkhead}, "RZ-UP-004"},
 		{"expired leg with a connect error", Outcome{Kind: KindConnect, Attempts: 2, Expired: true}, "RZ-UP-003"},
 		{"leg expired before the first attempt", Outcome{Expired: true}, "RZ-UP-003"},
@@ -135,6 +143,8 @@ func TestOutcomeErr(t *testing.T) {
 		{"breaker gate", Outcome{Gate: GateBreaker}, "RZ-UP-005", KindNone, ErrBreakerOpen},
 		{"bulkhead gate", Outcome{Gate: GateBulkhead}, "RZ-UP-006", KindNone, ErrBulkheadFull},
 		{"no Endpoint gate", Outcome{Gate: GateNoEndpoint}, "RZ-UP-008", KindNone, ErrNoEndpoint},
+		{"unconfirmed gate", Outcome{Gate: GateUnconfirmed}, "RZ-UP-012", KindNone, ErrUnconfirmed},
+		{"refused after retries", Outcome{Kind: KindRefused, Attempts: 3}, "RZ-UP-013", KindRefused, cause},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -161,7 +171,7 @@ func TestOutcomeErr(t *testing.T) {
 
 // TestGate covers the gate codes and errors.
 func TestGate(t *testing.T) {
-	for g, want := range map[Gate]string{GateNone: "", GateBreaker: "RZ-UP-005", GateBulkhead: "RZ-UP-006", GateNoEndpoint: "RZ-UP-008"} {
+	for g, want := range map[Gate]string{GateNone: "", GateBreaker: "RZ-UP-005", GateBulkhead: "RZ-UP-006", GateNoEndpoint: "RZ-UP-008", GateUnconfirmed: "RZ-UP-012"} {
 		if got := g.Code(); got != want {
 			t.Errorf("Gate(%d).Code() = %q, want %q", g, got, want)
 		}

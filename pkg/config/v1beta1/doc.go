@@ -18,10 +18,10 @@
 // written in (docs/architecture/02-configuration-model.md, Hub-and-spoke
 // conversion). It declares every type itself, so either package can go away
 // with its version. A change to one package is made in the other too, all but
-// the schema level: a field that ships with the first release of
-// ruralz/v1beta1 is level 0 here and carries no +ruralz:since, whatever
-// level it has in ruralz/v1alpha1. The tests of internal/tool/schemagen
-// compare the two packages.
+// the schema level: what shipped with the first release of ruralz/v1beta1 is
+// level 0 here and carries no +ruralz:since, whatever level it has in
+// ruralz/v1alpha1, and what a later release adds counts from there. The tests
+// of internal/tool/schemagen compare the two packages.
 //
 // Doc comments become schema descriptions. Lines that start with "+ruralz:"
 // are markers: they are stripped from the description and emit schema

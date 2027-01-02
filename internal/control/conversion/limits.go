@@ -121,9 +121,8 @@ type limitedConn struct {
 
 // Close implements net.Conn.
 func (c *limitedConn) Close() error {
-	err := c.Conn.Close()
-	c.once.Do(c.free)
-	return err
+	defer c.once.Do(c.free)
+	return c.Conn.Close()
 }
 
 // failures tells the log of requests that failed: the first one at once, and
@@ -140,19 +139,28 @@ type failures struct {
 
 // add counts a failure for a reason, of an object or of none.
 func (f *failures) add(ctx context.Context, reason, object string) {
-	f.mu.Lock()
-	now := f.clk.Now()
-	f.count++
-	if now.Before(f.next) {
-		f.mu.Unlock()
+	count := f.due()
+	if count == 0 {
 		return
 	}
-	count := f.count
-	f.count, f.next = 0, now.Add(LogInterval)
-	f.mu.Unlock()
 	attrs := []slog.Attr{slog.Int(catalog.KeyCount, count), slog.String(catalog.KeyReason, reason)}
 	if object != "" {
 		attrs = append(attrs, slog.String(catalog.KeyReference, object))
 	}
 	f.log.LogAttrs(ctx, slog.LevelWarn, "requests of the Kubernetes API server were not converted", attrs...)
+}
+
+// due counts a failure and returns how many the log is to tell of, 0 while it is
+// too early for another record.
+func (f *failures) due() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := f.clk.Now()
+	f.count++
+	if now.Before(f.next) {
+		return 0
+	}
+	count := f.count
+	f.count, f.next = 0, now.Add(LogInterval)
+	return count
 }

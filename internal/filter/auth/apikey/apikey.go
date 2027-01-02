@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync/atomic"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
@@ -107,6 +108,7 @@ type Filter struct {
 var (
 	_ filter.Filter    = (*Filter)(nil)
 	_ filter.Closer    = (*Filter)(nil)
+	_ filter.Keeper    = (*Filter)(nil)
 	_ auth.Challenger  = (*Filter)(nil)
 	_ auth.IndexHolder = (*Filter)(nil)
 )
@@ -115,8 +117,10 @@ var (
 // continues in every other Phase. The decision follows Security and
 // identity, Figure 2:
 //
-//   - no field line of config.header, or an empty value: 401 RZ-AUTH-001;
-//   - more than one field line, in any case: 401 RZ-AUTH-002;
+//   - no field line of config.header, or an empty value, and no key of a
+//     page or of a device (auth.Read): 401 RZ-AUTH-001;
+//   - more than one field line, in any case, or a key of a page that cannot
+//     be read: 401 RZ-AUTH-002;
 //   - a key whose SHA-256 digest no Consumer holds: 401 RZ-AUTH-002;
 //   - a held key the Revoker lists: 401 RZ-AUTH-004;
 //   - a key two Consumers hold, or an earlier Policy already authenticated
@@ -125,21 +129,18 @@ var (
 // Otherwise the request identity is set: method api-key, the bound
 // Consumer, its name as principal. Every field line of config.header is
 // removed from the live request headers before the decision, so the key
-// never reaches the Upstream ("Request hardening").
+// never reaches the Upstream ("Request hardening"). A device gets a
+// filter.Grant for Keeps too.
 func (f *Filter) Handle(_ context.Context, p phase.Phase, x filter.Exchange) filter.Result {
 	if p != phase.OnRequestHeaders {
 		return filter.Next()
 	}
-	h := x.Header()
-	key, lines := auth.Single(h, f.canonical)
-	auth.Strip(h, f.canonical)
-	switch {
-	case lines == 0 || (lines == 1 && key == ""):
-		return f.Deny(x, auth.CodeMissing)
-	case lines > 1:
-		return f.Deny(x, auth.CodeInvalid)
+	cred := auth.Read(x, f.canonical)
+	auth.Strip(x.Header(), f.canonical)
+	if cred.Code != "" {
+		return f.Deny(x, cred.Code)
 	}
-	digest := identity.DigestString(key)
+	digest := identity.DigestString(cred.Value)
 	c, ambiguous := f.index.APIKey(digest)
 	if c == nil && !ambiguous {
 		return f.Deny(x, auth.CodeInvalid)
@@ -150,7 +151,34 @@ func (f *Filter) Handle(_ context.Context, p phase.Phase, x filter.Exchange) fil
 	if ambiguous {
 		return f.Deny(x, auth.CodeInvalid)
 	}
+	if d := cred.Connect; d != nil {
+		d.Grant = filter.Grant{Proof: proof{digest: digest, consumer: c.Name}}
+	}
 	return f.Authenticated(x, auth.NewIdentity(filter.MethodAPIKey, f.policy, c))
+}
+
+// proof is what the Filter keeps of the key of a device (filter.Grant): its
+// digest and the name of its Consumer.
+type proof struct {
+	digest   [32]byte
+	consumer string
+}
+
+// Keeps implements filter.Keeper. The key of a device is withdrawn once no
+// Consumer or more than one holds it, as after a rotation of its secret.
+func (f *Filter) Keeps(g *filter.Grant, _ time.Time) filter.Standing {
+	p, ok := g.Proof.(proof)
+	if !ok {
+		return filter.Withdrawn
+	}
+	if f.revoker.RevokedAPIKey(p.digest) {
+		return filter.Revoked
+	}
+	c, ambiguous := f.index.APIKey(p.digest)
+	if c == nil {
+		return filter.Withdrawn
+	}
+	return auth.Standing(c, ambiguous, p.consumer)
 }
 
 // CredentialIndex returns the credential index the Filter binds with

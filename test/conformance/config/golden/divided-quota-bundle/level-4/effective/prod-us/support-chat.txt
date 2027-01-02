@@ -1,0 +1,7 @@
+PHASE             LEG     POLICY                FROM   REASON
+onRequestHeaders  client  apikey-partner        Route  slot auth
+onRequestHeaders  client  quota-partner-daily   Route  own slot
+onRequestBody     client  token-budget-partner  Route  own slot
+onLog             client  quota-partner-daily   Route  own slot
+onLog             client  token-budget-partner  Route  own slot
+onChunk           client  token-budget-partner  Route  own slot

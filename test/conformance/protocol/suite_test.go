@@ -98,7 +98,9 @@
 // the answer, streamed and not, the errors of each API, the markers of the Prompt
 // Cache in every place that an API has for one, Consumers who share an account,
 // and the Region of a Node. What a client has to read of a native answer comes
-// from a second mock, which the Node does not know.
+// from a second mock, which the Node does not know. InvokeModel of Bedrock also has
+// a Node of its own, for what no other API has: settings in the header and a body
+// for one family of models, with Provider Fallback between two accounts.
 //
 // Several models in one Route: docs/architecture/06-ai-llm-gateway.md of that name
 // and the prompt templates of docs/architecture/03-data-plane.md "Transform
@@ -174,6 +176,12 @@
 // HTTP/3 listeners: discovery through Alt-Svc, Hot Reloads that keep
 // HTTP/3, change it and turn it on and off, a binary upgrade, and the
 // refusal in FIPS 140-3 mode.
+//
+// MQTT listeners: docs/architecture/07-multi-protocol.md "MQTT listeners", in MQTT
+// 3.1.1 and 5.0, with mosquitto_pub, which others made, and with devices that the
+// test plays (internal/gateway/device/devicetest): messages to an http Upstream
+// from devices that sign in with a password, a token and a certificate, Hot
+// Reloads, a binary upgrade and a Drain.
 //
 // Upstream HTTP versions: what each httpVersion gives, without a fallback
 // to another one.

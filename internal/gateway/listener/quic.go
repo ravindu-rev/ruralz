@@ -17,6 +17,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
 	"github.com/ravindu-rev/ruralz/internal/gateway/listener/h3"
 	"github.com/ravindu-rev/ruralz/internal/gateway/reuseport"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
@@ -219,8 +221,7 @@ func (s *Set) startQUICLocked(q *quicEndpoint) error {
 		if n, err := reuseport.ReceiveBuffer(u.conn); err == nil {
 			small = min(small, n)
 		}
-		s.wg.Add(1)
-		go u.acceptLoop()
+		s.running.Go(u.acceptLoop)
 	}
 	s.log.Info("HTTP/3 listener serving", catalog.KeyListener, name)
 	if small < quicReceiveBuffer {
@@ -245,6 +246,7 @@ func (s *Set) newQUICGroupLocked(q *quicEndpoint) *shardGroup {
 				MaxHeaderBytes:    MaxHeaderBytes,
 				Clock:             s.clk,
 				ErrorLog:          s.errH,
+				Fault:             s.running.Fail,
 			}),
 			done: make(chan struct{}),
 		}
@@ -296,9 +298,7 @@ func (s *Set) steerAwayLocked(q *quicEndpoint) {
 		return
 	}
 	t := s.clk.NewTimer(Linger)
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	s.running.Go(func() {
 		defer t.Stop()
 		select {
 		case <-t.C():
@@ -308,7 +308,7 @@ func (s *Set) steerAwayLocked(q *quicEndpoint) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.cutQUICLocked(q)
-	}()
+	})
 }
 
 // handQUICLocked ends the connections of a q whose port goes to a handover
@@ -378,21 +378,18 @@ func (s *Set) closeQUICLocked(q *quicEndpoint) {
 	for _, u := range q.socks {
 		u.suspend()
 	}
-	over := make(chan struct{})
-	go func() {
-		defer close(over)
-		q.conns.Wait()
-	}()
+	var over goroutine.Group
+	over.Go(q.conns.Wait)
 	t := s.clk.NewTimer(quicGoodbye)
 	defer t.Stop()
 	select {
-	case <-over:
+	case <-over.Done():
 	case <-t.C():
 	}
 	for _, u := range q.socks {
 		u.close()
 	}
-	<-over
+	over.Wait()
 	for _, u := range q.socks {
 		s.unbindQUICLocked(u)
 	}
@@ -489,17 +486,11 @@ func (u *quicSocket) close() {
 
 // acceptLoop takes the socket's connections until the endpoint closes it. A
 // socket that fails is read again after the accept retry's wait; the
-// connections it had are lost. Its goroutine is counted in Set.wg.
+// connections it had are lost. Its goroutine is one of Set.running.
 func (u *quicSocket) acceptLoop() {
 	q := u.q
 	s := q.ep.s
 	name := q.ep.key.Name
-	defer s.wg.Done()
-	defer func() {
-		if v := recover(); v != nil {
-			s.log.Error("HTTP/3 accept loop panicked", catalog.KeyListener, name, catalog.KeyError, fmt.Sprint(v))
-		}
-	}()
 	var delay time.Duration
 	for {
 		c, err := u.endpoint().Accept()
@@ -563,6 +554,7 @@ func (u *quicSocket) admit(ctx context.Context, remote, local net.Addr) (context
 	q.conns.Add(1)
 	context.AfterFunc(ctx, func() {
 		defer q.conns.Done()
+		defer goroutine.Catch(func(f goroutine.Fault) { s.quicPanicked(rec, f) })
 		s.opts.Conns.Return(admission.QUICSlots)
 		s.handshakeOver(qc)
 		if h3.HandshakeFailed(context.Cause(ctx)) {
@@ -595,30 +587,33 @@ func (s *Set) handshakeOver(qc *quicConn) {
 	}
 }
 
-// take counts a connection whose handshake is complete and gives it to the
-// shard whose turn it is, in the turn order of the Set (Set.turn). The
-// goroutine that serves it ends with the connection and its handlers. It is
-// not counted in Set.wg: as with net/http's, Close ends the connection and
+// take gives a connection whose handshake is complete to the shard whose turn
+// it is, in the turn order of the Set (Set.turn). The goroutine that counts and
+// serves it ends with the connection and its handlers. It is
+// not one of Set.running: as with net/http's, Close ends the connection and
 // leaves a handler that does not return behind.
 func (q *quicEndpoint) take(c *h3.Conn) {
 	s := q.ep.s
 	rec := ConnFrom(c.Context())
 	qc := rec.Conn.(*quicConn)
 	qc.conn.Store(c)
-	s.handshakeOver(qc)
-	rec.metrics.TLSHandshake.Record(rec.stripe, uint64(max(s.clk.Since(rec.start), 0)))
-	rec.count(emit.ConnAccepted, emit.ProtoHTTP3)
 	turn := s.turn.Add(1) - 1
-	go func() {
+	goroutine.Go(func() {
 		defer func() {
-			if v := recover(); v != nil {
-				s.log.Error("HTTP/3 connection panicked", catalog.KeyListener, rec.listener, catalog.KeyError, fmt.Sprint(v))
-			}
 			c.Close()
 			qc.over()
 		}()
+		s.handshakeOver(qc)
+		rec.metrics.TLSHandshake.Record(rec.stripe, uint64(max(s.clk.Since(rec.start), 0)))
+		rec.count(emit.ConnAccepted, emit.ProtoHTTP3)
 		qc.group.serve(c, turn)
-	}()
+	}, func(f goroutine.Fault) { s.quicPanicked(rec, f) })
+}
+
+// quicPanicked logs a panic in the work on the QUIC connection of rec, which
+// ends that connection alone.
+func (s *Set) quicPanicked(rec *Conn, f goroutine.Fault) {
+	s.log.Error("HTTP/3 connection panicked", append([]any{catalog.KeyListener, rec.listener}, faultlog.Attrs(f)...)...)
 }
 
 // serve runs c on the shard at position first (modulo Shards) or, when that

@@ -1,0 +1,1 @@
+ruralz.yaml:26:17 error RZ-CFG-005 Upstream/orders spec.retries.hedgeDelay: no unary method in the descriptors declares an idempotency_level, so no call would be hedged (give the methods that a server may get twice at the same time an idempotency_level of NO_SIDE_EFFECTS or IDEMPOTENT) (descriptors pinned in ruralz.yaml:23:7)

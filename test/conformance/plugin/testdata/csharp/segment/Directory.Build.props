@@ -1,0 +1,8 @@
+<!-- Copyright 2027 Revington -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+<Project>
+  <PropertyGroup>
+    <RuralzHeapSegmentSize>8388608</RuralzHeapSegmentSize>
+  </PropertyGroup>
+</Project>

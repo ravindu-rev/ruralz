@@ -328,15 +328,19 @@ func newNode(tb testing.TB, p nodeParts) *Handler {
 // that, it is one of a build that serves the milestone in progress.
 func newAllocNode(tb testing.TB, more ...string) *allocNode {
 	tb.Helper()
+	return allocNodeOf(tb, strings.Join(append([]string{allocBundle}, more...), "---\n"), len(more) > 0)
+}
+
+// allocNodeOf is newAllocNode for a Bundle that has the Route of allocBundle; preview
+// says that the build serves the milestone in progress.
+func allocNodeOf(tb testing.TB, bundle string, preview bool) *allocNode {
+	tb.Helper()
 	access := &accessSignal{ch: make(chan struct{}, 1024)}
 	canned := newCannedUpstream()
-	parts := nodeParts{
-		bundle: strings.Join(append([]string{allocBundle}, more...), "---\n"),
-		clock:  clock.Real(), stdout: access, upstream: canned,
-	}
-	if len(more) > 0 {
-		preview := milestone.Preview()
-		parts.serving = &preview
+	parts := nodeParts{bundle: bundle, clock: clock.Real(), stdout: access, upstream: canned}
+	if preview {
+		serving := milestone.Preview()
+		parts.serving = &serving
 	}
 	h := newNode(tb, parts)
 	req := (&http.Request{
@@ -354,6 +358,19 @@ func (n *allocNode) serve() {
 	n.w.status, n.w.n = 0, 0
 	n.h.ServeHTTP(n.w, n.req)
 	<-n.access.ch
+}
+
+// allocations returns how many allocations one whole request makes once the pools are
+// warm.
+func (n *allocNode) allocations(t *testing.T) float64 {
+	t.Helper()
+	for range 200 {
+		n.serve()
+	}
+	if n.w.status != http.StatusOK || n.w.n != len(allocBody) {
+		t.Fatalf("the request answered %d with %d bytes, want 200 with %d", n.w.status, n.w.n, len(allocBody))
+	}
+	return testing.AllocsPerRun(1000, n.serve)
 }
 
 // TestRequestAllocations checks that one whole request makes at most
@@ -387,27 +404,44 @@ func TestAllocationsBesideAI(t *testing.T) {
 	if raceEnabled {
 		t.Skip("sync.Pool drops items at random under -race")
 	}
-	measure := func(more ...string) float64 {
-		n := newAllocNode(t, more...)
-		for range 200 {
-			n.serve()
-		}
-		if n.w.status != http.StatusOK || n.w.n != len(allocBody) {
-			t.Fatalf("the request answered %d with %d bytes, want 200 with %d", n.w.status, n.w.n, len(allocBody))
-		}
-		return testing.AllocsPerRun(1000, n.serve)
-	}
-	alone := measure()
-	beside := measure(
+	alone := newAllocNode(t).allocations(t)
+	beside := newAllocNode(t,
 		document("AIProvider", "acme", `{dialect: openai, baseUrl: "https://provider.example", credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_ACME}}}, `+
 			`pricing: {currency: USD, version: "1", models: [{model: acme-model, inputPerMillionTokens: "2", outputPerMillionTokens: "8"}]}}`),
 		aiModel("chat", "captureContent: true", "acme"),
 		document("Upstream", "llm", "{protocol: ai, ai: {surface: openai, models: [{name: chat}]}}"),
 		aiRoute(""),
-	)
+	).allocations(t)
 	t.Logf("allocations per request: %.1f, and %.1f beside an AI Route", alone, beside)
 	if beside > alone {
 		t.Errorf("allocations per request = %.1f beside an AI Route, want the %.1f without one", beside, alone)
+	}
+}
+
+// TestAllocationsBesideMessages checks that a request of a client makes no allocation more
+// on a Node whose devices publish messages, after such messages have run through the same
+// pools, than on one that takes none.
+func TestAllocationsBesideMessages(t *testing.T) {
+	if raceEnabled {
+		t.Skip("sync.Pool drops items at random under -race")
+	}
+	alone := newAllocNode(t).allocations(t)
+	n := allocNodeOf(t, strings.Join([]string{
+		strings.Replace(allocBundle, "  admin:\n", "    - {name: "+meterPort+", protocol: mqtt, port: 1883, mqtt: {authentication: device}}\n  admin:\n", 1),
+		document("Policy", "device", "{type: auth.api-key, config: {}}"),
+		document("Consumer", "meters", `{credentials: {apiKeys: [{name: first, hash: "sha256:d1bec0f9342e5607570b2636ed0256023b13be7d7d4bb45e1bed3cfee80dc1b6"}]}}`),
+		document("Route", "meters", `{match: {topic: "meters/{meter}"}, upstreams: [{name: items}]}`),
+	}, "---\n"), true)
+	for range 200 {
+		if got := n.h.Run(t.Context(), deviceMessage("meters/7", "21.5", "unit", "celsius")); got.Status != http.StatusOK || got.Code != "" {
+			t.Fatalf("the message ended with %+v, want the 200 of the Upstream", got)
+		}
+		<-n.access.ch
+	}
+	beside := n.allocations(t)
+	t.Logf("allocations per request: %.1f, and %.1f beside messages", alone, beside)
+	if beside > alone {
+		t.Errorf("allocations per request = %.1f beside messages, want the %.1f without them", beside, alone)
 	}
 }
 

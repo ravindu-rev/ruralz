@@ -50,8 +50,9 @@ type CAOptions struct {
 	// NotBefore + DefaultValidity.
 	NotBefore, NotAfter time.Time
 	// PermittedDNS and ExcludedDNS are the domains that the CA's name
-	// constraints bind it to and keep it from.
-	PermittedDNS, ExcludedDNS []string
+	// constraints bind it to and keep it from, and PermittedURI those whose URIs
+	// it may certify.
+	PermittedDNS, ExcludedDNS, PermittedURI []string
 }
 
 // CA is a certificate authority.
@@ -128,6 +129,7 @@ func newCA(o CAOptions, parent *CA) (*CA, error) {
 		PermittedDNSDomainsCritical: true,
 		PermittedDNSDomains:         o.PermittedDNS,
 		ExcludedDNSDomains:          o.ExcludedDNS,
+		PermittedURIDomains:         o.PermittedURI,
 	}
 	issuerCert, issuerKey := tmpl, key
 	if parent != nil {

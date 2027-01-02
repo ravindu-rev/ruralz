@@ -1,0 +1,306 @@
+[
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 207,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "api-key"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "p-api-key"
+      }
+    ],
+    "message": "Policy \"p-api-key\" (auth.api-key) needs the credential of a client, which no message of an event source has"
+  },
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 219,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "basic"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "p-basic"
+      }
+    ],
+    "message": "Policy \"p-basic\" (auth.basic) needs the credential of a client, which no message of an event source has"
+  },
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 231,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "jwt"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "p-jwt"
+      }
+    ],
+    "message": "Policy \"p-jwt\" (auth.jwt) needs the credential of a client, which no message of an event source has"
+  },
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 243,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "mtls"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "p-mtls"
+      }
+    ],
+    "message": "Policy \"p-mtls\" (auth.mtls) needs the credential of a client, which no message of an event source has"
+  },
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 255,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "quota"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "p-quota"
+      }
+    ],
+    "message": "Policy \"p-quota\" (quota) needs the Consumer of a request, which no message of an event source has"
+  },
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 267,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "ip"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "p-ip"
+      }
+    ],
+    "message": "Policy \"p-ip\" (authz.ip) needs the address of a client, which no message of an event source has"
+  },
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 279,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "geoip"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "p-geoip"
+      }
+    ],
+    "message": "Policy \"p-geoip\" (authz.geoip) needs the address of a client, which no message of an event source has"
+  },
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 291,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "cors"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "p-cors"
+      }
+    ],
+    "message": "Policy \"p-cors\" (cors) answers browsers, and no message comes from one"
+  },
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 303,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "cache"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "p-cache"
+      }
+    ],
+    "message": "Policy \"p-cache\" (cache) needs a response to cache, and nobody gets the answer to a message"
+  },
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 315,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "sign"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "p-sign"
+      }
+    ],
+    "message": "Policy \"p-sign\" (auth.jwt-sign) runs for responses alone, and nobody gets the answer to a message"
+  },
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 327,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "reply"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "p-reply"
+      }
+    ],
+    "message": "Policy \"p-reply\" (transform.response) runs for responses alone, and nobody gets the answer to a message"
+  },
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 339,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "budget"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "p-budget"
+      }
+    ],
+    "message": "Policy \"p-budget\" (ai.token-budget) reads ai requests, but the Route has no ai Upstream"
+  },
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 351,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "documents"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "p-documents"
+      }
+    ],
+    "message": "Policy \"p-documents\" (validation.graphql) reads graphql requests, but the Route has no graphql Upstream and no supergraph"
+  },
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 363,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "guardrail"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "p-guardrail"
+      }
+    ],
+    "message": "Policy \"p-guardrail\" (ai.guardrail) reads ai requests, but the Route has no ai Upstream"
+  },
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 375,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "answers"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "p-answers"
+      }
+    ],
+    "message": "Policy \"p-answers\" (ai.semantic-cache) reads ai requests, but the Route has no ai Upstream"
+  },
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 385,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "tools"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "p-tools"
+      }
+    ],
+    "message": "Policy \"p-tools\" (ai.mcp) answers MCP clients, and no message comes from one"
+  }
+]

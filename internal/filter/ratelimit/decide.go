@@ -60,6 +60,10 @@ type local struct {
 	// and the time until it is whole again, for verdictLocal.
 	remaining [MaxLimits]int64
 	reset     [MaxLimits]time.Duration
+	// at is the time of the take and last each applied bucket's refill time
+	// after it, for giveBack.
+	at   int64
+	last [MaxLimits]int64
 }
 
 // worse reports whether a wait at index i replaces the worst so far: the
@@ -73,7 +77,7 @@ func worse(wait, worst time.Duration, i, at int) bool {
 // localOnly Policy skips the over-limit cache and the first-seen budget.
 // Evictions are counted on stripe.
 func (t *Table) take(policySeed uint64, d *statestore.Digest, specs []limitSpec, cost int64, localOnly bool, now int64, stripe emit.Stripe, out *local) {
-	*out = local{denied: -1}
+	*out = local{denied: -1, at: now}
 	sh := t.shardOf(policySeed, d)
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
@@ -178,7 +182,7 @@ func (t *Table) take(policySeed uint64, d *statestore.Digest, specs []limitSpec,
 	for i, s := range specs {
 		e := sh.entry(vs[i])
 		e.tokens -= cost
-		out.remaining[i] = e.tokens
+		out.remaining[i], out.last[i] = e.tokens, e.last
 		if e.flags&flagFailOpen == 0 {
 			out.reset[i] = fillTime(e.tokens, e.last, now, s.ceiling, s.ceiling, s.window)
 		}
@@ -273,5 +277,43 @@ func (t *Table) returnTokens(policySeed uint64, d *statestore.Digest, specs []li
 		}
 		refill(&e.tokens, &e.last, now, s.ceiling, s.window, s.ceiling)
 		e.tokens = min(e.tokens+cost, s.ceiling)
+	}
+}
+
+// giveBack returns to the applied limits' buckets at now what the request took
+// that l is the outcome of (filter.Withdrawer): cost tokens each. That was some
+// time ago, and without the request a bucket would have had no room for what
+// has filled its place since. So each takes back no more than it still lacked of
+// being whole if nobody else had used it, rounded down, and never admits more
+// than its ceiling and its refill for it. A bucket on the fail-open refill takes
+// its tokens back in the window whose allowance they are, and one that changed
+// its refill meanwhile, with what it held then, takes none.
+func (t *Table) giveBack(policySeed uint64, d *statestore.Digest, specs []limitSpec, cost int64, l *local, now int64) {
+	sh := t.shardOf(policySeed, d)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	for i, s := range specs {
+		_, v := t.find(sh, s.id, d)
+		if v == 0 {
+			continue
+		}
+		e := sh.entry(v)
+		failOpen := e.flags&flagFailOpen != 0
+		switch {
+		case failOpen != l.failOpen:
+			// The tokens of the other refill are not those of this one.
+		case failOpen:
+			failOpenRefill(&e.tokens, &e.last, &e.until, now, s.window, s.allowance)
+			if e.until == alignDown(l.at, s.window) {
+				e.tokens = min(e.tokens+cost, s.allowance)
+			}
+		default:
+			refill(&e.tokens, &e.last, now, s.ceiling, s.window, s.ceiling)
+			lacked := s.ceiling - l.remaining[i]
+			if since := now - l.last[i]; since > 0 {
+				lacked -= min(lacked, mulDivUp(uint64(since), uint64(s.ceiling), uint64(s.window))) //nolint:gosec // G115: positive operands.
+			}
+			e.tokens = min(e.tokens+min(cost, lacked), s.ceiling)
+		}
 	}
 }

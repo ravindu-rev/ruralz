@@ -6,7 +6,6 @@ package compile
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net"
 	"net/http"
 	"runtime"
@@ -24,6 +23,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
+	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
@@ -35,6 +35,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery/discoverytest"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/secret/resolver"
@@ -44,6 +45,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/statestore/statestoretest"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/internal/testkit/unserved"
 	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -70,30 +72,45 @@ var sharedToolchain = sync.OnceValues(func() (*toolchain, error) {
 // is planned for later.
 func m3() milestone.Serving { return milestone.Serving{Release: 3} }
 
-// m3Toolchain is sharedToolchain for a build of M3.
-var m3Toolchain = sync.OnceValues(func() (*toolchain, error) {
-	c, err := cel.New()
-	if err != nil {
-		return nil, err
-	}
-	return newToolchain(c, m3())
-})
+// m3Toolchain is sharedToolchain for a build of M3, which serves nothing of
+// unserved.Registry.
+var m3Toolchain = sync.OnceValues(func() (*toolchain, error) { return toolchainOf(m3()) })
 
 // olderToolchain is sharedToolchain for a build of M2, which serves no track
-// of M3.
-var olderToolchain = sync.OnceValues(func() (*toolchain, error) {
+// of M3 either.
+var olderToolchain = sync.OnceValues(func() (*toolchain, error) { return toolchainOf(milestone.Serving{Release: 2}) })
+
+// toolchainOf returns the pipeline and CEL compiler of a build of an earlier
+// milestone, which serves what s says. Its served-feature table is that of
+// unserved.Registry, whatever this release serves.
+func toolchainOf(s milestone.Serving) (*toolchain, error) {
 	c, err := cel.New()
 	if err != nil {
 		return nil, err
 	}
-	return newToolchain(c, milestone.Serving{Release: 2})
+	return newToolchainWith(c, s, unserved.Registry(s))
+}
+
+// previewToolchain is sharedToolchain for a build that serves the whole
+// milestone in progress.
+var previewToolchain = sync.OnceValues(func() (*toolchain, error) {
+	c, err := cel.New()
+	if err != nil {
+		return nil, err
+	}
+	return newToolchain(c, milestone.Preview())
 })
 
 // newToolchain returns the pipeline and CEL compiler of a build that serves
 // what s says. It runs no offline checks of the Policy types: the fake
 // Factories decide what a Build refuses.
 func newToolchain(c *cel.Compiler, s milestone.Serving) (*toolchain, error) {
-	p, err := pipeline.New(pipeline.Options{Checks: hub.Checks{}, ConfigSchemas: checks.ConfigSchemas(), Engines: hub.Engines{}, CEL: c, Serving: &s, Workers: 1})
+	return newToolchainWith(c, s, registry.NewFor(s))
+}
+
+// newToolchainWith is newToolchain with reg as the registry of the build.
+func newToolchainWith(c *cel.Compiler, s milestone.Serving, reg *registry.Registry) (*toolchain, error) {
+	p, err := pipeline.New(pipeline.Options{Checks: hub.Checks{}, ConfigSchemas: checks.ConfigSchemas(), Engines: hub.Engines{}, CEL: c, Serving: &s, Registry: reg, Workers: 1})
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +134,7 @@ type harness struct {
 	stores *recordingStores
 	ups    *upstream.Manager
 	meter  *recordingMeter
-	logs   *logRecorder
+	logs   *goroutinetest.Log
 	facs   map[v1alpha1.PolicyType]*fakeFactory
 	// tokens is the registry of the access tokens of AIProviders.
 	tokens *upstreamcred.Registry
@@ -139,9 +156,10 @@ func newHarnessOf(t *testing.T, toolchain func() (*toolchain, error), edit ...fu
 	if err != nil {
 		t.Fatal(err)
 	}
+	logger, logs := goroutinetest.NewLog()
 	h := &harness{
 		t: t, tc: tc, clk: clocktest.New(t0), env: &envTable{m: map[string]string{}},
-		opens: &openers{fail: map[statestore.Role]error{}}, logs: &logRecorder{},
+		opens: &openers{fail: map[statestore.Role]error{}}, logs: logs,
 		facs: map[v1alpha1.PolicyType]*fakeFactory{},
 	}
 	h.tokens = upstreamcred.NewRegistry(upstreamcred.Options{Clock: h.clk})
@@ -175,7 +193,7 @@ func newHarnessOf(t *testing.T, toolchain func() (*toolchain, error), edit ...fu
 		Pipeline: tc.pipe, CEL: h.cel, Filters: filter.NewRegistry(factories), Secrets: h.res,
 		LookupEnv: h.env.lookup, StateStores: h.stores, Upstreams: h.ups,
 		Composition: composition.New(composition.Deps{Clock: h.clk}), Meter: h.meter,
-		Status: &nopStatus{}, Clock: h.clk, Logger: slog.New(h.logs), Replayer: nopReplayer{}, Rand: fixedSource{},
+		Status: &nopStatus{}, Clock: h.clk, Logger: logger, Replayer: nopReplayer{}, Rand: fixedSource{},
 		Workers: 2,
 		Models:  ModelDeps{Credentials: credential.Factory{Registry: h.tokens, Clock: h.clk}, Budget: body.NewBudget(64<<20, nil)},
 	}
@@ -692,10 +710,12 @@ func (*fakeFilter) Handle(context.Context, phase.Phase, filter.Exchange) filter.
 	return filter.Result{}
 }
 
+func (*fakeFilter) Keeps(*filter.Grant, time.Time) filter.Standing { return filter.Kept }
+
 func (f *fakeFilter) Close() error {
 	f.closes.Add(1)
 	if f.closePanics {
-		panic("fakeFilter: Close panics")
+		goroutinetest.Panic()
 	}
 	return nil
 }
@@ -773,30 +793,4 @@ type nopReplayer struct{}
 
 func (nopReplayer) Replay(context.Context, string, string, string, *http.Request) (resp *http.Response, answered string, err error) {
 	return nil, "", filter.ErrNotAvailable
-}
-
-// logRecorder is a slog.Handler that keeps every record's message.
-type logRecorder struct {
-	mu   sync.Mutex
-	msgs []string
-}
-
-func (*logRecorder) Enabled(context.Context, slog.Level) bool { return true }
-
-func (l *logRecorder) Handle(_ context.Context, r slog.Record) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.msgs = append(l.msgs, r.Message)
-	return nil
-}
-
-func (l *logRecorder) WithAttrs([]slog.Attr) slog.Handler { return l }
-
-func (l *logRecorder) WithGroup(string) slog.Handler { return l }
-
-// messages returns the messages logged.
-func (l *logRecorder) messages() []string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return append([]string(nil), l.msgs...)
 }

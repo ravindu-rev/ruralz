@@ -16,6 +16,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clientaddr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
 )
@@ -41,7 +42,8 @@ const notCounted = -1
 // Conn is one client connection as its listener accepted it, below TLS, or
 // one QUIC connection, which has no bytes to read or write here: what the
 // request handler needs from the connection, and its share of the listener
-// metrics. Handlers get it with ConnFrom. tlsconf records on
+// metrics. Handlers get it with ConnFrom, and Devices gets that of a device with
+// the connection. tlsconf records on
 // it, through the embedded ClientCertRequest, whether the handshake
 // requested a client certificate (auth.mtls answers 421 RZ-AUTH-008 on a
 // connection that requested none).
@@ -58,6 +60,14 @@ type Conn struct {
 	cache    filter.ConnCache
 	// requests numbers the requests the connection carried (NextRequest).
 	requests atomic.Uint32
+	// first is the protocol that the connection counts under until the one it
+	// speaks is known: http1 on a listener of HTTP, mqtt on one of devices, where
+	// it stays.
+	first int
+	// mqtt is what the listener served devices with as it accepted the connection
+	// of one, nil on a listener of HTTP, and place the place that it has there.
+	mqtt  *snapshot.ListenerMQTT
+	place *places
 	// timedOut holds the error of the write that timed out, which every
 	// later Write returns.
 	timedOut atomic.Pointer[error]
@@ -73,6 +83,9 @@ type Conn struct {
 	readAhead bool
 	ahead     []byte
 	aheadErr  error
+	// unheard is set until the first bytes of a device without TLS, which accept
+	// its connection. Only Read touches it.
+	unheard bool
 
 	mu      sync.Mutex
 	proto   int // the ruralz_listener_open_connections slot holding it
@@ -92,11 +105,32 @@ func newConn(c net.Conn, listener string, m *emit.ListenerMetrics, stripe emit.S
 		proxy:     proxy,
 		sniffing:  !isTLS,
 		readAhead: !isTLS,
+		first:     emit.ProtoHTTP1,
 		proto:     emit.ProtoHTTP1,
 		outcome:   notCounted,
 	}
 	m.OpenConns[emit.ProtoHTTP1].Add(stripe, 1)
 	return rec
+}
+
+// newDeviceConn records c, accepted at start from a device, as open under mqtt.
+// with is what its listener serves devices with.
+func newDeviceConn(c net.Conn, listener string, m *emit.ListenerMetrics, with *snapshot.ListenerMQTT, stripe emit.Stripe, start time.Time, isTLS, proxy bool) *Conn {
+	m.OpenConns[emit.ProtoMQTT].Add(stripe, 1)
+	return &Conn{
+		Conn:     c,
+		listener: listener,
+		metrics:  m,
+		stripe:   stripe,
+		start:    start,
+		tls:      isTLS,
+		proxy:    proxy,
+		unheard:  !isTLS,
+		first:    emit.ProtoMQTT,
+		proto:    emit.ProtoMQTT,
+		mqtt:     with,
+		outcome:  notCounted,
+	}
 }
 
 // newQUICConn records a QUIC connection, admitted at start, as open under
@@ -110,6 +144,7 @@ func newQUICConn(c *quicConn, listener string, m *emit.ListenerMetrics, stripe e
 		stripe:   stripe,
 		start:    start,
 		tls:      true,
+		first:    emit.ProtoHTTP3,
 		proto:    emit.ProtoHTTP3,
 		outcome:  notCounted,
 	}
@@ -145,16 +180,27 @@ func (c *Conn) Metrics() *emit.ListenerMetrics { return c.metrics }
 // connection spread over the stripes. Safe for concurrent streams.
 func (c *Conn) NextRequest() uint32 { return c.requests.Add(1) - 1 }
 
+// MQTT returns what the listener served devices with as it accepted the
+// connection of one, nil for a connection of HTTP. A Hot Reload may have changed
+// the listener since.
+func (c *Conn) MQTT() *snapshot.ListenerMQTT { return c.mqtt }
+
 // NetConn returns the connection below the record.
 func (c *Conn) NetConn() net.Conn { return c.Conn }
 
 // Read reads from the connection; on an http listener the first read takes
 // up to firstRead bytes and it watches the first bytes for the h2c preface,
+// on an mqtt listener the first bytes accept the connection,
 // and on a proxyProtocol listener it counts a refused PROXY v2 header.
 func (c *Conn) Read(b []byte) (int, error) {
 	n, err := c.read(b)
-	if c.sniffing && n > 0 {
+	switch {
+	case n == 0:
+	case c.sniffing:
 		c.sniff(b[:n])
+	case c.unheard:
+		c.unheard = false
+		c.count(emit.ConnAccepted, c.first)
 	}
 	if err != nil && c.proxy {
 		c.checkRefused(err)
@@ -226,8 +272,9 @@ func (c *Conn) CloseWrite() error {
 	return errors.ErrUnsupported
 }
 
-// Close closes the connection once: it leaves the open connections, and a
-// cleartext connection not counted yet counts as accepted http1.
+// Close closes the connection once: it leaves the open connections, and the
+// place that a device had is free, and a cleartext connection not counted yet
+// counts as accepted under its first protocol.
 func (c *Conn) Close() error {
 	c.ended()
 	return c.Conn.Close()
@@ -242,7 +289,10 @@ func (c *Conn) ended() {
 		c.metrics.OpenConns[c.proto].Add(c.stripe, -1)
 		if c.outcome == notCounted && !c.tls {
 			c.outcome = emit.ConnAccepted
-			c.metrics.Conns[emit.ProtoHTTP1][emit.ConnAccepted].Add(c.stripe, 1)
+			c.metrics.Conns[c.first][emit.ConnAccepted].Add(c.stripe, 1)
+		}
+		if c.place != nil {
+			c.place.give()
 		}
 	}
 }
@@ -270,7 +320,7 @@ func (c *Conn) sniff(b []byte) {
 // first (clientaddr.ListenerOptions.OnRefused applies the same rule).
 func (c *Conn) checkRefused(err error) {
 	if errors.Is(err, clientaddr.ErrMalformed) && !errors.Is(err, net.ErrClosed) {
-		c.count(emit.ConnRefused, emit.ProtoHTTP1)
+		c.count(emit.ConnRefused, c.first)
 	}
 }
 
@@ -281,7 +331,7 @@ func (c *Conn) checkRefused(err error) {
 func (c *Conn) handshakeDone(err error, alpn string, took time.Duration) {
 	switch {
 	case err == nil:
-		proto := emit.ProtoHTTP1
+		proto := c.first
 		if alpn == tlsconf.ProtoH2 {
 			proto = emit.ProtoHTTP2
 		}
@@ -289,7 +339,7 @@ func (c *Conn) handshakeDone(err error, alpn string, took time.Duration) {
 		c.count(emit.ConnAccepted, proto)
 	case errors.Is(err, net.ErrClosed):
 	default:
-		c.count(emit.ConnTLSFailure, emit.ProtoHTTP1)
+		c.count(emit.ConnTLSFailure, c.first)
 	}
 }
 

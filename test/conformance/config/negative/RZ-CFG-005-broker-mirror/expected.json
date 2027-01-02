@@ -1,0 +1,27 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 42,
+    "column": 5,
+    "resource": {
+      "kind": "Route",
+      "name": "orders"
+    },
+    "path": [
+      "spec",
+      "mirrors"
+    ],
+    "message": "mirrors copy what a Route sends to http, grpc or graphql Upstreams, and Upstream \"events\" has protocol kafka",
+    "hint": "remove mirrors",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 10,
+        "column": 1,
+        "message": "declared in"
+      }
+    ]
+  }
+]

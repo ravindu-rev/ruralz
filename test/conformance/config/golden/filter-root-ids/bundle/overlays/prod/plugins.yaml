@@ -1,0 +1,22 @@
+# In production another filter of the module adds the header, and the one that
+# only logs has a root ID too.
+apiVersion: ruralz/v1beta1
+kind: Plugin
+metadata:
+  name: add-header
+spec:
+  rootId: add_header_v2
+---
+apiVersion: ruralz/v1beta1
+kind: Plugin
+metadata:
+  name: deny-path
+spec:
+  rootId: null
+---
+apiVersion: ruralz/v1beta1
+kind: Plugin
+metadata:
+  name: log-only
+spec:
+  rootId: log

@@ -1,0 +1,23 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "consumers/partner-acme.yaml",
+    "line": 13,
+    "column": 14,
+    "resource": {
+      "kind": "Consumer",
+      "name": "partner-acme"
+    },
+    "path": [
+      "spec",
+      "quotas",
+      {
+        "name": "daily-requests"
+      },
+      "limit"
+    ],
+    "message": "must be at least 0; variable \"PARTNER_ACME_DAILY_REQUESTS\" was substituted into the value",
+    "environment": "prod-us"
+  }
+]

@@ -1,0 +1,19 @@
+<!-- Copyright 2027 Revington -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+<!--
+  A Plugin that takes the PDK from its package, as the project of an author
+  does, and nothing else from this directory. To restore it is to unpack every
+  package that a Plugin needs.
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Ruralz.Pdk.PackageTest</RootNamespace>
+    <RuntimeIdentifier>wasi-wasm</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishTrimmed>true</PublishTrimmed>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Ruralz.Pdk" Version="$(Version)" />
+  </ItemGroup>
+</Project>

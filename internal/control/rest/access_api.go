@@ -24,7 +24,7 @@ func documentResource() resource {
 func sessionResource() resource {
 	return resource{
 		operations: []Operation{
-			{Name: "session.create", Method: http.MethodPost, Path: "/api/v1/session", Placing: Leader, Public: true},
+			{Name: "session.create", Method: http.MethodPost, Path: "/api/v1/session", Placing: Leader, Public: true, MaxBody: maxSignInBody},
 			{Name: "session.delete", Method: http.MethodDelete, Path: "/api/v1/session", Placing: Leader},
 			{Name: "session.get", Method: http.MethodGet, Path: "/api/v1/session"},
 		},
@@ -40,14 +40,14 @@ func accessResource() resource {
 	return resource{
 		operations: []Operation{
 			{Name: "access.get", Method: http.MethodGet, Path: "/api/v1/access", Role: access.RoleAdmin},
-			{Name: "access.users.create", Method: http.MethodPost, Path: "/api/v1/access/users", Role: access.RoleAdmin, StepUp: true, Placing: Leader, Bootstrap: true},
-			{Name: "access.enroll", Method: http.MethodPost, Path: "/api/v1/access/enroll", Placing: Leader, Public: true},
+			{Name: "access.users.create", Method: http.MethodPost, Path: "/api/v1/access/users", Role: access.RoleAdmin, StepUp: true, Placing: Leader, Bootstrap: true, MaxBody: MaxBody},
+			{Name: "access.enroll", Method: http.MethodPost, Path: "/api/v1/access/enroll", Placing: Leader, Public: true, MaxBody: maxSignInBody},
 			{Name: "access.users.delete", Method: http.MethodDelete, Path: "/api/v1/access/users/{name}", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
-			{Name: "access.bindings.create", Method: http.MethodPost, Path: "/api/v1/access/bindings", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
+			{Name: "access.bindings.create", Method: http.MethodPost, Path: "/api/v1/access/bindings", Role: access.RoleAdmin, StepUp: true, Placing: Leader, MaxBody: MaxBody},
 			{Name: "access.bindings.delete", Method: http.MethodDelete, Path: "/api/v1/access/bindings/{id}", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
-			{Name: "access.tokens.create", Method: http.MethodPost, Path: "/api/v1/access/tokens", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
+			{Name: "access.tokens.create", Method: http.MethodPost, Path: "/api/v1/access/tokens", Role: access.RoleAdmin, StepUp: true, Placing: Leader, MaxBody: MaxBody},
 			{Name: "access.tokens.delete", Method: http.MethodDelete, Path: "/api/v1/access/tokens/{id}", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
-			{Name: "access.signing-keys.create", Method: http.MethodPost, Path: "/api/v1/access/users/{name}/signing-keys", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
+			{Name: "access.signing-keys.create", Method: http.MethodPost, Path: "/api/v1/access/users/{name}/signing-keys", Role: access.RoleAdmin, StepUp: true, Placing: Leader, MaxBody: MaxBody},
 			{Name: "access.signing-keys.delete", Method: http.MethodDelete, Path: "/api/v1/access/users/{name}/signing-keys/{id}", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
 		},
 		handlers: func(s *Server) map[string]handler {

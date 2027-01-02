@@ -5,6 +5,7 @@ package dialect
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"iter"
@@ -395,7 +396,8 @@ type framed struct {
 	// SSE event with several data lines the value of each.
 	pieces []Span
 	// payload is the pieces joined with line feeds. It aliases the frame
-	// when there is one.
+	// when there is one, but for a chunk: that is of InvokeModel, and the payload
+	// is what the one piece, which is base64, stands for.
 	payload []byte
 	// name is the event an SSE frame or an AWS message names, the latter
 	// being message.
@@ -407,6 +409,7 @@ type framed struct {
 	// what.
 	failure          bool
 	sentence, quoted bool
+	chunk            bool
 }
 
 // openFrame finds the payload of a frame. A frame without one, such as a
@@ -484,11 +487,14 @@ func openFrame(framing Framing, frame []byte, b *budget) (framed, error) {
 	return f, nil
 }
 
-// cost returns what f holds beside its frame and its payload.
+// cost returns what f holds beside its frame and a payload that is a part of that.
 func (f *framed) cost() int64 {
 	n := taken(int64(len(f.pieces))*spanSize) + taken(int64(len(f.name)))
 	if f.framing == FramingEvents {
 		n += taken(eventstream.Cost(f.frame))
+	}
+	if f.chunk {
+		n += taken(int64(cap(f.payload)))
 	}
 	return n
 }
@@ -610,6 +616,9 @@ func (f *framed) unquote(text []byte, b *budget) (m eventstream.Message, payload
 // around returns how long the frame is at most around a payload of n bytes. A
 // line of it may get a colon and a space of its own.
 func (f *framed) around(n int) int {
+	if f.chunk {
+		n = base64.StdEncoding.EncodedLen(n)
+	}
 	n += len(f.frame) + len(f.pieces)*len(": ")
 	for _, s := range f.pieces {
 		n -= s.End - s.Start
@@ -631,7 +640,12 @@ func (f *framed) rebuild(payload []byte, b *budget) ([]byte, error) {
 		return nil, err
 	}
 	if f.framing == FramingEvents {
-		m.Payload = payload
+		if m.Payload = payload; f.chunk {
+			var err error
+			if m.Payload, err = f.wrap(payload, b); err != nil {
+				return nil, err
+			}
+		}
 		return eventstream.Append(nil, m)
 	}
 	switch {

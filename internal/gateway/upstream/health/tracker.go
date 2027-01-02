@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
@@ -95,6 +96,9 @@ type Config struct {
 	// be quick and must not call the Tracker's mutating methods
 	// (SetEndpoints, SetPolicy, RecordProbe, Close, attempt outcomes).
 	OnHealthy func(healthy, total int)
+	// Fault hears of a panic on the goroutine of the ejection expiry timer;
+	// nil lets it go on there.
+	Fault func(goroutine.Fault)
 }
 
 // Tracker holds the health state of one Upstream's Endpoints. It is safe
@@ -110,6 +114,7 @@ type Tracker struct {
 	clk       clock.Clock
 	base      time.Time // clk reading at creation: instant 0
 	onHealthy func(healthy, total int)
+	fault     func(goroutine.Fault)
 
 	tab      atomic.Pointer[table]
 	passive  atomic.Pointer[PassivePolicy]
@@ -138,9 +143,12 @@ type Tracker struct {
 
 // NewTracker returns a Tracker with no Endpoints.
 func NewTracker(cfg Config) *Tracker {
-	t := &Tracker{upstream: cfg.Upstream, clk: cfg.Clock, onHealthy: cfg.OnHealthy}
+	t := &Tracker{upstream: cfg.Upstream, clk: cfg.Clock, onHealthy: cfg.OnHealthy, fault: cfg.Fault}
 	if t.clk == nil {
 		t.clk = clock.Real()
+	}
+	if t.fault == nil {
+		t.fault = goroutine.Fault.Raise
 	}
 	t.base = t.clk.Now()
 	t.tab.Store(&table{})
@@ -184,15 +192,26 @@ func (t *Tracker) SetPolicy(p PassivePolicy, a *ActivePolicy, maxConnections int
 	if t.active.Swap(nil) == nil {
 		return
 	}
-	t.mu.Lock()
-	for _, e := range t.tab.Load().eps {
-		e.unhealthy.Store(false)
-		e.probeOK, e.probeFail = 0, 0
-	}
-	changed := t.recountLocked(t.elapsed())
-	t.mu.Unlock()
-	t.report(changed)
+	t.change(func() bool {
+		for _, e := range t.tab.Load().eps {
+			e.unhealthy.Store(false)
+			e.probeOK, e.probeFail = 0, 0
+		}
+		return t.recountLocked(t.elapsed())
+	})
 	t.poke()
+}
+
+// change makes a change of the health state and reports what came of it. f runs
+// under t.mu, which a panic does not leave locked, and returns what
+// recountLocked did.
+func (t *Tracker) change(f func() (changed bool)) { t.report(t.locked(f)) }
+
+// locked runs f under t.mu.
+func (t *Tracker) locked(f func() bool) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return f()
 }
 
 // Passive returns the current passive policy.
@@ -204,11 +223,10 @@ func (t *Tracker) Active() *ActivePolicy { return t.active.Load() }
 // SetMetrics switches to a newly activated snapshot's Upstream handles and
 // sets their healthy-Endpoint gauge to the current value.
 func (t *Tracker) SetMetrics(m *emit.UpstreamMetrics) {
-	t.mu.Lock()
-	t.metrics.Store(m)
-	changed := t.recountLocked(t.elapsed())
-	t.mu.Unlock()
-	t.report(changed)
+	t.change(func() bool {
+		t.metrics.Store(m)
+		return t.recountLocked(t.elapsed())
+	})
 }
 
 // SetEndpoints replaces the Endpoint list with ids, which must be sorted
@@ -221,7 +239,16 @@ func (t *Tracker) SetEndpoints(ids []string) error {
 			return fmt.Errorf("%w: %q at %d follows %q", ErrNotNormalized, ids[i], i, ids[i-1])
 		}
 	}
-	t.mu.Lock()
+	t.change(func() bool {
+		t.replaceLocked(ids)
+		return t.recountLocked(t.elapsed())
+	})
+	t.poke()
+	return nil
+}
+
+// replaceLocked replaces the Endpoint list with ids; t.mu is held.
+func (t *Tracker) replaceLocked(ids []string) {
 	old := t.tab.Load().eps
 	eps := make([]*endpoint, len(ids))
 	j := 0
@@ -241,11 +268,6 @@ func (t *Tracker) SetEndpoints(ids []string) error {
 		old[j].removed.Store(true)
 	}
 	t.tab.Store(&table{eps: eps})
-	changed := t.recountLocked(t.elapsed())
-	t.mu.Unlock()
-	t.report(changed)
-	t.poke()
-	return nil
 }
 
 // Len returns the current Endpoint count.
@@ -283,13 +305,13 @@ func (t *Tracker) Healthy(now time.Time) (healthy, total int) {
 // Prober; a closed Tracker ejects nothing more. The Upstream layer closes
 // it when no snapshot references the Upstream any more.
 func (t *Tracker) Close() {
+	defer t.poke()
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.closed = true
 	if t.expiry != nil {
 		t.expiry.Stop()
 	}
-	t.mu.Unlock()
-	t.poke()
 }
 
 func (t *Tracker) isClosed() bool {
@@ -360,17 +382,16 @@ func (t *Tracker) armLocked(at int64) {
 	t.expiry.ResetAt(due)
 }
 
-// onExpiry runs when the earliest ejection ends.
+// onExpiry runs when the earliest ejection ends, on the timer's goroutine.
 func (t *Tracker) onExpiry() {
-	t.mu.Lock()
-	if t.closed {
-		t.mu.Unlock()
-		return
-	}
-	t.expiryAt = -1 // force re-arming for the next ejection end
-	changed := t.recountLocked(t.elapsed())
-	t.mu.Unlock()
-	t.report(changed)
+	defer goroutine.Catch(t.fault)
+	t.change(func() bool {
+		if t.closed {
+			return false
+		}
+		t.expiryAt = -1 // force re-arming for the next ejection end
+		return t.recountLocked(t.elapsed())
+	})
 }
 
 // report calls OnHealthy after a change; the caller holds no Tracker

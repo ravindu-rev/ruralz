@@ -23,6 +23,9 @@ const (
 		"detail annotations logprobs prompt_cache_breakpoint"
 	responsesFormatFields = "type name description schema strict"
 	responsesToolFields   = "type name description parameters strict format defer_loading allowed_callers"
+
+	// The façade takes one field more, on the request and on each part.
+	facadeField = " cache_control"
 )
 
 // Names of IDs of stored state in the Responses API. The Node returns, and
@@ -34,11 +37,14 @@ const (
 
 // responses reads the body of a Responses request.
 func (d *decoder) responses() {
-	x, r := d.x, d.r
+	x, r, known := d.x, d.r, responsesFields
+	if r.Facade {
+		known = responsesFields + facadeField
+	}
 	r.cap = d.topField("max_output_tokens")
 	r.cacheKey = d.topField("prompt_cache_key")
 	for k, v := range d.members(0) {
-		switch name := d.name(k, responsesFields); name {
+		switch name := d.name(k, known); name {
 		case "model":
 			d.model(v)
 		case "instructions":
@@ -86,7 +92,10 @@ func (d *decoder) responses() {
 			d.shape(v, "", "type compact_threshold")
 		case "access_programs", "background_options", "stream_options", "image":
 			d.shape(v, "", "cyber completion_window include_obfuscation context_compression")
+		case "cache_control":
+			d.foreignMarker(0)
 		case "previous_response_id":
+			d.unkept(v)
 			d.stored(name, v, v, true)
 		case "conversation":
 			id := v
@@ -105,6 +114,7 @@ func (d *decoder) responses() {
 				d.shape(v, "", "mode ttl")
 				r.ExtendedCache = r.ExtendedCache || x.Is(d.get(v, "ttl"), longCache)
 				id := d.get(v, "comparison_response_id")
+				d.unkept(id)
 				d.stored("comparison_response_id", id, id, true)
 			}
 		default:
@@ -141,20 +151,20 @@ func (d *decoder) responsesInput(v jsonval.Pos) {
 		d.message, d.role = -1, RoleNone
 		return
 	}
-	d.eachMessage(v, d.responsesItem)
+	d.eachMessage(v, func(p jsonval.Pos) { d.responsesItem(v, p) })
 }
 
-// responsesItem reads one input item. Messages and the calls of function
-// and custom tools, with their results, are inline; any other item stands
+// responsesItem reads one item of the input at list. Messages and the calls of
+// function and custom tools, with their results, are inline; any other item stands
 // for state or work of the provider. The ID of an item that is inline
 // names nothing that the item does not hold.
-func (d *decoder) responsesItem(p jsonval.Pos) {
+func (d *decoder) responsesItem(list, p jsonval.Pos) {
 	d.fields(p, responsesItemFields)
 	typ := d.typeOf(p)
 	if typ == "" && d.get(p, "role") != jsonval.NoPos {
 		typ = "message"
 	}
-	d.storedID(d.get(p, "id"), true)
+	d.itemID(list, p, typ)
 	d.setting(d.get(p, "status"))
 	call, name := d.get(p, "call_id"), d.get(p, "name")
 	d.shape(d.get(p, "caller"), "caller_id", "type")
@@ -180,9 +190,11 @@ func (d *decoder) responsesItem(p jsonval.Pos) {
 		d.role = RoleAssistant
 		d.add(KindReference, typ, p)
 		for _, list := range []string{"summary", "content"} {
-			d.content(d.get(p, list), func(e jsonval.Pos) {
-				d.typeOf(e)
-				d.piece(KindReasoning, typ, d.get(e, "text"))
+			d.inRow(func() {
+				d.contentList(d.get(p, list), KindReasoning, typ, func(e jsonval.Pos) {
+					d.typeOf(e)
+					d.piece(KindReasoning, typ, d.get(e, "text"))
+				})
 			})
 		}
 		d.opaque(d.get(p, "encrypted_content"))
@@ -226,7 +238,12 @@ func (d *decoder) responsesState(typ string, p jsonval.Pos) {
 
 // responsesPart reads one content part of an item.
 func (d *decoder) responsesPart(p jsonval.Pos) {
-	d.fields(p, responsesPartFields)
+	if d.r.Facade {
+		d.fields(p, responsesPartFields+facadeField)
+		d.foreignMarker(p)
+	} else {
+		d.fields(p, responsesPartFields)
+	}
 	switch typ := d.typeOf(p); typ {
 	case "input_text", "output_text", "text":
 		d.piece(KindText, typ, d.get(p, "text"))

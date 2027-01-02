@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clientaddr"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
@@ -20,10 +21,10 @@ import (
 
 // gateway checks the Gateway rules a Node would otherwise refuse or
 // ignore at activation: listener ports, listener TLS and HTTP/3, listener
-// hostnames, trustedProxies, the OTLP endpoint and client TLS, the chunk
+// hostnames, what an mqtt listener has, trustedProxies, the OTLP endpoint and client TLS, the chunk
 // cap, the client pairs of stateStore.tls and stateStore.cache.tls, the
-// zone maps stateStore.zones and stateStore.cache.zones, and
-// stateStore.nodes.
+// zone maps stateStore.zones and stateStore.cache.zones,
+// stateStore.nodes, and the event sources.
 func (u *unit) gateway() {
 	g, ok := hub.Object[v1alpha1.Gateway](u.r)
 	if !ok || g == nil {
@@ -46,6 +47,7 @@ func (u *unit) gateway() {
 	if l := g.Spec.Limits; l != nil {
 		u.chunkCap(l)
 	}
+	u.eventSources(g)
 	if s := g.Spec.StateStore; s != nil {
 		base := specPath(diag.Field("stateStore"))
 		// stateStore.tls and stateStore.cache.tls take the client pair rule
@@ -199,10 +201,8 @@ func (u *unit) chunkCap(l *v1alpha1.Limits) {
 
 // listeners checks each listener of g: its own port, not the admin port
 // (admin.port, else its default); tls with at least one certificate on an
-// https listener and no tls on an http one, which ignores it; http3 on an
-// https listener only, and not with proxyProtocol, whose header a QUIC
-// connection cannot carry; http3AdvertisedPort only with http3; hostnames
-// in the match.hosts forms.
+// https and an mqtts listener and no tls on the other two, which ignore it;
+// then what its protocol allows, httpListener or mqttListener.
 func (u *unit) listeners(g *v1alpha1.Gateway) {
 	admin := setting{value: u.v.defaults.adminPort}
 	if a := g.Spec.Admin; a != nil && a.Port != nil {
@@ -232,33 +232,106 @@ func (u *unit) listeners(g *v1alpha1.Gateway) {
 		default:
 			ports[li.Port] = firstUse{name: li.Name, loc: loc}
 		}
-		switch {
-		case li.Protocol == v1alpha1.ListenerProtocolHTTPS && li.TLS == nil:
-			u.report(CodeSchema, lp.Append(diag.Field("tls")), "an https listener needs tls with at least one certificate", "", nil)
-		case li.Protocol == v1alpha1.ListenerProtocolHTTPS && len(li.TLS.Certificates) == 0:
-			u.report(CodeSchema, lp.Append(diag.Field("tls"), diag.Field("certificates")), "an https listener needs at least one tls.certificates entry", "", nil)
-		case li.Protocol == v1alpha1.ListenerProtocolHTTP && li.TLS != nil:
+		protocol := string(li.Protocol)
+		switch overTLS := hub.OverTLS(li.Protocol); {
+		case overTLS && li.TLS == nil:
+			u.report(CodeSchema, lp.Append(diag.Field("tls")), "an "+protocol+" listener needs tls with at least one certificate", "", nil)
+		case overTLS && len(li.TLS.Certificates) == 0:
+			u.report(CodeSchema, lp.Append(diag.Field("tls"), diag.Field("certificates")), "an "+protocol+" listener needs at least one tls.certificates entry", "", nil)
+		case !overTLS && li.TLS != nil:
 			u.report(CodeSchema, lp.Append(diag.Field("tls")),
-				"listener "+quote(li.Name)+" has protocol http, which ignores tls", "remove tls or use protocol https", nil)
+				"listener "+quote(li.Name)+" has protocol "+protocol+", which ignores tls", "remove tls or use protocol "+protocol+"s", nil)
 		}
-		switch http3 := li.HTTP3 != nil && *li.HTTP3; {
-		case http3 && li.Protocol != v1alpha1.ListenerProtocolHTTPS:
-			u.report(CodeSchema, lp.Append(diag.Field("http3")),
-				"listener "+quote(li.Name)+" has protocol "+string(li.Protocol)+", and HTTP/3 runs over TLS only", "use protocol https, or remove http3", nil)
-		case http3 && li.ProxyProtocol != nil && *li.ProxyProtocol:
-			u.report(CodeSchema, lp.Append(diag.Field("http3")),
-				"listener "+quote(li.Name)+" requires a PROXY protocol header on every connection, which an HTTP/3 connection cannot carry",
-				"remove http3, or serve it on a listener without proxyProtocol", nil)
-		case !http3 && li.HTTP3AdvertisedPort != nil:
-			u.report(CodeSchema, lp.Append(diag.Field("http3AdvertisedPort")),
-				"listener "+quote(li.Name)+" advertises a port for HTTP/3 without http3: true, which would serve it", "set http3: true, or remove http3AdvertisedPort", nil)
+		if hub.TakesDevices(li.Protocol) {
+			u.mqttListener(lp, &li)
+		} else {
+			u.httpListener(lp, &li)
 		}
-		for _, h := range li.Hostnames {
-			u.w.charge(1)
-			if err := routematch.CheckHost(h); err != nil {
-				u.report(CodeSchema, lp.Append(diag.Field("hostnames"), diag.Item(h)), causeText(err, h), "", nil)
-			}
+	}
+}
+
+// httpListener checks what only the http or https listener li at lp has:
+// http3 on an https one only, and not with proxyProtocol, whose header a
+// QUIC connection cannot carry; http3AdvertisedPort only with http3; and
+// hostnames in the match.hosts forms. It has no mqtt.
+func (u *unit) httpListener(lp diag.Path, li *v1alpha1.Listener) {
+	switch http3 := li.HTTP3 != nil && *li.HTTP3; {
+	case http3 && li.Protocol != v1alpha1.ListenerProtocolHTTPS:
+		u.report(CodeSchema, lp.Append(diag.Field("http3")),
+			"listener "+quote(li.Name)+" has protocol "+string(li.Protocol)+", and HTTP/3 runs over TLS only", "use protocol https, or remove http3", nil)
+	case http3 && li.ProxyProtocol != nil && *li.ProxyProtocol:
+		u.report(CodeSchema, lp.Append(diag.Field("http3")),
+			"listener "+quote(li.Name)+" requires a PROXY protocol header on every connection, which an HTTP/3 connection cannot carry",
+			"remove http3, or serve it on a listener without proxyProtocol", nil)
+	case !http3 && li.HTTP3AdvertisedPort != nil:
+		u.report(CodeSchema, lp.Append(diag.Field("http3AdvertisedPort")),
+			"listener "+quote(li.Name)+" advertises a port for HTTP/3 without http3: true, which would serve it", "set http3: true, or remove http3AdvertisedPort", nil)
+	}
+	for _, h := range li.Hostnames {
+		u.w.charge(1)
+		if err := routematch.CheckHost(h); err != nil {
+			u.report(CodeSchema, lp.Append(diag.Field("hostnames"), diag.Item(h)), causeText(err, h), "", nil)
 		}
+	}
+	if li.MQTT != nil {
+		u.report(CodeSchema, lp.Append(diag.Field("mqtt")),
+			"listener "+quote(li.Name)+" has protocol "+string(li.Protocol)+", and mqtt configures an mqtt or mqtts listener", "remove mqtt, or use one of these protocols", nil)
+	}
+}
+
+// maxKeepAlive is the longest keep alive that the CONNACK of MQTT 5 can
+// name, in whole seconds (docs/architecture/07-multi-protocol.md "Limits").
+const maxKeepAlive = 65_535 * time.Second
+
+// mqttListener checks what only the mqtt or mqtts listener li at lp has: no
+// hostnames, http3 and http3AdvertisedPort, which are of HTTP; a maxKeepAlive
+// of whole seconds from 1 s to maxKeepAlive; and a Policy that can sign a
+// device in, of one of the types that authenticate a client (RZ-CFG-020).
+// auth.mtls does so by the client certificate, which an mqtt listener never
+// gets. A Policy that does not exist is a finding of walk. The schema states
+// that mqtt is there.
+func (u *unit) mqttListener(lp diag.Path, li *v1alpha1.Listener) {
+	for _, f := range []struct {
+		name, of string
+		set      bool
+	}{
+		{"hostnames", "http and https listeners", len(li.Hostnames) > 0},
+		{"http3", "https listeners", li.HTTP3 != nil},
+		{"http3AdvertisedPort", "https listeners", li.HTTP3AdvertisedPort != nil},
+	} {
+		if f.set {
+			u.report(CodeSchema, lp.Append(diag.Field(f.name)),
+				"listener "+quote(li.Name)+" has protocol "+string(li.Protocol)+", and "+f.name+" is for "+f.of, "remove "+f.name, nil)
+		}
+	}
+	if li.MQTT == nil {
+		return
+	}
+	mp := lp.Append(diag.Field("mqtt"))
+	if k := li.MQTT.MaxKeepAlive; k != nil {
+		if d := time.Duration(*k); d < time.Second || d > maxKeepAlive || d%time.Second != 0 {
+			u.report(CodeSchema, mp.Append(diag.Field("maxKeepAlive")),
+				"listener "+quote(li.Name)+" has an mqtt.maxKeepAlive of "+d.String()+", and a keep alive of MQTT is a number of whole seconds, here from 1s to "+
+					strconv.Itoa(int(maxKeepAlive/time.Second))+"s", "", nil)
+		}
+	}
+	r, ok := u.ix.lookup(v1alpha1.KindPolicy, li.MQTT.Authentication)
+	if !ok {
+		return
+	}
+	p, ok := hub.Object[v1alpha1.Policy](r)
+	if !ok || p == nil {
+		return
+	}
+	at := mp.Append(diag.Field("authentication"))
+	related := []diag.Related{{Location: u.in(r, specPath(diag.Field("type"))), Message: "type set in"}}
+	switch t := p.Spec.Type; {
+	case !hub.SignsIn(t):
+		u.report(CodeScope, at, "Policy "+quote(r.Name)+" of type "+string(t)+" signs no connection in",
+			"name a Policy of type auth.jwt, auth.api-key, auth.basic or auth.mtls", related)
+	case t == v1alpha1.PolicyTypeAuthMTLS && !hub.OverTLS(li.Protocol):
+		u.report(CodeSchema, at, "listener "+quote(li.Name)+" has protocol mqtt, without TLS, so the auth.mtls Policy "+quote(r.Name)+" never gets a client certificate",
+			"use protocol mqtts, or a Policy of type auth.jwt, auth.api-key or auth.basic", related)
 	}
 }
 

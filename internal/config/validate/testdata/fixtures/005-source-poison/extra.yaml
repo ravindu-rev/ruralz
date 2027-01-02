@@ -1,0 +1,73 @@
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: hooks}
+spec: {protocol: http, endpoints: [{address: "hooks.shop.svc:8080"}]}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: k}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}]}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: k-dead}
+spec: {protocol: kafka, endpoints: [{address: "other.shop.svc:9092"}, {address: "kafka.shop.svc:9092"}], messaging: {topic: dead}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: k-dead-elsewhere}
+spec: {protocol: kafka, endpoints: [{address: "other.shop.svc:9092"}], messaging: {topic: dead}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: k-computed}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}], messaging: {topicExpression: '"dead-" + request.method'}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: n}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}]}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: n-dead}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], messaging: {topic: orders.dead.letters}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: n-nobody}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], messaging: {topic: dead, acks: none}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: m}
+spec: {protocol: mqtt, endpoints: [{address: "mqtt.shop.svc:1883"}]}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: m-dead}
+spec: {protocol: mqtt, endpoints: [{address: "mqtt.shop.svc:1883"}], messaging: {topic: devices/dead}}
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: of-kafka}
+spec:
+  match: {topic: "k.{topic}"}
+  eventSources: [paused, skipped, to-http, to-no-topic, to-nobody, kafka-itself, kafka-elsewhere, kafka-fine, kafka-computed]
+  upstreams: [{name: hooks}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: of-nats}
+spec:
+  match: {topic: "n.{topic}"}
+  eventSources: [nats-itself, nats-fine, nats-to-kafka]
+  upstreams: [{name: hooks}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: of-mqtt}
+spec:
+  match: {topic: "m/{topic}"}
+  eventSources: [mqtt-itself, mqtt-fine]
+  upstreams: [{name: hooks}]

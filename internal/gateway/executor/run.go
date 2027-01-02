@@ -58,7 +58,8 @@ const (
 // The handler calls Request for onRequestHeaders, onRequestBody and
 // onRoute, BeginLeg through the Forwarder, Response for onResponse, Chunks
 // for the onChunk Policies of a stream, Log for onLog and Finish once every
-// stream is closed, and Release after every leg has ended.
+// stream is closed, or Withdraw for a request that leaves no trace, and Release
+// after every leg has ended.
 type Run struct {
 	cursor
 
@@ -243,9 +244,10 @@ func (r *Run) authRule() *filter.Response {
 // with 502 (RZ-RT-012 or the Filter's code), passed to
 // Exchange.ReplaceResponse, and the remaining Policies run on that
 // generated response, as they do on one that a Policy has decided to put in
-// the place of the response itself; a failure on a response that is already
-// generated is counted and never replaces it again. It returns the
-// replacement of a failure or a substitute, or nil.
+// the place of the response, by its answer or by itself; a failure on a
+// response that is already generated is counted and never replaces it again.
+// It returns what a failure, an answer or a substitute put in the place of the
+// response, the last one, or nil.
 func (r *Run) Response(ctx context.Context, kind ResponseKind) *filter.Response {
 	if r.chain == nil {
 		return nil
@@ -350,6 +352,29 @@ func hasPart(p *snapshot.Policy, kind ResponseKind) bool {
 // finished or the client went away; later calls do nothing.
 func (r *Run) Log(ctx context.Context) {
 	r.end(ctx, func(*snapshot.Policy) bool { return true })
+}
+
+// Withdraw is Log for an attempt of a message that is to leave no trace
+// (docs/architecture/07-multi-protocol.md "How a message ends"): what the Policies took
+// for it goes back (filter.Withdrawer), then they get their Finish. No Policy runs in
+// onLog, and nothing is invalidated.
+func (r *Run) Withdraw(ctx context.Context) {
+	if r.logged || r.chain == nil {
+		return
+	}
+	r.logged = true
+	for _, p := range r.chain.Policies {
+		w, ok := p.Filter.(filter.Withdrawer)
+		if !ok || p.Scope == phase.ScopeUpstream {
+			continue
+		}
+		if decided, skip := r.rs.When(p); !decided || skip {
+			continue
+		}
+		r.rs.Enter(p, phase.OnLog, nil)
+		r.e.withdraw(ctx, p, w, r.x)
+	}
+	r.finishRan(ctx, r.chain.Policies, true)
 }
 
 // end is Log for the onLog Policies that logs picks.

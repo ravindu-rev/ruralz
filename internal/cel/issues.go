@@ -88,6 +88,7 @@ func celIssues(se siteEnv, src string, iss *celgo.Issues) []expr.Issue {
 		}
 		is := issueAt(codeInvalid, se, src, line, col, msg, hint)
 		is.Declared = declared
+		is.Undeclared = strings.HasPrefix(msg, undeclaredPrefix)
 		out = append(out, is)
 	}
 	return out
@@ -116,10 +117,14 @@ func cutSuggestion(msg string) (rest, hint string) {
 	}
 }
 
+// undeclaredPrefix begins the message of cel-go about a name that the
+// environment does not declare.
+const undeclaredPrefix = "undeclared reference to '"
+
 // undeclaredVar returns the Ruralz variable an "undeclared reference"
 // message names.
 func undeclaredVar(msg string) (expr.Var, bool) {
-	rest, ok := strings.CutPrefix(msg, "undeclared reference to '")
+	rest, ok := strings.CutPrefix(msg, undeclaredPrefix)
 	if !ok {
 		return 0, false
 	}

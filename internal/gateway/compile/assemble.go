@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -56,9 +57,7 @@ func (b *build) compile(ctx context.Context) (diag.List, error) {
 		case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
 			return nil, err
 		default:
-			// upstream.Check passed every Upstream: a refusal left is
-			// reported at the Gateway, its message naming the Upstream.
-			if err := b.refuse(refusal{res: b.gwRes, path: specPath(), err: err}); err != nil {
+			if err := b.refuseUpstreams(err); err != nil {
 				return nil, err
 			}
 		}
@@ -85,30 +84,66 @@ func (b *build) compile(ctx context.Context) (diag.List, error) {
 	}
 	b.invalidators()
 	b.internalRequests()
-	b.listeners = b.compileListeners()
+	if b.listeners, err = b.compileListeners(); err != nil {
+		return nil, err
+	}
+	if b.eventSources, err = b.compileEventSources(); err != nil {
+		return nil, err
+	}
+	if b.digests, err = b.consumerDigests(); err != nil {
+		return nil, err
+	}
 	b.warnings = b.warningsOf()
 	b.upstreamConns = b.connectionsOf()
 	return nil, nil
+}
+
+// refuseUpstreams records err, which Manager.Compile returned although Manager.Check
+// passed every Upstream: a broker Upstream whose client takes no settings such as those of
+// the Revision (upstream.RefusedError), each at its resource. Any other refusal is reported
+// at the Gateway, its message naming the Upstream.
+func (b *build) refuseUpstreams(err error) error {
+	all := []error{err}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		all = joined.Unwrap()
+	}
+	for _, err := range all {
+		at := refusal{res: b.gwRes, path: specPath(), err: err}
+		var refused *upstream.RefusedError
+		if errors.As(err, &refused) {
+			if res, ok := b.b.Get(hub.ID{Kind: v1alpha1.KindUpstream, Name: refused.Upstream}); ok {
+				at.res, at.err = res, refused.Err
+			}
+		}
+		if err := b.refuse(at); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // sameFinding reports whether two findings read the same.
 func sameFinding(a, b diag.Diagnostic) bool { return bytes.Equal(a.AppendText(nil), b.AppendText(nil)) }
 
 // upstreamConfigs returns the configuration of every reached Upstream,
-// with its compiled hashKey, retryOn and failureWhen and its metric
-// handles, checked as the Upstream layer would compile it
-// (upstream.Check): for an ai Upstream that of each candidate of its models
-// (candidateConfigs). ok is false when it recorded a refusal, here or before
-// (compileModels), which leaves the Upstream set uncompiled.
+// with its compiled hashKey, retryOn, failureWhen and expressions of messaging and
+// its metric handles, checked as the Upstream layer would compile it
+// (upstream.Manager.Check): for an ai Upstream that of each candidate of its models
+// (candidateConfigs). It notes the Upstreams whose messages read the body of a request
+// (bodyReaders). ok is false when it recorded a refusal, here or before (compileModels),
+// which leaves the Upstream set uncompiled.
 func (b *build) upstreamConfigs() (cfgs []upstream.Config, ok bool, err error) {
 	ok = len(b.findings) == 0
+	b.bodyReaders = map[string]bool{}
 	for _, name := range b.upstreams {
 		res, _ := b.b.Get(hub.ID{Kind: v1alpha1.KindUpstream, Name: name})
 		u, isUp := hub.Object[v1alpha1.Upstream](res)
 		if !isUp || u == nil {
 			return nil, false, fmt.Errorf("compile: Upstream %q has no typed view", name)
 		}
-		cfg := upstream.Config{Upstream: u, Metrics: b.plan.Upstream(name)}
+		cfg := upstream.Config{
+			Upstream: u, Repeatable: b.repeatable(u, name), Metrics: b.plan.Upstream(name), Read: b.read[name], ReadOnly: b.readOnly[name],
+		}
 		compiled := true
 		program := func(place expr.PlaceID, src string, path diag.Path) expr.Program {
 			prg, iss := b.builder.Compile(expr.Site{Place: place}, src)
@@ -129,6 +164,11 @@ func (b *build) upstreamConfigs() (cfgs []upstream.Config, ok bool, err error) {
 		if cb := u.Spec.CircuitBreaker; cb != nil && cb.FailureWhen != "" {
 			cfg.FailureWhen = program(expr.PlaceFailureWhen, cb.FailureWhen, specPath("circuitBreaker", "failureWhen"))
 		}
+		if m := u.Spec.Messaging; m != nil {
+			cfg.Messaging = messagingOf(m, program)
+			cfg.Messaging.MaxBodyBytes = b.limits.MaxRequestBodyBytes
+			b.bodyReaders[name] = cfg.Messaging.ReadsBody()
+		}
 		if err != nil {
 			return nil, false, err
 		}
@@ -141,7 +181,7 @@ func (b *build) upstreamConfigs() (cfgs []upstream.Config, ok bool, err error) {
 			of = b.candidateConfigs(cfg)
 		}
 		for i := range of {
-			if cerr := upstream.Check(&of[i], b.secrets); cerr != nil {
+			if cerr := b.c.d.Upstreams.Check(&of[i], b.secrets); cerr != nil {
 				ok = false
 				if rerr := b.refuse(refusal{res: res, path: specPath(), err: cerr}); rerr != nil {
 					return nil, false, rerr
@@ -152,6 +192,30 @@ func (b *build) upstreamConfigs() (cfgs []upstream.Config, ok bool, err error) {
 		}
 	}
 	return cfgs, ok, nil
+}
+
+// messagingOf compiles the expressions of a broker Upstream with program, which takes the
+// place of one, its source and its path (docs/architecture/07-multi-protocol.md
+// "Publishing from HTTP").
+func messagingOf(m *v1alpha1.Messaging, program func(expr.PlaceID, string, diag.Path) expr.Program) *upstream.Messaging {
+	at := func(place expr.PlaceID, src string, fields ...string) expr.Program {
+		if src == "" {
+			return nil
+		}
+		return program(place, src, specPath(fields...))
+	}
+	out := &upstream.Messaging{
+		Topic:     at(expr.PlaceMessagingTopic, m.TopicExpression, "messaging", "topicExpression"),
+		Key:       at(expr.PlaceMessagingKey, m.Key, "messaging", "key"),
+		MessageID: at(expr.PlaceMessagingID, m.MessageID, "messaging", "messageId"),
+		Headers:   make(map[string]expr.Program, len(m.Headers)),
+	}
+	for _, name := range slices.Sorted(maps.Keys(m.Headers)) {
+		if prg := at(expr.PlaceMessagingHeaders, m.Headers[name], "messaging", "headers", name); prg != nil {
+			out.Headers[name] = prg
+		}
+	}
+	return out
 }
 
 // result assembles the compiled snapshot. Its Resources hold what the calls to
@@ -170,9 +234,10 @@ func (b *build) result() *Compiled {
 	res = append(res, b.opened.graphs...)
 	res = append(res, b.closers()...)
 	s := &snapshot.Snapshot{
-		Revision: b.v.Revision, Validated: b.v, Gateway: b.gateway, Listeners: b.listeners,
-		Routers: b.routers, Routes: b.routes, Documents: b.matchDocuments(), Consumers: b.consumers, Programs: b.builder.Build(),
-		Metrics: b.plan, LegChains: b.legChains, Legs: b.set, MirrorLegs: b.set,
+		Revision: b.v.Revision, Validated: b.v, Gateway: b.gateway, Listeners: b.listeners, EventSources: b.eventSources,
+		Routers: b.routers, Routes: b.routes, Documents: b.matchDocuments(), Consumers: b.consumers, ConsumerDigests: b.digests,
+		Programs: b.builder.Build(),
+		Metrics:  b.plan, LegChains: b.legChains, Legs: b.set, MirrorLegs: b.set, Letters: b.set,
 		StateStore: hs.Main, CacheStore: hs.Cache, Resources: res,
 		EngineMemoryBytes: b.engineUsage.MemoryBytes, EngineEntities: b.engineUsage.Entities,
 		PluginTimeout: b.pluginTimeout(),

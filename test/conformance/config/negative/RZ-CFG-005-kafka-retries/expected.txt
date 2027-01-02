@@ -1,0 +1,2 @@
+ruralz.yaml:24:14 error RZ-CFG-005 Upstream/orders spec.retries.backoff: retries.backoff has no use with protocol kafka, whose client knows itself when to send again (retries.attempts bounds how often it does)
+ruralz.yaml:25:13 error RZ-CFG-005 Upstream/orders spec.retries.budget: retries.budget has no use with protocol kafka, whose client sends again without asking the Node (retries.attempts bounds how often it does)

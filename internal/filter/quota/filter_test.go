@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
@@ -210,6 +211,67 @@ func TestDenialCacheLife(t *testing.T) {
 	o := fx.request(t, f, vars(acme, "GET", ""), served())
 	if !o.called || o.r.Outcome != filter.Continue {
 		t.Errorf("next window: outcome %+v, called %v; want an admission by script", o.r, o.called)
+	}
+}
+
+// farStore is a State Store whose calls take time, which pass lets go by on
+// the way to the server and again on the way back.
+type farStore struct {
+	statestore.Store
+	pass func()
+}
+
+func (s farStore) Consume(ctx context.Context, rb *statestore.RequestBudget, calls []*statestore.Call) int {
+	s.pass()
+	defer s.pass()
+	return s.Store.Consume(ctx, rb, calls)
+}
+
+// TestDenialEndsWithWindow covers a Node whose clock is off: the clock of the
+// State Store ends a window, so a cached denial and its Retry-After end with
+// that window, no later on a Node whose clock is behind and no earlier on one
+// whose clock is ahead. The time that a call takes ends it earlier, never
+// later.
+func TestDenialEndsWithWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		off, travel time.Duration
+	}{
+		{"on time", 0, 0},
+		{"behind", -30 * time.Second, 0},
+		{"ahead", 30 * time.Second, 0},
+		{"on time, far from the State Store", 0, 20 * time.Millisecond},
+		{"behind, far from the State Store", -30 * time.Second, 20 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			end := testStart().Add(hour)
+			server := clocktest.New(end.Add(-10 * time.Second))
+			clk := clocktest.New(server.Now().Add(tc.off))
+			fx := newNode(t, clk, newStore(t, clk, server))
+			pass := func(d time.Duration) {
+				server.Advance(d)
+				clk.Advance(d)
+			}
+			fx.store.Store = farStore{Store: fx.mem, pass: func() { pass(tc.travel) }}
+			f, _ := fx.build(t, "quota-daily", config("daily"))
+			acme := consumer("acme", windowQuota("daily", 1, hour))
+			ask := func() outcome { return fx.request(t, f, vars(acme, "GET", ""), served()) }
+			if o := ask(); o.r.Outcome != filter.Continue {
+				t.Fatalf("the first request: %+v, want an admission", o.r)
+			}
+			wantDenied(t, "script denial", ask(), 0, 10, 36)
+			wantDenied(t, "cached denial", ask(), 0, 10, 36)
+			pass(end.Add(-tc.travel - time.Millisecond).Sub(server.Now()))
+			o := ask()
+			if o.called {
+				t.Error("the cached denial called the script before the window ended")
+			}
+			wantDenied(t, "last cached denial", o, 0, 1, 36)
+			pass(end.Sub(server.Now()))
+			if o = ask(); !o.called || o.r.Outcome != filter.Continue {
+				t.Errorf("the first instant of the next window: outcome %+v, called %v; want an admission by script", o.r, o.called)
+			}
+		})
 	}
 }
 
@@ -492,6 +554,55 @@ func TestIncompleteQuota(t *testing.T) {
 			}
 			wantDecided(t, "decisions", m, map[string]uint64{"fail_open": 1})
 		})
+	}
+}
+
+// TestZeroLimit covers a quota of zero units, which validation takes: every
+// window of it is exhausted, so a request is denied by the script and then
+// from the denial cache, with the Retry-After of any other denial, under
+// either failureMode, and reserves nothing. Only a State Store that is away
+// applies failureMode to it, as to any other limit, and a limit above 0 in
+// its place admits at once.
+func TestZeroLimit(t *testing.T) {
+	const left = 14*86400 + 14*3600
+	for _, tc := range []struct {
+		name        string
+		quota       func(limit int64) v1alpha1.Quota
+		end, spread int64
+	}{
+		{"window", func(n int64) v1alpha1.Quota { return windowQuota("daily", n, hour) }, 3600, 36},
+		{"calendar month", func(n int64) v1alpha1.Quota { return monthQuota("daily", n) }, left, 60},
+	} {
+		for mode, result := range map[v1alpha1.FailureMode]string{v1alpha1.FailureModeOpen: "fail_open", v1alpha1.FailureModeClosed: "fail_closed"} {
+			t.Run(tc.name+" "+string(mode), func(t *testing.T) {
+				fx := newFixture(t)
+				f, m := fx.buildMode(t, "quota-daily", mode, config("daily"))
+				ask := func(name string, limit int64) outcome {
+					return fx.request(t, f, vars(consumer(name, tc.quota(limit)), "GET", ""), filter.Final{Code: "RZ-UP-001"})
+				}
+				o := ask("acme", 0)
+				if !o.called {
+					t.Error("the first request skipped the script")
+				}
+				wantDenied(t, "script denial", o, 0, tc.end, tc.spread)
+				if o = ask("acme", 0); o.called {
+					t.Error("a cached denial called the script")
+				}
+				wantDenied(t, "cached denial", o, 0, tc.end, tc.spread)
+				wantDecided(t, "denials", m, map[string]uint64{"deny": 2})
+				if len(fx.queue.writes) != 0 {
+					t.Errorf("%d refunds of nothing reserved", len(fx.queue.writes))
+				}
+				if o = ask("acme", 1); o.r.Outcome != filter.Continue {
+					t.Errorf("a limit of 1 in its place: %+v, want an admission", o.r)
+				}
+				fx.store.failWith(statestore.ErrFailed)
+				if o = ask("beta", 0); o.r.Outcome != filter.CannotDecide || o.code() != statestore.ErrFailed.Code() {
+					t.Errorf("with the State Store away: %+v, want undecided %s", o.r, statestore.ErrFailed.Code())
+				}
+				wantDecided(t, "decisions", m, map[string]uint64{"deny": 2, "allow": 1, result: 1})
+			})
+		}
 	}
 }
 

@@ -6,7 +6,6 @@ package logsink
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -35,9 +34,10 @@ func builtinCredentialHeaders() []string {
 }
 
 // sensitiveFragments mark a header name as sensitive in a logged header
-// map, as the /tap redaction does.
+// map, as the /tap redaction does. The last one is what a device of MQTT
+// calls itself: no credential, but no log shows it either.
 func sensitiveFragments() []string {
-	return []string{"token", "secret", "key", "password", "session", "auth"}
+	return []string{"token", "secret", "key", "password", "session", "auth", "ruralz-client-id"}
 }
 
 // credSet is an immutable set of credential header names, normalized to
@@ -156,8 +156,7 @@ func redactURLString(s string) string {
 // hasURLError reports whether err's tree holds a *url.Error, without
 // allocating. A panicking Unwrap (a typed-nil error such as
 // (*fs.PathError)(nil)) reports true, so freeze sends the value through
-// redactErrorText, which writes "<nil>" or a "!PANIC:" text as
-// slog.JSONHandler does.
+// redactErrorText, which writes "<nil>" or its panicText.
 func hasURLError(err error) (found bool) {
 	defer func() {
 		if recover() != nil {
@@ -190,8 +189,7 @@ func walkURLError(err error) bool {
 // its tree replaced by its redacted form. A *url.Error prints its URL with
 // %q, so a URL holding a quote, a backslash or a control byte appears
 // escaped; see redactURLError. A panicking Error method gives "<nil>" for
-// a nil receiver and a "!PANIC:" text otherwise, as slog.JSONHandler
-// writes.
+// a nil receiver, as slog.JSONHandler writes, and its panicText otherwise.
 func redactErrorText(err error) (text string) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -199,7 +197,7 @@ func redactErrorText(err error) (text string) {
 				text = "<nil>"
 				return
 			}
-			text = fmt.Sprintf("!PANIC: %v", r)
+			text = panicText(r)
 		}
 	}()
 	text = err.Error()

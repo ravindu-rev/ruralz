@@ -14,12 +14,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/websocket"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockgraph"
 	"github.com/ravindu-rev/ruralz/internal/testkit/wspeer"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -390,6 +393,65 @@ func TestSessionFault(t *testing.T) {
 	n.clk.Advance(time.Minute)
 }
 
+// faultyCounter is a counter that cannot count.
+type faultyCounter struct{}
+
+// Add implements emit.Counter.
+func (faultyCounter) Add(emit.Stripe, uint64) { goroutinetest.Panic() }
+
+// TestSessionFaultAside covers a fault in what a session does beside its operations: each of
+// its goroutines ends, and the Node holds nothing of it any more.
+func TestSessionFaultAside(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		// do brings the fault about, on a session with the subscription of s, and ends the
+		// session.
+		do func(n *served, clk *goroutinetest.Clock, ops operations, g *guest, s *socket)
+	}{
+		{"as it breaks the silence", func(n *served, clk *goroutinetest.Clock, _ operations, g *guest, s *socket) {
+			clk.BreakWait()
+			n.passes(usual)
+			g.hears(sayPing)
+			s.left()
+			g.ends(1011, "")
+		}},
+		{"as it lets go of its operations", func(_ *served, _ *goroutinetest.Clock, ops operations, g *guest, s *socket) {
+			ops.M.Operations.Results[emit.OperationCanceled] = faultyCounter{}
+			g.Bye(1000, "")
+			s.WantEnd()
+			g.ends(1000, "")
+		}},
+		{"behind the fault of an operation", func(n *served, _ *goroutinetest.Clock, ops operations, g *guest, s *socket) {
+			ops.M.Operations.Results[emit.OperationFailed] = faultyCounter{}
+			n.ups.answer = func(sent) reply { panic("a fault") }
+			g.tells(begins("a", me))
+			s.left()
+			g.ends(1011, "")
+			// The timer of the leg that has panicked runs until its deadline.
+			n.clk.Advance(time.Minute)
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var clk *goroutinetest.Clock
+			n := talks{clock: func(c clock.Clock) clock.Clock {
+				clk = goroutinetest.NewClock(c)
+				return clk
+			}}.open(t)
+			defer n.resting()()
+			ops := n.operations("/graphql")
+			g := n.meet()
+			s := g.subscribed("w")[0]
+			tt.do(n, clk, ops, g, s)
+			if got := n.logs.with("request handling panic recovered"); len(got) != 1 || !strings.Contains(got[0], goroutinetest.Place) || strings.Contains(got[0], goroutinetest.Value) {
+				t.Errorf("the log has %q, want one line of the fault with the stack of its goroutine", got)
+			}
+			if codes := n.node.Responses.Codes(); !slices.Equal(codes, []string{codeFault}) {
+				t.Errorf("codes counted = %v, want RZ-RT-025", codes)
+			}
+		})
+	}
+}
+
 // TestSubscribersShareNothing covers clients with the same subscription, on sessions and
 // over Server-Sent Events: each has a connection of its own at the service, opened with its
 // own credentials, gets the events of that alone, and ends for itself.
@@ -522,10 +584,9 @@ func TestSessionPersistedQueries(t *testing.T) {
 // own, and settles at its own end with how that was, on a session and over Server-Sent
 // Events.
 func TestSessionQuota(t *testing.T) {
-	const key = "the key of a partner"
 	quota := &charger{}
 	n := talks{
-		route: attached("keys", "calls"), docs: partner(key, 2),
+		route: attached("keys", "calls"), docs: partner(2),
 		replace: map[v1alpha1.PolicyType]filter.Factory{v1alpha1.PolicyTypeQuota: chargers{quota}},
 	}.open(t)
 	defer n.resting()()
@@ -537,7 +598,7 @@ func TestSessionQuota(t *testing.T) {
 		}
 	}
 	served := filter.Final{Status: http.StatusOK, Committed: true, UpstreamReached: true}
-	g := n.meet("X-Api-Key", key)
+	g := n.meet("X-Api-Key", partnerKey)
 	g.tells(begins("a", me))
 	g.hears(gets("a", mine), ended("a"))
 	settled("a query", served)
@@ -568,13 +629,13 @@ func TestSessionQuota(t *testing.T) {
 	answer := n.ups.answer
 	n.ups.answer = func(sent) reply { return reply{err: errors.New("reset")} }
 	g.tells(begins("a", me))
-	g.hears(denied("a", "RZ-UP-004", "Bad Gateway"))
-	settled("a query without an answer", filter.Final{Status: http.StatusBadGateway, Code: "RZ-UP-004", Committed: true, UpstreamReached: true})
+	g.hears(denied("a", "RZ-UP-007", "Bad Gateway"))
+	settled("a query without an answer", filter.Final{Status: http.StatusBadGateway, Code: "RZ-UP-007", Committed: true, UpstreamReached: true})
 	g.leaves()
 	settled("the session", filter.Final{Status: http.StatusSwitchingProtocols, Committed: true, UpstreamReached: true})
 
 	n.ups.answer = answer
-	c := n.follow("/graphql", watch, "X-Api-Key", key)
+	c := n.follow("/graphql", watch, "X-Api-Key", partnerKey)
 	p := n.provider()
 	c.began()
 	p.gives(news)

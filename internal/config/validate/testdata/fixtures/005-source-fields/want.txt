@@ -1,0 +1,11 @@
+ruralz.yaml:26:73 error RZ-CFG-005 Gateway/edge spec.eventSources[name=kafka-others].stream: stream of an event source applies to protocol nats only, and Upstream "k" has protocol kafka
+ruralz.yaml:26:89 error RZ-CFG-005 Gateway/edge spec.eventSources[name=kafka-others].maxInFlight: maxInFlight of an event source applies to protocol nats or mqtt only, and Upstream "k" has protocol kafka
+ruralz.yaml:27:81 error RZ-CFG-005 Gateway/edge spec.eventSources[name=kafka-nothing].maxFetchBytes: maxFetchBytes 0 of event source "kafka-nothing" is below 1 byte
+ruralz.yaml:29:96 error RZ-CFG-005 Gateway/edge spec.eventSources[name=nats-others].maxFetchBytes: maxFetchBytes of an event source applies to protocol kafka only, and Upstream "n" has protocol nats
+ruralz.yaml:30:7 error RZ-CFG-005 Gateway/edge spec.eventSources[name=nats-no-stream].stream: event source "nats-no-stream" reads from a nats Upstream and names no stream (set stream to the JetStream stream that holds the subjects)
+ruralz.yaml:31:60 error RZ-CFG-005 Gateway/edge spec.eventSources[name=nats-names].group: group "ruralz.orders" of event source "nats-names": the name of a durable consumer holds only ASCII letters, digits, - and _
+ruralz.yaml:31:83 error RZ-CFG-005 Gateway/edge spec.eventSources[name=nats-names].stream: stream "ORDERS.EU" of event source "nats-names": the name of a stream has no white space, no control character and none of . * > / \
+ruralz.yaml:33:72 error RZ-CFG-005 Gateway/edge spec.eventSources[name=mqtt-others].stream: stream of an event source applies to protocol nats only, and Upstream "m" has protocol mqtt
+ruralz.yaml:33:82 error RZ-CFG-005 Gateway/edge spec.eventSources[name=mqtt-others].start: start of an event source applies to protocol kafka or nats only, and Upstream "m" has protocol mqtt
+ruralz.yaml:33:107 error RZ-CFG-005 Gateway/edge spec.eventSources[name=mqtt-others].maxFetchBytes: maxFetchBytes of an event source applies to protocol kafka only, and Upstream "m" has protocol mqtt
+ruralz.yaml:34:60 error RZ-CFG-005 Gateway/edge spec.eventSources[name=mqtt-names].group: group "ruralz/orders" of event source "mqtt-names": the name of a shared subscription has no /, + and #

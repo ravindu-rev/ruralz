@@ -1,10 +1,10 @@
 # Copyright 2026 Revington
 # SPDX-License-Identifier: Apache-2.0
 #
-# ruralz-control.service: a Ruralz Control replica (ruralz-control) on a VM
-# with systemd, topology T5 (docs/operations/01-deployment-topologies.md,
-# "T5 and T6"). Needs systemd 247 or newer. Install from the linux
-# ruralz-control release archive:
+# ruralz-control.service: a Ruralz Control replica (ruralz-control), or a
+# regional relay, Planned (M4: Multi-region), on a VM with systemd, topology
+# T5 (docs/operations/01-deployment-topologies.md, "T5 and T6"). Needs
+# systemd 247 or newer. Install from the linux ruralz-control release archive:
 #
 #   /usr/local/bin/ruralz-control                the binary
 #   /etc/systemd/system/ruralz-control.service   this file
@@ -18,11 +18,14 @@
 # configuration and every file it names, so the service reads them.
 #
 # The first replica creates its Control Store when it first starts. A
-# replica that joins it, and a restore, fill the data directory before
-# that, as the service's user:
+# replica or a regional relay that joins it, and a restore, fill the data
+# directory before that, as the service's user:
 #
 #   install -d -o ruralz-control -g ruralz-control -m 0700 /var/lib/ruralz-control
 #   runuser -u ruralz-control -- ruralz control join --data-dir /var/lib/ruralz-control ...
+#
+# With the Control Store in PostgreSQL, Planned (M4: Multi-region), no replica
+# joins: each starts on an empty data directory.
 #
 # `systemctl reload ruralz-control` reads the process configuration again,
 # as a change of the file does by itself. `systemctl stop` sends SIGTERM: a

@@ -90,7 +90,7 @@ func TestOptionsStream(t *testing.T) {
 	n := h.firstServe("")
 	client := h.streamClient(t, n)
 	for path, want := range map[string]int{"/faulted": http.StatusTeapot, "/v2/": http.StatusUnauthorized} {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+n.r.lns[1].Addr().String()+path, nil)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+n.r.lns[PortStream].Addr().String()+path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

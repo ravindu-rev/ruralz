@@ -36,7 +36,8 @@ type Start struct {
 	Time time.Time
 	// Listener is the listener name.
 	Listener string
-	// Scheme is "http" or "https".
+	// Scheme is "http" or "https", and for a message the protocol that brought it
+	// (docs/architecture/07-multi-protocol.md "A message as a request").
 	Scheme string
 	// Path is the one normalized path (routematch.NormalizePath).
 	Path string
@@ -45,6 +46,12 @@ type Start struct {
 	Source filter.Source
 	// TLS is the connection's TLS state; nil on cleartext.
 	TLS *filter.ConnTLS
+	// Identity is who sends the request where that was known before it: the device that
+	// published a message, as it signed in when it connected
+	// (docs/architecture/07-multi-protocol.md "MQTT listeners"). It is recorded as
+	// filter.Exchange.SetIdentity does, before the Router reads the request. nil for a
+	// request that the Policies of its Route authenticate.
+	Identity *filter.Identity
 	// Stripe is the request's metric stripe.
 	Stripe emit.Stripe
 	// Limits are the pinned snapshot's effective limits.
@@ -55,6 +62,9 @@ type Start struct {
 	Internal func(ctx context.Context, q *filter.InternalRequest) (*filter.InternalResponse, error)
 	// Made marks an internal request itself (filter.Received.Internal).
 	Made bool
+	// Connect is the CONNECT of a device that signs in at an MQTT listener, which its
+	// one Policy judges (filter.Received.Connect); nil for a request.
+	Connect *filter.Connect
 	// StateClock marks the State Store round trips of the request's Policies,
 	// on its legs too; nil is the request's Timer.
 	StateClock emit.Excluder
@@ -113,6 +123,11 @@ type Request struct {
 	// (filter.Received.Upgrade), which credentials says came with some
 	// (filter.Received.Credentials).
 	uncached, upgrade, credentials bool
+	// page has the credentials that the script of a page sent with that handshake
+	// (filter.Received.PageCredentials).
+	page []string
+	// connect is the CONNECT of a device (filter.Received.Connect).
+	connect *filter.Connect
 
 	// The CEL activation and the views it points at.
 	vars    expr.Vars
@@ -149,7 +164,7 @@ type Request struct {
 	replies body.Account
 
 	// The request body, its beginning when that was read before the Route was
-	// known (ReadPrefix), whether PrepareBody or GateBody gated it for the
+	// known (ReadPrefix), whether PrepareBody, GateBody or LendBody gated it for the
 	// Policies, and its decoded view.
 	reqBody body.Request
 	prefix  *body.Prefix
@@ -215,15 +230,16 @@ var (
 
 // Begin starts x for r, whose Body and ContentLength PrepareBody reads
 // later. It builds the pre-route activation (request without body, source,
-// the Node's region, now), binds the buffer account and resets the
-// gateway-added timer. Until PrepareBody, the request body is empty.
+// the Node's region, now, and consumer and auth of a sender who is known
+// already), binds the buffer account and resets the gateway-added timer. Until
+// PrepareBody or LendBody, the request body is empty.
 func (x *Request) Begin(r *http.Request, s *Start) {
 	x.hreq = r
 	x.traceID = s.TraceID
 	hex.Encode(x.idHex[:], s.TraceID[:])
 	x.start, x.listener, x.path = s.Time, s.Listener, s.Path
 	x.src, x.tls, x.stripe, x.limits = s.Source, s.TLS, s.Stripe, s.Limits
-	x.internal, x.made = s.Internal, s.Made
+	x.internal, x.made, x.connect = s.Internal, s.Made, s.Connect
 	x.hdr = r.Header
 	x.authorized = len(x.hdr["Authorization"]) > 0
 	if x.hdr == nil {
@@ -247,6 +263,9 @@ func (x *Request) Begin(r *http.Request, s *Start) {
 	}
 	x.srcView = expr.Source{IP: s.Source.IP, Port: int(s.Source.Port), TLSVersion: tlsVersion(s.TLS)}
 	x.vars = expr.Vars{Request: &x.req, Source: &x.srcView, Region: x.pool.region, Now: s.Time.UTC()}
+	if s.Identity != nil {
+		_ = x.setIdentity(s.Identity) // The first one of a request never fails.
+	}
 	x.match = snapshot.MatchRequest{Host: r.Host, Path: s.Path, Method: r.Method, Header: x.hdr, Vars: &x.vars}
 	x.timer.Reset(s.Time)
 
@@ -306,8 +325,10 @@ func (x *Request) SetRoute(rt *snapshot.Route, params []expr.Param) {
 // SetUpgrade marks the request as the opening handshake of a WebSocket session
 // that its Route serves (filter.Received.Upgrade), after SetRoute and before the
 // first Phase, so what it says of the handshake's credentials is what the client sent.
-func (x *Request) SetUpgrade() {
-	x.upgrade = true
+// page has the credentials that came in the list of subprotocols, nil for none
+// (filter.Received.PageCredentials).
+func (x *Request) SetUpgrade(page []string) {
+	x.upgrade, x.page = true, page
 	x.credentials = x.authorized || len(x.hdr["Cookie"]) > 0 || len(x.tls.PeerCertificates()) > 0
 }
 
@@ -433,6 +454,22 @@ func (x *Request) GateBody(ctx context.Context, b []byte) error {
 	return x.strictJSON()
 }
 
+// LendBody makes b the request body in the place of PrepareBody: the value of a
+// message, which the caller has reserved and nobody ever changes, and which is read in
+// place (body.Request.Lend). It is whole in memory on every Route, so a leg can send it
+// again on each. The Policies of a Route that does not gate the body see no more of it
+// than of a streamed one. b over limits.maxRequestBodyBytes is filter.ErrTooLarge, which
+// body.Code maps with body.SideRequest, and b is held to strict JSON as in PrepareBody.
+func (x *Request) LendBody(b []byte) error {
+	x.invalidateRequestView()
+	x.gated = false
+	if err := x.reqBody.Lend(b, x.limits.MaxRequestBodyBytes, x.pool.budget, x.stripe); err != nil {
+		return err
+	}
+	x.gated = x.route != nil && x.route.Body.RequestGate
+	return x.strictJSON()
+}
+
 // FixBody has the request body stay what it is, a stream of messages: no Policy
 // puts a body of its own in its place.
 func (x *Request) FixBody() { x.fixed = true }
@@ -476,27 +513,44 @@ func (x *Request) SetFinal(f filter.Final, d time.Duration) {
 
 // received returns the client request as it arrived (filter.Received):
 // the Host it named, its raw query before any Policy rewrote it, its
-// declared body length, whether the Node made it for a Filter, whether the
-// protocol of its Route keeps it out of the Response Cache, whether it runs a
-// mutation of its Route, whether it carried Authorization, whether a Policy of its
-// Route reads the body of the client response (BodyNeeds.ResponseGate and
-// DocumentGate), and whether it is the handshake of a session, with credentials or
-// without (SetUpgrade).
+// declared body length, its version of HTTP, whether the Node made it for a
+// Filter, whether the protocol of its Route keeps it out of the Response Cache,
+// whether it runs a mutation of its Route, whether it carried Authorization,
+// whether a Policy of its Route reads the body of the client response
+// (BodyNeeds.ResponseGate and DocumentGate), whether it is the handshake of a
+// session, with credentials or without, and with those of a page (SetUpgrade), and
+// the CONNECT of a device (Start.Connect).
 func (x *Request) received() filter.Received {
 	r := x.hreq
 	if r == nil {
 		return filter.Received{}
 	}
 	out := filter.Received{
-		Authority: r.Host, ContentLength: r.ContentLength, Internal: x.made, Uncached: x.uncached, Authorized: x.authorized,
+		Authority: r.Host, ContentLength: r.ContentLength, Version: httpVersion(r),
+		Internal: x.made, Uncached: x.uncached, Authorized: x.authorized,
 		Mutates: x.route != nil && x.route.Mutates,
 		Whole:   x.route != nil && (x.route.Body.ResponseGate || x.route.Body.DocumentGate),
-		Upgrade: x.upgrade, Credentials: x.credentials,
+		Upgrade: x.upgrade, Credentials: x.credentials, PageCredentials: x.page,
+		Connect: x.connect,
 	}
 	if r.URL != nil {
 		out.RawQuery = r.URL.RawQuery
 	}
 	return out
+}
+
+// httpVersion names the version of HTTP by which r came.
+func httpVersion(r *http.Request) string {
+	switch {
+	case r.ProtoMajor == 3:
+		return "HTTP/3"
+	case r.ProtoMajor == 2:
+		return "HTTP/2"
+	case r.ProtoMinor == 0:
+		return "HTTP/1.0"
+	default:
+		return "HTTP/1.1"
+	}
 }
 
 // Exchange implements snapshot.RequestState: the client Filter view.
@@ -594,7 +648,7 @@ func (x *Request) requestPhase() bool {
 }
 
 // gatedRequest returns the gated request body (nil when empty); ok is
-// false when neither PrepareBody nor GateBody gated it.
+// false when none of PrepareBody, GateBody and LendBody gated it.
 func (x *Request) gatedRequest() (b []byte, ok bool) {
 	if !x.gated {
 		return nil, false
@@ -747,7 +801,7 @@ func (x *Request) reset() {
 	x.traceID, x.idHex = [16]byte{}, [32]byte{}
 	x.start, x.listener, x.path = time.Time{}, "", ""
 	x.hdr, x.src, x.tls, x.stripe, x.limits, x.hreq = nil, filter.Source{}, nil, 0, snapshot.Limits{}, nil
-	x.internal, x.made, x.uncached, x.upgrade, x.credentials = nil, false, false, false, false
+	x.internal, x.made, x.uncached, x.upgrade, x.credentials, x.page, x.connect = nil, false, false, false, false, nil, nil
 	x.route, x.budget, x.stateClock, x.callClock = nil, statestore.RequestBudget{}, nil, nil
 	x.vars, x.req, x.srcView, x.auth = expr.Vars{}, expr.Request{}, expr.Source{}, expr.Auth{}
 	x.respV, x.up = expr.Response{}, expr.Upstream{}

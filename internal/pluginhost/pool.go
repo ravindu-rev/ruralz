@@ -16,18 +16,24 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
 // poolKey identifies a pool: Policies with equal digest, configured state
 // (the rz_configure input, so a rotated secret configures a new pool) and
-// limits share one.
+// limits share one. A filter of the proxy-wasm ABI also works between
+// requests, in the name of its Policy, so its pool is that of one Policy and
+// one Plugin; and it takes its root ID at its start, so another one is another
+// pool.
 type poolKey struct {
 	digest  revision.Digest
 	config  [32]byte
 	pages   uint32
 	timeout time.Duration
+	// policy, plugin and rootID are "" for Plugin ABI v1.
+	policy, plugin, rootID string
 }
 
 // pool is one configuration's instances on this Node
@@ -87,8 +93,27 @@ type pool struct {
 	// holds is the pool's hold on its digest, under the Engine's mutex.
 	holds bool
 	// holders are the bindings of the Filters holding the pool, oldest
-	// first.
+	// first, and uses what each of their Policies has of it, by its name.
 	holders []*binding
+	uses    map[string]*poolUse
+
+	// pw is set for a pool of filters of the proxy-wasm ABI, whose calls take
+	// neither idle nor compute.
+	pw *pwPool
+}
+
+// poolUse is what one Policy has of a pool, which Policies of equal configuration
+// share.
+type poolUse struct {
+	// holds counts the Filters of the Policy that hold the pool, and build is the
+	// number of the last Build among them.
+	holds int
+	build int64
+	// busy counts the instances that serve a call of the Policy. Their peaks go with
+	// the Policy to the pool that takes the place of this one. A pool of filters, which
+	// has one Policy, counts for it.
+	busy  int
+	peaks peakTracker
 }
 
 // tokenBucket is a refill budget on the Node clock.
@@ -159,6 +184,19 @@ func (t *peakTracker) lastBusy(n int64) int {
 	return busy
 }
 
+// note records the counts of now for the peaks of the last minute, and returns
+// that time. Those of a pool of filters leave out the calls for which no request
+// waits, as it never grows for them. Callers hold p.mu.
+func (p *pool) note() time.Time {
+	computing := p.computing
+	if p.pw != nil {
+		computing -= p.pw.own
+	}
+	now := p.e.clk.Now()
+	p.peaks.note(now, computing, p.busy)
+	return now
+}
+
 // bounds returns the pool's current bounds: R follows the 1-minute peak
 // computing count.
 func (p *pool) bounds() poolBounds {
@@ -174,9 +212,9 @@ var (
 	errPoolClosed  = errors.New("the pool is closed")
 )
 
-// acquire takes a compute slot and an idle instance, waiting at most 1 ms
-// in all (RZ-PLG-005, RZ-PLG-004 after a refused fill).
-func (p *pool) acquire(ctx context.Context) (*instance, error) {
+// acquire takes a compute slot and an idle instance for a call of the Policy of
+// u, waiting at most 1 ms in all (RZ-PLG-005, RZ-PLG-004 after a refused fill).
+func (p *pool) acquire(ctx context.Context, u *poolUse) (*instance, error) {
 	var timer clock.Timer
 	defer func() {
 		if timer != nil {
@@ -216,13 +254,20 @@ func (p *pool) acquire(ctx context.Context) (*instance, error) {
 			return nil, ctx.Err()
 		}
 	}
-	p.mu.Lock()
-	p.busy++
-	p.computing++
-	p.peaks.note(p.e.clk.Now(), p.computing, p.busy)
-	p.mu.Unlock()
+	p.serves(inst, u)
 	p.wake()
 	return inst, nil
+}
+
+// serves counts a call of the Policy of u, which inst serves.
+func (p *pool) serves(inst *instance, u *poolUse) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.busy++
+	p.computing++
+	inst.use = u
+	u.busy++
+	u.peaks.note(p.note(), 0, u.busy)
 }
 
 // acquireError returns the acquire failure: RZ-PLG-004 when the last fill
@@ -242,14 +287,21 @@ func (p *pool) acquireError() error {
 	}
 }
 
+// served counts the end of the call that inst served.
+func (p *pool) served(inst *instance) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.busy--
+	p.computing--
+	inst.use.busy--
+	inst.use = nil
+}
+
 // release returns a healthy instance after its call: it is recycled after
 // recycleAfter calls.
 func (p *pool) release(ctx context.Context, inst *instance) {
 	inst.calls++
-	p.mu.Lock()
-	p.busy--
-	p.computing--
-	p.mu.Unlock()
+	p.served(inst)
 	p.compute <- struct{}{}
 	if inst.calls >= recycleAfter {
 		p.destroy(ctx, inst)
@@ -262,6 +314,10 @@ func (p *pool) release(ctx context.Context, inst *instance) {
 // rest makes inst idle, or destroys it in a pool that closed: closing takes
 // the mutex first, so it finds every instance that came to rest before.
 func (p *pool) rest(ctx context.Context, inst *instance) {
+	if p.pw != nil {
+		p.pwEnter(ctx, inst.pw)
+		return
+	}
 	p.mu.Lock()
 	closed := p.closed
 	if !closed {
@@ -276,29 +332,49 @@ func (p *pool) rest(ctx context.Context, inst *instance) {
 // discard destroys an instance after a fault or a call the request
 // ended, and schedules its refill, rate-limited after a fault.
 func (p *pool) discard(ctx context.Context, inst *instance, fault bool) {
-	p.mu.Lock()
-	p.busy--
-	p.computing--
-	p.mu.Unlock()
+	p.served(inst)
 	p.compute <- struct{}{}
 	p.destroy(ctx, inst)
 	if fault {
-		p.mu.Lock()
-		ok, wait := p.refill.take(p.e.clk.Now())
-		if !ok && p.refillWait == nil && !p.closed {
-			p.refillWait = p.e.clk.AfterFunc(wait, func() {
-				p.mu.Lock()
-				p.refillWait = nil
-				p.mu.Unlock()
-				p.wake()
-			})
-		}
-		p.mu.Unlock()
-		if !ok {
-			return
-		}
+		p.replaceFaulted()
+		return
 	}
 	p.wake()
+}
+
+// replaceFaulted has the pool manager replace an instance that a fault cost,
+// at once within the refill budget and else as soon as that allows it.
+func (p *pool) replaceFaulted() {
+	if p.mayRefill() {
+		p.wake()
+	}
+}
+
+// mayRefill takes the refill of one instance from the budget. When that has none, it is
+// false, and the pool wakes as soon as it has one.
+func (p *pool) mayRefill() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ok, wait := p.refill.take(p.e.clk.Now())
+	if !ok {
+		p.wakeAfter(wait)
+	}
+	return ok
+}
+
+// wakeAfter wakes the pool once d has passed. One that waits for its wake
+// already learns then from the pool manager what is left of d. Callers hold
+// p.mu.
+func (p *pool) wakeAfter(d time.Duration) {
+	if p.refillWait != nil || p.closed {
+		return
+	}
+	p.refillWait = p.e.clk.AfterFunc(d, func() {
+		p.mu.Lock()
+		p.refillWait = nil
+		p.mu.Unlock()
+		p.wake()
+	})
 }
 
 // destroy closes an instance and returns its reservation.
@@ -330,10 +406,10 @@ func (p *pool) park() bool {
 func (p *pool) unpark() {
 	<-p.compute
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.parked--
 	p.computing++
-	p.peaks.note(p.e.clk.Now(), p.computing, p.busy)
-	p.mu.Unlock()
+	p.note()
 }
 
 // wake queues the pool for the pool manager, once.
@@ -351,6 +427,37 @@ func (p *pool) wake() {
 // busy).
 func idleTarget(busy int) int { return max(1, ceilDiv(busy*idlePercent, 100)) }
 
+// wants returns how many instances the pool is to hold for what it serves.
+// Callers hold p.mu.
+func (p *pool) wants() int { return min(p.busy+idleTarget(p.busy), p.n) }
+
+// count counts one more instance and reserves its memory, up to share percent of
+// the Node cap, or does neither. Callers hold e.mu and p.mu since they looked at
+// what the pool lacks: so no worker of the pool manager ever finds an instance
+// counted that then gets no memory, and memory that comes free finds the pool
+// refused (refusedPools).
+func (p *pool) count(share int64) bool {
+	if !p.e.reserve(p.memBytes, share) {
+		return false
+	}
+	p.total++
+	return true
+}
+
+// lacks counts one more instance, for the caller to start, when the pool holds
+// fewer than it wants and the Node cap has room for one.
+func (p *pool) lacks() bool {
+	p.e.mu.Lock()
+	defer p.e.mu.Unlock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || p.total >= p.wants() {
+		return false
+	}
+	p.capRefused = !p.count(100)
+	return !p.capRefused
+}
+
 // fill creates instances until idle reaches its target, within N and the
 // Node cap; a fault refill takes the refill budget, and a failure marks
 // the pool degraded (RZ-PLG-008). It holds the digest, so a pool that
@@ -361,27 +468,13 @@ func (p *pool) fill(ctx context.Context) {
 		return
 	}
 	defer p.e.drop(ctx, p.d)
-	for {
-		p.mu.Lock()
-		if p.closed {
-			p.mu.Unlock()
-			return
-		}
-		want := min(p.busy+idleTarget(p.busy), p.n)
-		if p.total >= want {
-			p.mu.Unlock()
-			return
-		}
-		p.total++
-		p.mu.Unlock()
-		if !p.e.reserve(p.memBytes, false) {
-			p.mu.Lock()
-			p.total--
-			p.capRefused = true
-			p.mu.Unlock()
-			return
-		}
-		inst, err := p.newInstance(ctx)
+	if p.pw != nil {
+		p.pwTend(ctx)
+		p.pwFill(ctx)
+		return
+	}
+	for p.lacks() {
+		inst, err := p.startInstance(ctx)
 		if err != nil {
 			p.e.unreserve(p.memBytes)
 			p.mu.Lock()
@@ -395,7 +488,6 @@ func (p *pool) fill(ctx context.Context) {
 			return
 		}
 		p.mu.Lock()
-		p.capRefused = false
 		wasFailed := p.configFailed
 		p.configFailed = false
 		p.mu.Unlock()
@@ -420,9 +512,14 @@ func (p *pool) failed(ctx context.Context, err error) {
 			b.tel.failure(0, CodeBackground)
 		}
 	}
-	p.e.log.LogAttrs(ctx, slog.LevelWarn, "plugin instantiation failed",
-		slog.String(catalog.KeyPolicy, p.configurer().policy), slog.String(catalog.KeyCode, CodeBackground),
-		slog.String(catalog.KeyError, err.Error()))
+	level, attrs := slog.LevelWarn, []any{catalog.KeyPolicy, p.configurer().policy, catalog.KeyCode, CodeBackground}
+	if fault := faultlog.Of(err); fault != nil {
+		// Its value could hold a part of the config, such as a secret.
+		level, attrs = slog.LevelError, append(attrs, fault...)
+	} else {
+		attrs = append(attrs, catalog.KeyError, err.Error())
+	}
+	p.e.log.Log(ctx, level, "plugin instantiation failed", attrs...)
 	p.e.poolHealthChanged()
 }
 
@@ -435,26 +532,20 @@ func (p *pool) degraded() bool {
 	return failed || p.breaker.open()
 }
 
-// warm creates count instances now, before the snapshot publishes,
-// reserving within the swap headroom; it stops at the first instance the
-// cap refuses. A failure is returned as is: a config rejection
-// deterministic, a timeout transient.
-func (p *pool) warm(ctx context.Context, count int) (int, error) {
-	made := 0
-	for made < count {
+// warm creates instances now, before the snapshot publishes, until the pool
+// holds want of them, reserving within the swap headroom; it stops at the
+// first instance the cap refuses, and returns how many it made. A failure is
+// returned as is: a config rejection deterministic, a timeout transient.
+func (p *pool) warm(ctx context.Context, want int) (int, error) {
+	more := func() bool {
+		p.e.mu.Lock()
+		defer p.e.mu.Unlock()
 		p.mu.Lock()
-		if p.total >= p.n {
-			p.mu.Unlock()
-			break
-		}
-		p.total++
-		p.mu.Unlock()
-		if !p.e.reserve(p.memBytes, true) {
-			p.mu.Lock()
-			p.total--
-			p.mu.Unlock()
-			break
-		}
+		defer p.mu.Unlock()
+		return p.total < min(want, p.n) && p.count(100+swapHeadroom)
+	}
+	made := 0
+	for more() {
 		inst, err := p.newInstance(ctx)
 		if err != nil {
 			p.e.unreserve(p.memBytes)
@@ -463,28 +554,18 @@ func (p *pool) warm(ctx context.Context, count int) (int, error) {
 			p.mu.Unlock()
 			return made, err
 		}
-		p.idle <- inst
+		p.rest(ctx, inst)
 		made++
 	}
 	return made, nil
 }
 
-// trim closes idle instances down to max(1, busy): a pool a swap replaced
-// gives memory back to its successor while it serves pinned requests.
-func (p *pool) trim(ctx context.Context) {
-	for {
-		p.mu.Lock()
-		keep := max(1, p.busy)
-		p.mu.Unlock()
-		if !p.shrink(ctx, keep) {
-			return
-		}
-	}
-}
-
 // shrink closes one idle instance of a pool that holds more than keep; false
 // when it holds no more, or none is idle.
 func (p *pool) shrink(ctx context.Context, keep int) bool {
+	if p.pw != nil {
+		return p.pwShrink(ctx, keep)
+	}
 	p.mu.Lock()
 	more := p.total > keep
 	p.mu.Unlock()
@@ -501,7 +582,7 @@ func (p *pool) shrink(ctx context.Context, keep int) bool {
 }
 
 // closeInstances closes the pool: its idle instances now, a busy one when
-// its call returns.
+// its call returns, and one of a filter that starts at once.
 func (p *pool) closeInstances(ctx context.Context) {
 	p.mu.Lock()
 	p.closed = true
@@ -510,6 +591,11 @@ func (p *pool) closeInstances(ctx context.Context) {
 		p.refillWait = nil
 	}
 	p.mu.Unlock()
+	if p.pw != nil {
+		p.e.endStarts(p)
+		p.pwClose(ctx)
+		return
+	}
 	for {
 		select {
 		case inst := <-p.idle:
@@ -525,7 +611,8 @@ type callResult struct {
 	result int32
 	code   string
 	err    error
-	// resp is the generated response of RESPOND.
+	// resp is the generated response of RESPOND, and of a filter that answers
+	// the request.
 	resp *filter.Response
 }
 
@@ -541,7 +628,13 @@ func (p *pool) invoke(ctx context.Context, b *binding, x filter.Exchange, ph pha
 		b.tel.failure(s, CodeBreakerOpen)
 		return callResult{code: CodeBreakerOpen, err: errBreakerOpen}
 	}
-	inst, err := p.acquire(ctx)
+	inst, err := p.acquire(ctx, b.use)
+	over := err != nil
+	defer func() {
+		if !over { // A fault of the Node: the next call gets another instance.
+			p.discard(ctx, inst, false)
+		}
+	}()
 	b.tel.wait(s, p.e.clk.Since(t0))
 	if err != nil {
 		code := CodeNoInstance
@@ -555,6 +648,7 @@ func (p *pool) invoke(ctx context.Context, b *binding, x filter.Exchange, ph pha
 	}
 	fn := inst.phases[ph]
 	if fn == nil {
+		over = true
 		p.release(ctx, inst)
 		b.tel.failure(s, CodeInvalidResult)
 		return callResult{code: CodeInvalidResult, err: fmt.Errorf("the guest exports no %s", phaseExport(ph))}
@@ -576,6 +670,7 @@ func (p *pool) invoke(ctx context.Context, b *binding, x filter.Exchange, ph pha
 	if !o.discard {
 		p.breaker.record(o.fault, probe)
 	}
+	over = true
 	switch {
 	case o.fault || o.discard || inst.mod.IsClosed():
 		p.discard(ctx, inst, o.fault)

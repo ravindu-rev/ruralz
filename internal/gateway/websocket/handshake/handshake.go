@@ -94,10 +94,21 @@ func Accept(key string) string {
 func Tokens(h http.Header, name string) iter.Seq[string] {
 	return func(yield func(string) bool) {
 		for _, line := range h[name] {
-			for v := range strings.SplitSeq(line, ",") {
-				if v = strings.TrimSpace(v); v != "" && !yield(v) {
+			for v := range members(line) {
+				if !yield(v) {
 					return
 				}
+			}
+		}
+	}
+}
+
+// members returns the members of the comma-separated list in line, without the empty ones.
+func members(line string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for v := range strings.SplitSeq(line, ",") {
+			if v = strings.TrimSpace(v); v != "" && !yield(v) {
+				return
 			}
 		}
 	}

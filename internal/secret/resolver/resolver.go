@@ -58,6 +58,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -228,7 +229,7 @@ type Resolver struct {
 	// followed while Run runs.
 	groups map[groupKey]*remoteGroup
 	// followers are the follower goroutines; Run owns and waits for them.
-	followers sync.WaitGroup
+	followers goroutine.Group
 
 	active atomic.Pointer[store]
 	empty  *store
@@ -354,8 +355,17 @@ func (r *Resolver) Activate(s secret.Store) {
 			panic("resolver: Activate of a Store this Resolver did not resolve")
 		}
 	}
-	ctx := context.Background() // Activate has no caller context; used for logging only
+	r.adopt(context.Background(), st) // Activate has no caller context; used for logging only
+	select {
+	case r.kick <- struct{}{}:
+	default:
+	}
+}
+
+// adopt makes st current: the part of Activate under the lock.
+func (r *Resolver) adopt(ctx context.Context, st *store) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.settleLocked(ctx, st)
 	r.active.Store(st)
 	now := r.clock.Now()
@@ -369,11 +379,6 @@ func (r *Resolver) Activate(s secret.Store) {
 		}
 	}
 	r.syncDegradedLocked(st)
-	r.mu.Unlock()
-	select {
-	case r.kick <- struct{}{}:
-	default:
-	}
 }
 
 // settleLocked applies the pending values of st to the cells st shares
@@ -471,24 +476,23 @@ func (r *Resolver) recheckLocked(ctx context.Context, st *store, now time.Time) 
 // at once after each Activate, follows its remote secrets on goroutines it
 // owns, one per secret, and delivers changed values to watchers on its own
 // goroutine. When ctx is done it stops the followers, waits for them and
-// returns nil; its owner waits for it. Only one Run may be active at a
-// time (ErrRunning).
+// returns nil; its owner waits for it. A panic of a follower does the same
+// and then goes on in Run (docs/architecture/03-data-plane.md
+// "Goroutines"). Only one Run may be active at a time (ErrRunning).
 func (r *Resolver) Run(ctx context.Context) error {
 	if !r.running.CompareAndSwap(false, true) {
 		return ErrRunning
 	}
 	defer r.running.Store(false)
-	defer func() {
-		r.mu.Lock()
-		r.stopFollowersLocked()
-		r.mu.Unlock()
-		r.followers.Wait()
-	}()
+	defer r.followers.Wait()
+	defer r.stopFollowers()
 	t := r.clock.NewTimer(r.interval)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
+			return nil
+		case <-r.followers.Faulted():
 			return nil
 		case <-t.C():
 			r.cycle(ctx)
@@ -503,9 +507,7 @@ func (r *Resolver) Run(ctx context.Context) error {
 // lack and fans out values watchers have not seen.
 func (r *Resolver) cycle(ctx context.Context) {
 	st := r.poll(ctx)
-	r.mu.Lock()
-	r.followLocked(ctx)
-	r.mu.Unlock()
+	r.follow(ctx)
 	r.fanout(ctx, st)
 	if r.cycleHook != nil {
 		r.cycleHook()

@@ -1,0 +1,85 @@
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: a-first}
+spec:
+  match: {topic: "orders.{event}"}
+  eventSources: [orders]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: b-other-name}
+spec:
+  match: {topic: "orders.{what}"}
+  eventSources: [refunds, orders]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: c-rest}
+spec:
+  match: {topic: "orders.{event...}"}
+  eventSources: [orders]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: d-header}
+spec:
+  match: {topic: "orders.{event}", headers: [{name: x-region, exact: eu}]}
+  eventSources: [orders]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: e-other-source}
+spec:
+  match: {topic: "orders.{event}"}
+  eventSources: [stock]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: f-devices}
+spec:
+  match: {topic: "{level}"}
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: g-source-of-mqtt}
+spec:
+  match: {topic: "{level}"}
+  eventSources: [meters]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: h-one-listener}
+spec:
+  match: {topic: "{any}"}
+  listeners: [devices-tls]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: i-two-listeners}
+spec:
+  match: {topic: "{level}/state"}
+  listeners: [devices-tls, devices]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: j-every-listener}
+spec:
+  match: {topic: "{meter}/state"}
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: k-wrong-listener}
+spec:
+  match: {topic: "{meter}/state"}
+  listeners: [http]
+  upstreams: [{name: orders}]

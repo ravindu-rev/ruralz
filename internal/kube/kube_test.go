@@ -69,9 +69,9 @@ type apiServer struct {
 	writes      chan listScript
 }
 
-// listScript answers one list or write request: status with its Status body, a
-// redirect when it names a location, or body; neither leaves the request
-// without an answer until it ends.
+// listScript answers one list or write request: status with body, or with its
+// Status body without one, a redirect when it names a location, or body; none
+// leaves the request without an answer until it ends.
 type listScript struct {
 	status   int
 	location string
@@ -169,6 +169,9 @@ func (a *apiServer) answer(w http.ResponseWriter, r *http.Request, queue <-chan 
 		w.Header().Set("Location", s.location)
 	}
 	switch {
+	case s.status != 0 && s.body != "":
+		w.WriteHeader(s.status)
+		_, _ = io.WriteString(w, s.body)
 	case s.status != 0:
 		w.WriteHeader(s.status)
 		_, _ = io.WriteString(w, statusBody(s.status))

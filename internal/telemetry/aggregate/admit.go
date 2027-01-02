@@ -51,12 +51,17 @@ type normShape struct {
 	routes    []string
 	upstreams []string
 	policies  []emit.PolicyShape
+	// kinds holds the listeners of devices (Shape.DeviceListeners) and the event
+	// sources (Shape.EventSources); every other listener is a requestListener.
+	kinds map[string]listenerKind
 	// plugins are the Plugins the plugin Policies name, sorted, each once.
 	plugins []string
 	// cached holds the Routes with a cache Policy (Shape.CachedRoutes), gated
 	// those with a response body gate (Shape.GatedRoutes) and sessions those with
 	// GraphQL sessions (Shape.SessionRoutes).
 	cached, gated, sessions map[string]bool
+	// brokers are the Upstreams of message brokers (Shape.Brokers) by name.
+	brokers map[string]emit.BrokerShape
 	// mirrors are the Route mirrors (Shape.Mirrors), sorted by Route, then
 	// Upstream.
 	mirrors []emit.MirrorShape
@@ -67,29 +72,38 @@ type normShape struct {
 // Policy's codes, and rejects empty, reserved and duplicate names, a
 // plugin Policy without a Plugin and another one with it, a tool of a Policy
 // that is no MCP Server, a marked Route (cached, gated or with sessions) that is
-// not a Route and a mirror of a Route that is not a Route, so any permutation of a
-// Shape admits identically. A marked Route may repeat (a Route with cache Policies
-// at two scopes): it is marked once, as Policy codes are deduplicated. The tools
-// of a Policy keep their order, which their handles have.
+// not a Route, a listener of devices or an event source that is not a listener, an
+// event source that stands there twice, is one of devices too or has a protocol that
+// no broker speaks, a broker that is not an Upstream or stands there twice and a
+// mirror of a Route that is not a Route, so any permutation of a Shape admits
+// identically. A marked Route may repeat (a Route with cache Policies at two
+// scopes): it is marked once, as Policy codes are deduplicated. The tools of a
+// Policy keep their order, which their handles have.
 func normalize(s emit.Shape) (normShape, error) {
 	var n normShape
 	var err error
 	if n.listeners, err = sortedNames("listener", s.Listeners); err != nil {
 		return n, err
 	}
+	if n.kinds, err = listenerKinds(s, n.listeners); err != nil {
+		return n, err
+	}
 	if n.routes, err = sortedNames("Route", s.Routes); err != nil {
 		return n, err
 	}
-	if n.cached, err = markedRoutes("cached", s.CachedRoutes, n.routes); err != nil {
+	if n.cached, err = markedNames("cached", "Route", s.CachedRoutes, n.routes); err != nil {
 		return n, err
 	}
-	if n.gated, err = markedRoutes("gated", s.GatedRoutes, n.routes); err != nil {
+	if n.gated, err = markedNames("gated", "Route", s.GatedRoutes, n.routes); err != nil {
 		return n, err
 	}
-	if n.sessions, err = markedRoutes("session", s.SessionRoutes, n.routes); err != nil {
+	if n.sessions, err = markedNames("session", "Route", s.SessionRoutes, n.routes); err != nil {
 		return n, err
 	}
 	if n.upstreams, err = sortedNames("Upstream", s.Upstreams); err != nil {
+		return n, err
+	}
+	if n.brokers, err = brokersByName(s.Brokers, n.upstreams); err != nil {
 		return n, err
 	}
 	if n.mirrors, err = sortedMirrors(s.Mirrors, n.routes); err != nil {
@@ -146,13 +160,40 @@ func toolLabels(p emit.PolicyShape) ([]string, error) {
 	return out, nil
 }
 
-// markedRoutes returns the set of names, each one of routes (sorted); kind
-// is what they have in common.
-func markedRoutes(kind string, names, routes []string) (map[string]bool, error) {
+// listenerKinds returns the kind of each listener of devices and of each event source
+// of s by its name, each one of listeners (sorted).
+func listenerKinds(s emit.Shape, listeners []string) (map[string]listenerKind, error) {
+	devices, err := markedNames("device", "listener", s.DeviceListeners, listeners)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]listenerKind, len(devices)+len(s.EventSources))
+	for name := range devices {
+		out[name] = deviceListener
+	}
+	for _, e := range s.EventSources {
+		if _, ok := slices.BinarySearch(listeners, e.Name); !ok {
+			return nil, fmt.Errorf("%w: event source %q is not a listener", ErrShape, e.Name)
+		}
+		if _, ok := out[e.Name]; ok {
+			return nil, fmt.Errorf("%w: event source %q twice, or a listener of devices too", ErrShape, e.Name)
+		}
+		kind, ok := sourceKind(e.Protocol)
+		if !ok {
+			return nil, fmt.Errorf("%w: event source %q with the protocol %d", ErrShape, e.Name, e.Protocol)
+		}
+		out[e.Name] = kind
+	}
+	return out, nil
+}
+
+// markedNames returns the set of names, each one of all (sorted), which are the
+// names of every what; kind is what those of names have in common.
+func markedNames(kind, what string, names, all []string) (map[string]bool, error) {
 	set := make(map[string]bool, len(names))
 	for _, name := range names {
-		if _, ok := slices.BinarySearch(routes, name); !ok {
-			return nil, fmt.Errorf("%w: %s Route %q is not a Route", ErrShape, kind, name)
+		if _, ok := slices.BinarySearch(all, name); !ok {
+			return nil, fmt.Errorf("%w: %s %s %q is not a %s", ErrShape, kind, what, name, what)
 		}
 		set[name] = true
 	}
@@ -177,6 +218,40 @@ func (n *normShape) records(f *family, name string) bool {
 	default:
 		return true
 	}
+}
+
+// upstreamRecords reports whether the Upstream named name records family f: what comes
+// of a balancer, a health check or a hedge only one that is not of a message broker, the messages
+// without confirmation only one that is, those of its credentials only one whose
+// credentials the Node fetches, and every other one always.
+func (n *normShape) upstreamRecords(f *family, name string) bool {
+	b, broker := n.brokers[name]
+	switch f.cat.Name {
+	case catalog.UpstreamEjectionsTotal, catalog.UpstreamHealthyEndpoints, catalog.UpstreamProbesSkippedTotal, catalog.UpstreamHedgesTotal:
+		return !broker
+	case catalog.UpstreamUnconfirmedMessages:
+		return broker
+	case catalog.UpstreamSignInAgeSeconds, catalog.UpstreamRefreshFailuresTotal:
+		return b.Fetches
+	default:
+		return true
+	}
+}
+
+// brokersByName returns the Upstreams of message brokers by name, each one of upstreams
+// (sorted).
+func brokersByName(in []emit.BrokerShape, upstreams []string) (map[string]emit.BrokerShape, error) {
+	out := make(map[string]emit.BrokerShape, len(in))
+	for _, b := range in {
+		if _, ok := slices.BinarySearch(upstreams, b.Upstream); !ok {
+			return nil, fmt.Errorf("%w: broker Upstream %q is not an Upstream", ErrShape, b.Upstream)
+		}
+		if _, ok := out[b.Upstream]; ok {
+			return nil, fmt.Errorf("%w: duplicate broker Upstream %q", ErrShape, b.Upstream)
+		}
+		out[b.Upstream] = b
+	}
+	return out, nil
 }
 
 func sortedNames(kind string, in []string) ([]string, error) {
@@ -252,7 +327,14 @@ func (r *Registry) decide(n normShape) []unit {
 			if f.role != roleListener {
 				continue
 			}
-			u := unit{fam: f, kind: roleListener, res: l, keys: oneKey(l), fan: f.n, admitted: true}
+			kind := n.kinds[l]
+			u := unit{fam: f, kind: roleListener, res: l, keys: oneKey(l), fan: f.kinds[kind].n, admitted: true}
+			if u.fan == 0 {
+				continue
+			}
+			if f.byKind {
+				u.keys[0].kind = kind
+			}
 			u.series = u.fan * f.seriesPerSet()
 			b.revision += u.series
 			b.famSets[f.idx] += u.fan
@@ -292,7 +374,7 @@ func (r *Registry) decide(n normShape) []unit {
 	units = r.decideResources(b, units, roleRoute, n.routes, n.records, b.lim.StripedRoutes)
 	units = r.decideMirrors(b, units, n.mirrors)
 	units = r.decideCalls(b, units, &n.ai)
-	return r.decideResources(b, units, roleUpstream, n.upstreams, nil, b.lim.StripedUpstreams)
+	return r.decideResources(b, units, roleUpstream, n.upstreams, n.upstreamRecords, b.lim.StripedUpstreams)
 }
 
 // decideMirrors appends the units of the Route mirror families, one per
@@ -576,7 +658,7 @@ func (p *Plan) wire(u *unit, k int, hs handleSet) {
 	f := u.fam
 	switch u.kind {
 	case roleListener:
-		wireListener(p.listeners[u.res], f.cat.Name, hs)
+		wireListener(p.listeners[u.res], f.cat.Name, u.keys[k].kind, hs)
 	case roleRoute:
 		switch {
 		case f.perMirror():
@@ -646,7 +728,7 @@ func (p *Plan) AIModel(route, aimodel string) *emit.AIModelMetrics { return p.ai
 // AICredential implements emit.Plan: the handles of the credentials that the
 // Node fetches for the AIProvider provider. One the Shape does not name in
 // emit.AIShape.Credentials records nothing.
-func (p *Plan) AICredential(provider string) *emit.AICredentialMetrics {
+func (p *Plan) AICredential(provider string) *emit.CredentialMetrics {
 	return p.ai.credential(provider)
 }
 

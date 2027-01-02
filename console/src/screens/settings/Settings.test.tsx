@@ -1,12 +1,13 @@
 // Copyright 2026 Revington
 // SPDX-License-Identifier: Apache-2.0
 
-import { act, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
 import type { ControlStore, ReplicaHealth, Replicas } from "../../api/schema.gen";
 import { settleAfter } from "../../app/resource";
 import { inMinutes } from "../../test/browser";
-import { global, healthOf, replicaOf } from "../../test/data";
+import { global, healthOf, relayOf, replicaOf } from "../../test/data";
+import { clusterOf } from "../../test/fleet";
 import { dialogOf, factsOf, giveCode, openConsole, rowsOf, textOf } from "../../test/render";
 import { FakeServer, refuse } from "../../test/server";
 import { digestText } from "../../ui/Digest";
@@ -86,7 +87,7 @@ describe("the replicas", () => {
     const { user, server } = settings("replicas", "admin");
     server.on("replicas.list", () => ({ replicas: [] }));
     await user.click(await screen.findByRole("button", { name: "Details of control-b" }));
-    screen.getByText("This replica has just joined or left.");
+    screen.getByText("It has just joined or left.");
     expect(screen.queryByRole("button", { name: "Remove control-b" })).toBeNull();
   });
 
@@ -96,9 +97,14 @@ describe("the replicas", () => {
       token: "rzjoin1.abc",
       peer: "control-a.example:8092",
       expires: inMinutes(60),
+      role: "replica" as const,
     }));
-    await user.click(await screen.findByRole("button", { name: "Add a replica" }));
+    await user.click(await screen.findByRole("button", { name: "Add a replica or relay" }));
+    const form = await dialogOf("Add a replica or relay");
+    expect(form.queryByRole("group", { name: "Clusters that it serves" })).toBeNull();
+    await user.click(form.getByRole("button", { name: "Mint a token" }));
     const dialog = await dialogOf("Add a replica");
+    expect(server.inputs("replicas.create")).toMatchObject([{ body: { role: "replica" } }]);
     dialog.getByText("rzjoin1.abc");
     dialog.getByText(
       "ruralz control join --peer control-a.example:8092 --advertise HOST:8092 --join-token-file FILE",
@@ -112,10 +118,91 @@ describe("the replicas", () => {
   test("say why no token was minted", async () => {
     const { user, server } = settings("replicas", "admin");
     server.on("replicas.create", () => refuse(503, "RZ-CP-004", "no leader"));
-    await user.click(await screen.findByRole("button", { name: "Add a replica" }));
-    expect(textOf(await screen.findByRole("alert"))).toBe(
+    await user.click(await screen.findByRole("button", { name: "Add a replica or relay" }));
+    const dialog = await dialogOf("Add a replica or relay");
+    await user.click(dialog.getByRole("button", { name: "Mint a token" }));
+    expect(textOf(await dialog.findByRole("alert"))).toBe(
       "Minting a join token failed. No leader. RZ-CP-004, request r-1",
     );
+  });
+});
+
+describe("the regional relays", () => {
+  const health = healthOf(["a", "b", "c", relayOf("eu")]);
+
+  /** Opens the form that mints a join token, for a relay, in a deployment of some Clusters. */
+  async function relayForm(clusters = ["prod-eu", "prod-us", "shop-eu"]) {
+    const page = settings("replicas", "admin", health);
+    page.server.on("clusters.list", () => ({ clusters: clusters.map((name) => clusterOf(name)) }));
+    await page.user.click(await screen.findByRole("button", { name: "Add a replica or relay" }));
+    const form = await dialogOf("Add a replica or relay");
+    await page.user.selectOptions(form.getByLabelText("Role"), "relay");
+    await form.findByRole("group", { name: "Clusters that it serves" });
+    return { ...page, form };
+  }
+
+  test("join with a token that names their Clusters", async () => {
+    const { user, server, form } = await relayForm();
+    server.on("replicas.create", () => ({
+      token: "rzjoin1.def",
+      peer: "control-a.example:8092",
+      expires: inMinutes(60),
+      role: "relay" as const,
+      clusters: ["prod-eu", "shop-eu"],
+    }));
+    await user.click(form.getByLabelText("prod-eu"));
+    await user.click(form.getByLabelText("shop-eu"));
+    await user.click(form.getByRole("button", { name: "Mint a token" }));
+    const dialog = await dialogOf("Add a regional relay");
+    expect(server.inputs("replicas.create")).toMatchObject([
+      { body: { role: "relay", clusters: ["prod-eu", "shop-eu"] } },
+    ]);
+    dialog.getByText(/^This join token admits one regional relay of prod-eu and shop-eu, until/);
+    dialog.getByText(
+      "ruralz control join --peer control-a.example:8092 --advertise HOST:8091 --join-token-file FILE",
+    );
+  });
+
+  test("need a Cluster each, before anything is asked of Ruralz Control", async () => {
+    const { user, server, form } = await relayForm();
+    await user.click(form.getByRole("button", { name: "Mint a token" }));
+    form.getByText("Choose at least one Cluster.");
+    expect(server.inputs("replicas.create")).toEqual([]);
+  });
+
+  test("have at most as many Clusters as Ruralz Control takes", async () => {
+    const clusters = Array.from({ length: 101 }, (_, index) => `prod-${index}`);
+    const { user, server, form } = await relayForm(clusters);
+    for (const box of form.getAllByRole("checkbox")) {
+      fireEvent.click(box);
+    }
+    await user.click(form.getByRole("button", { name: "Mint a token" }));
+    form.getByText("Choose at most 100 Clusters.");
+    expect(server.inputs("replicas.create")).toEqual([]);
+  });
+
+  test("have details of their own for an admin", async () => {
+    const { user } = settings("replicas", "admin", health);
+    await user.click(await screen.findByRole("button", { name: "Details of relay-eu" }));
+    const facts = factsOf();
+    expect(facts["Address for its Nodes"]).toBe("relay-eu.example:8092");
+    expect(facts["Applied index"]).toBe("103");
+    expect(facts).not.toHaveProperty("Snapshot index");
+  });
+
+  test("are taken off with their typed server ID and a code", async () => {
+    const page = settings("replicas", "admin", health);
+    const { user, server } = page;
+    server.on("replicas.delete", () => undefined);
+    await user.click(await screen.findByRole("button", { name: "Remove relay-eu" }));
+    const dialog = await dialogOf("Remove a regional relay");
+    expect(textOf(dialog.getByText(/gets nothing more from this deployment/))).toMatch(
+      /^The relay at relay-eu\.example:8092 gets nothing more/,
+    );
+    await user.type(dialog.getByLabelText("Type relay-eu to confirm"), "relay-eu{Enter}");
+    await giveCode(page);
+    await screen.findByText("Removed regional relay relay-eu.");
+    expect(server.inputs("replicas.delete")).toMatchObject([{ path: { serverId: "relay-eu" } }]);
   });
 });
 
@@ -230,6 +317,22 @@ describe("the Control Store", () => {
       name: "Finalize the upgrade",
       description: "No replica runs the next release.",
     });
+  });
+
+  test("shows an admin what each relay reported apart from the replicas", async () => {
+    const { server } = settings("control-store", "admin");
+    server.on("control-store.get", () => ({
+      ...store,
+      relays: [
+        { serverId: "relay-eu", reported: true, binaryVersion: "0.2.0" },
+        { serverId: "relay-us", reported: false },
+      ],
+    }));
+    expect(rowsOf(await screen.findByRole("table", { name: "Regional relay reports" }))).toEqual([
+      ["relay-eu", "0.2.0"],
+      ["relay-us", "Not reported"],
+    ]);
+    expect(rowsOf(screen.getByRole("table", { name: "Replica reports" }))).toHaveLength(2);
   });
 
   test("names the conditions of a finalize that fail", async () => {

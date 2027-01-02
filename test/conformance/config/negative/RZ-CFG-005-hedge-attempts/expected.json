@@ -1,0 +1,28 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 22,
+    "column": 17,
+    "resource": {
+      "kind": "Upstream",
+      "name": "orders"
+    },
+    "path": [
+      "spec",
+      "retries",
+      "hedgeDelay"
+    ],
+    "message": "a hedge is one of the retries that retries.attempts allows, which is 0",
+    "hint": "raise attempts or remove hedgeDelay",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 21,
+        "column": 15,
+        "message": "attempts set in"
+      }
+    ]
+  }
+]

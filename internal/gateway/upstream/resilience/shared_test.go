@@ -182,7 +182,7 @@ func TestSharedLegRetryBudget(t *testing.T) {
 	}
 	for i, l := range legs {
 		want, attempts := ReasonRetry, 2
-		if i >= RetryBudgetMin {
+		if i >= DefaultBudgetMin {
 			want, attempts = ReasonBudget, 1
 		}
 		if r := l.Admit(); r != want || l.Attempts() != attempts {

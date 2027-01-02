@@ -97,7 +97,7 @@ func TestCachedFederation(t *testing.T) {
 	} {
 		say(tt.books, tt.loans)
 		if tt.down {
-			l.instead[mockgraph.Loans] = func(sent) reply { return reply{status: http.StatusServiceUnavailable} }
+			l.instead[mockgraph.Loans] = func(sent) reply { return reply{status: http.StatusInternalServerError} }
 		}
 		for range 2 {
 			if res := l.get(kept(tt.document)); res.Code != http.StatusOK || strings.Contains(res.Header().Get("Cache-Status"), "stored") {
@@ -244,7 +244,7 @@ func TestFederatedCachingFields(t *testing.T) {
 				}
 			}
 			if tt.down {
-				l.instead[mockgraph.Loans] = func(sent) reply { return reply{status: http.StatusServiceUnavailable} }
+				l.instead[mockgraph.Loans] = func(sent) reply { return reply{status: http.StatusInternalServerError} }
 			}
 			document, asks := `{ book(isbn: "1") { title rating } }`, "books loans"
 			if tt.alone {
@@ -316,7 +316,7 @@ func TestCachedFederationRechecked(t *testing.T) {
 
 			jobs := serve(tt.then, tt.after)
 			if tt.down {
-				l.instead[mockgraph.Books] = func(sent) reply { return reply{status: http.StatusServiceUnavailable} }
+				l.instead[mockgraph.Books] = func(sent) reply { return reply{status: http.StatusInternalServerError} }
 			}
 			l.staleHit(target, answers(1))
 			jobs.one(t, tt.result)

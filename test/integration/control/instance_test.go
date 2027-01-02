@@ -26,11 +26,15 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/control"
+	"github.com/ravindu-rev/ruralz/internal/control/regional"
+	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/postgres"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/gateway"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admin"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
+	"github.com/ravindu-rev/ruralz/internal/pluginhost"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/testkit/promtext"
 )
@@ -40,6 +44,14 @@ const operatorToken = "operator-token-0123456789"
 
 // logTail is how many lines of an instance's log a failed test prints.
 const logTail = 60
+
+// TestMain makes one Plugin engine before the instances of the tests, which share this
+// process. wazero sets its own version on first use, in a variable without a lock, so
+// the engines of two Nodes that start first would race. A ruralzd has one engine.
+func TestMain(m *testing.M) {
+	pluginhost.NewEngine(pluginhost.Options{})
+	os.Exit(m.Run())
+}
 
 // logBuffer is the standard output of an instance: its JSON log.
 type logBuffer struct {
@@ -61,9 +73,9 @@ func (l *logBuffer) String() string {
 	return l.b.String()
 }
 
-// replica is one Ruralz Control replica: what internal/control runs for
-// ruralz-control, with its own data directory, configuration file, ports
-// and network.
+// replica is one Ruralz Control replica, or one regional relay: what
+// internal/control runs for ruralz-control, with its own data directory,
+// configuration file, ports and network.
 type replica struct {
 	d    *deployment
 	name string
@@ -71,7 +83,11 @@ type replica struct {
 	// config is the configuration file, and env the RURALZ_* variables.
 	config string
 	env    map[string]string
-	// ports are the ports on 127.0.0.1 that stand for the replica's own.
+	// urlFile holds the connection string of the deployment's database, ""
+	// over Raft.
+	urlFile string
+	// ports are the ports on 127.0.0.1 that stand for the replica's own. A relay
+	// has PortStream and PortAdmin alone.
 	ports map[int]int
 	log   *logBuffer
 	link  *link
@@ -82,8 +98,8 @@ type replica struct {
 	exit chan int
 	// member is whether the replica was ever started, which it only is with a
 	// place in the membership, and running whether it serves: it was started,
-	// and neither stopped nor killed since. elected is whether raft made it
-	// the leader.
+	// and neither stopped nor killed since. elected is whether its Control
+	// Store made it the leader.
 	member           bool
 	running, elected atomic.Bool
 }
@@ -145,6 +161,16 @@ func (r *replica) start(t *testing.T) {
 				c.BinaryVersion = runs.version
 			}
 		},
+		Postgres: func(c *postgres.Config) {
+			c.Lease = leaseTime
+			c.Logger = slog.New(elections{Handler: c.Logger.Handler(), elected: &r.elected})
+		},
+		Relay: func(c *regional.StoreConfig) {
+			c.Dial = r.dial
+			if runs.version != "" {
+				c.BinaryVersion = runs.version
+			}
+		},
 		Stream:             r.d.tap.wrap(r),
 		Embedded:           true,
 		PasswordIterations: passwordIterations,
@@ -152,6 +178,7 @@ func (r *replica) start(t *testing.T) {
 		Dial:               r.dial,
 		Serving:            runs.serving,
 		Releases:           runs.releases,
+		ObjectVersions:     runs.objects,
 	}
 	if r.d.kubernetes != nil {
 		o.ServiceAccountDir = r.d.kubernetes.account
@@ -166,15 +193,20 @@ func (r *replica) start(t *testing.T) {
 // machine holds up for less stays.
 const electionTimeout = time.Second
 
+// leaseTime is how long the lease of a leader in a database lasts without a
+// renewal: a lost leader is replaced within it, and one that a busy machine
+// holds up for half of it stays.
+const leaseTime = 3 * time.Second
+
 // passwordIterations is the PBKDF2 cost of the suite's passwords. Every
 // deployment signs its people in, and under the race detector one hash of
 // the cost Ruralz Control asks of a password takes seconds.
 const passwordIterations = 1000
 
 // elections is the slog.Handler of a replica's Control Store. It notes when
-// the replica begins and ceases to lead as raft says so:
-// ruralz_control_leader_info tells it with the next page of /metrics, and
-// while the clock stands still there is none.
+// the replica begins and ceases to lead as raft says so, or the postgres
+// driver: ruralz_control_leader_info tells it with the next page of /metrics,
+// and while the clock stands still there is none.
 type elections struct {
 	slog.Handler
 	elected *atomic.Bool
@@ -183,9 +215,9 @@ type elections struct {
 // Handle passes a record on.
 func (h elections) Handle(ctx context.Context, r slog.Record) error {
 	switch r.Message {
-	case "entering leader state":
+	case "entering leader state", "leader services start":
 		h.elected.Store(true)
-	case "entering follower state", "entering candidate state":
+	case "entering follower state", "entering candidate state", "leader services stop":
 		h.elected.Store(false)
 	}
 	return h.Handler.Handle(ctx, r)
@@ -204,13 +236,19 @@ func (h elections) WithGroup(name string) slog.Handler {
 // ended waits for the end of the process, moving the clock meanwhile.
 func (r *replica) ended(t *testing.T) {
 	t.Helper()
+	r.endedWith(t, control.ExitOK)
+}
+
+// endedWith is ended for a process that ends with the exit code want.
+func (r *replica) endedWith(t *testing.T, want int) {
+	t.Helper()
 	if r.exit == nil {
 		return
 	}
 	code := waitExit(t, r.d.clk, "replica "+r.name, r.exit)
 	r.exit = nil
-	if code != control.ExitOK {
-		t.Errorf("replica %s ended with exit code %d, want %d", r.name, code, control.ExitOK)
+	if code != want {
+		t.Errorf("replica %s ended with exit code %d, want %d", r.name, code, want)
 	}
 }
 
@@ -277,6 +315,16 @@ func (r *replica) metrics() promtext.Set {
 func (r *replica) leads() bool {
 	v, err := r.metrics().Value(catalog.ControlLeaderInfo, nil)
 	return err == nil && v == 1
+}
+
+// id returns the server ID in the data directory.
+func (r *replica) id(t *testing.T) string {
+	t.Helper()
+	id, ok, err := replicadir.Dir{Root: r.dir}.ServerID()
+	if err != nil || !ok {
+		t.Fatalf("the data directory of %s names no server: %v", r.name, err)
+	}
+	return id
 }
 
 // node is one Node: what internal/gateway runs for ruralzd, with its own

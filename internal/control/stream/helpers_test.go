@@ -4,6 +4,7 @@
 package stream
 
 import (
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -28,6 +29,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/control/keys"
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
+	"github.com/ravindu-rev/ruralz/internal/control/regional"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/controlstoretest"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
@@ -140,7 +142,8 @@ type deployment struct {
 }
 
 // replica is one replica: its Control Store, its Control Stream service and
-// the 8091 server in front of it.
+// the 8091 server in front of it. A regional relay is one too, whose store is a
+// mirror and whose keys are nil.
 type replica struct {
 	d     *deployment
 	id    controlstore.ServerID
@@ -153,8 +156,9 @@ type replica struct {
 	reads *clocktest.Fake
 	s     *Service
 	logs  *logBuffer
-	// addr is the 8091 address.
-	addr string
+	// addr is the 8091 address, and names what its certificate says: a Cluster of a
+	// regional relay, "" for a replica.
+	addr, names string
 	// stop stops the service and its server.
 	stop func()
 }
@@ -164,6 +168,9 @@ type replicaStore struct {
 	*controlstoretest.Store
 	d  *deployment
 	id controlstore.ServerID
+	// mirror is the state of a regional relay, nil on a replica. Store holds the
+	// relay's content then.
+	mirror *controlstore.Mirror
 
 	mu        sync.Mutex
 	freshness controlstore.Freshness
@@ -184,8 +191,9 @@ type replicaStore struct {
 	said map[string]string
 	// stalled holds up the reads of a content until its channel closes.
 	stalled map[controlstore.Digest]chan struct{}
-	// before runs before each View when it is set.
-	before atomic.Pointer[func()]
+	// before runs before each View when it is set, and between before the next
+	// proposal, once.
+	before, between atomic.Pointer[func()]
 }
 
 // View reads the replica's state.
@@ -193,7 +201,27 @@ func (s *replicaStore) View(fn func(controlstore.View)) error {
 	if before := s.before.Load(); before != nil {
 		(*before)()
 	}
+	if s.mirror != nil {
+		s.mirror.View(fn)
+		return nil
+	}
 	return s.Store.View(fn)
+}
+
+// Changed returns a channel closed once the state changes.
+func (s *replicaStore) Changed() <-chan struct{} {
+	if s.mirror != nil {
+		return s.mirror.Changed()
+	}
+	return s.Store.Changed()
+}
+
+// peer returns who the replica is to the leader.
+func (s *replicaStore) peer() controlstore.PeerIdentity {
+	if s.mirror != nil {
+		return controlstore.PeerIdentity{Role: controlstore.RoleRelay, ServerID: s.id}
+	}
+	return controlstore.PeerIdentity{Role: controlstore.RoleReplica, ServerID: s.id}
 }
 
 // Content reads content.
@@ -331,6 +359,9 @@ func (s *replicaStore) MayServe(a controlstore.Assignment, nodeHasActive bool) b
 
 // Propose commits a proposal on every replica; only the leader may.
 func (s *replicaStore) Propose(ctx context.Context, p controlstore.Proposal) (controlstore.Result, error) {
+	if between := s.between.Swap(nil); between != nil {
+		(*between)()
+	}
 	s.d.mu.Lock()
 	defer s.d.mu.Unlock()
 	if s.d.leader == nil || s.d.leader.id != s.id {
@@ -369,18 +400,27 @@ func (s *replicaStore) SendStatus(ctx context.Context, kind string, payload json
 	if said != "" {
 		return json.RawMessage(said), nil
 	}
-	raw, err := leader.s.Status()[kind](ctx, controlstore.PeerIdentity{Role: controlstore.RoleReplica, ServerID: s.id}, payload)
+	raw, err := leader.s.Status()[kind].Answer(ctx, s.peer(), payload)
 	if err == nil && len(raw) > maxFrame {
 		return nil, fmt.Errorf("an answer to %s of %d bytes does not fit a frame", kind, len(raw))
 	}
 	return raw, err
 }
 
-// apply applies an entry to every replica that does not lag; d.mu is held.
+// apply applies an entry to every replica that does not lag, and feeds the
+// regional relays; d.mu is held.
 func (d *deployment) apply(ctx context.Context, from *replicaStore, p controlstore.Proposal) (controlstore.Result, error) {
 	var res controlstore.Result
 	var err error
+	defer func() {
+		for _, r := range d.replicas {
+			r.feed()
+		}
+	}()
 	for _, r := range d.replicas {
+		if r.store.mirror != nil {
+			continue
+		}
 		r.store.mu.Lock()
 		if r.store.lagging {
 			r.store.held = append(r.store.held, p)
@@ -394,6 +434,46 @@ func (d *deployment) apply(ctx context.Context, from *replicaStore, p controlsto
 		}
 	}
 	return res, err
+}
+
+// feed gives a regional relay the state of its Clusters as the first replica has
+// it, as the relay feed does. One that lags or is not on record keeps what it has. It
+// runs wherever an entry commits, which may be a goroutine of the service, so it ends
+// no test, and the fuzz targets, which have no relay, commit entries too.
+func (r *replica) feed() {
+	r.store.mu.Lock()
+	lagging := r.store.lagging
+	r.store.mu.Unlock()
+	if r.store.mirror == nil || lagging {
+		return
+	}
+	var items []controlstore.Item
+	var at controlstore.Position
+	var failed error
+	_ = r.d.replicas[0].store.Store.View(func(v controlstore.View) {
+		if _, ok := v.Relay(r.id); !ok {
+			return
+		}
+		sight, err := regional.Look(v, r.id, nil, nil)
+		if err != nil {
+			failed = err
+			return
+		}
+		at, items = v.Position(), append(items, controlstore.Item{Scope: sight.Clusters()})
+		sight.Whole(v, func(it controlstore.Item) {
+			it, ok, err := sight.Pass(it, "")
+			if ok {
+				items = append(items, it)
+			}
+			failed = cmp.Or(failed, err)
+		})
+	})
+	if failed == nil && items != nil {
+		_, failed = r.store.mirror.Load(at, items, false)
+	}
+	if failed != nil {
+		r.d.t.Errorf("feed relay %s: %v", r.id, failed)
+	}
 }
 
 // pass lets whole report intervals pass as they do: every replica reports
@@ -433,6 +513,7 @@ func (r *replica) catchUp() {
 	for _, p := range held {
 		_, _ = r.store.Store.Propose(context.Background(), p)
 	}
+	r.feed()
 }
 
 // commit commits ops as one entry, whoever leads.
@@ -464,6 +545,12 @@ func (d *deployment) remove(bucket, key string) {
 // options adjust a deployment.
 type options struct {
 	replicas int
+	// relays has the Clusters of each regional relay, which follow the replicas in
+	// deployment.replicas.
+	relays [][]string
+	// relayAccounts verifies service account tokens on the relays, nil as accounts
+	// does.
+	relayAccounts Accounts
 	// revocations are the replicas' feeds, one shared by all.
 	revocations fleet.Revocations
 	// accounts verifies service account tokens, nil none.
@@ -476,6 +563,17 @@ type options struct {
 	tracer Tracer
 	// bare leaves out the trust root, the anchor set and the Clusters.
 	bare bool
+	// version is the Control Store version, empty for one that has everything.
+	version string
+}
+
+// store returns the Control Store of a replica.
+func (o options) store(t testing.TB, clk *clocktest.Fake) *controlstoretest.Store {
+	t.Helper()
+	if o.version == "" {
+		return controlstoretest.New(clk)
+	}
+	return controlstoretest.NewAt(clk, must(controlstore.ParseVersion(o.version))(t))
 }
 
 // deploy starts a deployment whose first replica leads.
@@ -491,7 +589,7 @@ func deploy(t testing.TB, o options) *deployment {
 	}
 	for i := range max(o.replicas, 1) {
 		r := &replica{d: d, id: controlstore.ServerID(fmt.Sprintf("01JREPLICA%016d", i)), logs: &logBuffer{}}
-		r.store = &replicaStore{Store: controlstoretest.New(d.clk), d: d, id: r.id, freshness: controlstore.Fresh, sent: map[string]int{}, answered: map[string]int{}, read: map[controlstore.Digest]int{}}
+		r.store = &replicaStore{Store: o.store(t, d.clk), d: d, id: r.id, freshness: controlstore.Fresh, sent: map[string]int{}, answered: map[string]int{}, read: map[controlstore.Digest]int{}}
 		r.keys = must(keys.New(keys.Options{Store: r.store, KEK: d.kek, Clock: d.clk}))(t)
 		r.ca = pki.New(r.store, r.keys, d.clk, string(r.id))
 		d.replicas = append(d.replicas, r)
@@ -508,6 +606,9 @@ func deploy(t testing.TB, o options) *deployment {
 		d.anchor(d.root, testStart().Add(-time.Hour), testStart().Add(-time.Hour))
 		d.define(prod)
 		d.define(other)
+	}
+	for i, clusters := range o.relays {
+		d.relay(i, clusters)
 	}
 	d.leader = nil
 	for _, r := range d.replicas {
@@ -610,6 +711,46 @@ func (d *deployment) lead(r *replica) {
 	waitFor(d.t, "a leader", func() bool { return r.s.term.Load() != nil })
 }
 
+// relay adds the regional relay i of some Clusters to the deployment.
+func (d *deployment) relay(i int, clusters []string) {
+	d.t.Helper()
+	r := &replica{d: d, id: controlstore.ServerID(fmt.Sprintf("01JRE1AY%018d", i)), logs: &logBuffer{}}
+	r.store = &replicaStore{
+		Store: controlstoretest.New(d.clk), d: d, id: r.id, mirror: controlstore.NewMirror(controlstore.Known{}), freshness: controlstore.Fresh,
+		sent: map[string]int{}, answered: map[string]int{}, read: map[controlstore.Digest]int{},
+	}
+	r.ca = pki.New(r.store, nil, d.clk, string(r.id))
+	d.replicas = append(d.replicas, r)
+	d.enlist(r, clusters...)
+}
+
+// enlist puts a regional relay on record for some Clusters, whether it is or not.
+func (d *deployment) enlist(r *replica, clusters ...string) {
+	d.t.Helper()
+	d.put(controlstore.BucketRelays, string(r.id), controlstore.Relay{ServerID: r.id, Address: "relay.example:8091", Clusters: clusters, JoinedAt: d.clk.Now()})
+}
+
+// dismiss takes a regional relay off the record.
+func (d *deployment) dismiss(r *replica) {
+	d.t.Helper()
+	d.remove(controlstore.BucketRelays, string(r.id))
+}
+
+// certified returns an 8091 certificate of the replica for a CSR.
+func (r *replica) certified(csr []byte) []byte {
+	r.d.t.Helper()
+	if r.store.mirror == nil {
+		return must(r.ca.IssueServer(csr, "127.0.0.1"))(r.d.t)
+	}
+	var clusters []string
+	r.d.view(func(v controlstore.View) {
+		rec, _ := v.Relay(r.id)
+		clusters = rec.Clusters
+	})
+	r.names = clusters[0]
+	return must(r.d.replicas[0].ca.IssueRelayServer(csr, string(r.id), "127.0.0.1", clusters))(r.d.t)
+}
+
 // start starts the replica's service and its 8091 server.
 func (r *replica) start(o options) {
 	t, d := r.d.t, r.d
@@ -626,14 +767,20 @@ func (r *replica) start(o options) {
 		Store: r.store, CA: r.ca, Limits: func() Limits { return d.limits }, Clock: d.clk,
 		Logger: slog.New(slog.NewTextHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug})), Meter: r.meter,
 		Tracer: o.tracer, Revocations: o.revocations, Accounts: o.accounts, OnRetired: o.onRetired, Rand: func() float64 { return 1 },
+		Relay: r.store.mirror != nil,
 	}
-	if o.kept != nil {
-		so.Kept = o.kept(r)
+	if so.Relay && o.relayAccounts != nil {
+		so.Accounts = o.relayAccounts
 	}
 	r.s = must(New(so))(t)
+	if o.kept != nil {
+		if record := o.kept(r); record != nil {
+			r.s.Retire(*record)
+		}
+	}
 	key := newKey(t)
 	csr := must(x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, key))(t)
-	leaf := must(r.ca.IssueServer(csr, "127.0.0.1"))(t)
+	leaf := r.certified(csr)
 	ca := must(r.ca.CA(pki.KindServer))(t)
 	mux := http.NewServeMux()
 	mux.Handle(r.s.Handler())
@@ -788,6 +935,14 @@ func (d *deployment) record(id string) fleet.Node {
 	return n
 }
 
+// changed returns the index at which a Node's record changed last.
+func (d *deployment) changed(n *scripted) uint64 {
+	d.t.Helper()
+	var index uint64
+	d.view(func(v controlstore.View) { index = modified(v, fleet.BucketNodes, n.id.NodeID) })
+	return index
+}
+
 // series returns the value of one series of a replica, and whether it is
 // exported; labels are its values in catalog order.
 func (r *replica) series(name string, labels ...string) (float64, bool) {
@@ -858,12 +1013,15 @@ func newNodeID(t testing.TB) string {
 }
 
 // client returns a transport client of a replica; cert is nil for a Node
-// without a certificate.
+// without a certificate. It takes the certificate of any regional relay, as a Node
+// of a release before regional relays does, so that the relay itself answers.
 func (r *replica) client(cert *tls.Certificate) *controlstream.Client {
 	t := r.d.t
 	t.Helper()
 	ca := must(r.ca.CA(pki.KindServer))(t)
-	o := controlstream.ClientOptions{Address: r.addr, ServerCAs: func() []string { return []string{capin.Fingerprint(ca.Raw)} }, Clock: r.d.clk}
+	o := controlstream.ClientOptions{
+		Address: r.addr, ServerCAs: func() []string { return []string{capin.Fingerprint(ca.Raw)} }, Cluster: func() string { return r.names }, Clock: r.d.clk,
+	}
 	if cert != nil {
 		o.Certificate = func() (*tls.Certificate, error) { return cert, nil }
 	}

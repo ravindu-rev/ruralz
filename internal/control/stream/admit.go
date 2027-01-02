@@ -31,6 +31,13 @@ var errBehind = errors.New("this replica has not applied the enrollment yet")
 // errRetired reports a deployment that a retirement record names.
 var errRetired = errors.New("this deployment is retired")
 
+// errUnserved refuses a Node of a Cluster that a regional relay does not serve. The
+// relay knows nothing of it, so it neither takes the Node's identity from it nor
+// uses its token up: the Node asks again, at another address too.
+func errUnserved(cluster string) error {
+	return errcode.Errorf(controlstream.CodeNoLeader, "this regional relay does not serve Cluster %s", cluster)
+}
+
 // Admit applies the rule of every RPC of 8091 but Enroll
 // (docs/architecture/04-control-plane-and-gitops.md "Enrollment and
 // mTLS"): the connection's certificate is that of an enrolled Node, valid
@@ -39,9 +46,10 @@ var errRetired = errors.New("this deployment is retired")
 // Stream answers. RZ-CP-003 sends the Node to enroll again: its node.id or
 // serial is unknown, revoked, or of a Cluster that moved to another
 // Environment, or a restore refuses the certificate. RZ-CP-004 lets it try
-// again: the deployment is retired, or this replica may not have applied
-// the Node's enrollment yet. The certificate's expiry is the TLS server's
-// and controlstream.RequireUnexpired's to check, as a view has no clock.
+// again: the deployment is retired, this regional relay does not serve its
+// Cluster, or this replica may not have applied the Node's enrollment yet. The
+// certificate's expiry is the TLS server's and controlstream.RequireUnexpired's to
+// check, as a view has no clock.
 func Admit(v controlstore.View, p controlstream.Peer) (fleet.Node, error) {
 	gone, err := Retired(v)
 	if err != nil {
@@ -50,9 +58,12 @@ func Admit(v controlstore.View, p controlstream.Peer) (fleet.Node, error) {
 	if gone {
 		return fleet.Node{}, errcode.Wrap(controlstream.CodeNoLeader, errRetired)
 	}
+	if !v.Covers(p.Cluster) {
+		return fleet.Node{}, errUnserved(p.Cluster)
+	}
 	issued := pki.IssuedAt(p.Certificate)
 	unknown := func(what string) (fleet.Node, error) {
-		if issued.Add(clockSkew).After(newestEntry(v)) {
+		if issued.Add(clockSkew).After(v.NewestAudit()) {
 			return fleet.Node{}, errcode.Wrap(controlstream.CodeNoLeader, errBehind)
 		}
 		return fleet.Node{}, errcode.Errorf(controlstream.CodeIdentity, "%s", what)
@@ -240,18 +251,4 @@ func names(v controlstore.View, rec signed.RetirementRecord) (bool, error) {
 		return false, err
 	}
 	return pki.Fingerprint(ca) == rec.ServerCAFingerprint, nil
-}
-
-// newestEntry returns when the newest audit entry committed that this
-// replica applied, zero before any. Each enrollment and renewal commits
-// one, so a replica that lacks a Node or its serial, and knows an entry
-// later than the certificate, will never have it.
-func newestEntry(v controlstore.View) time.Time {
-	if es := v.AuditEntries(); len(es) > 0 {
-		return es[len(es)-1].At
-	}
-	if segs := v.AuditSegments(); len(segs) > 0 {
-		return segs[len(segs)-1].LastAt
-	}
-	return time.Time{}
 }

@@ -1,0 +1,1 @@
+ruralz.yaml:12:23 error RZ-CFG-005 Gateway/edge spec.listeners[name=devices].mqtt.maxKeepAlive: listener "devices" has an mqtt.maxKeepAlive of 24h0m0s, and a keep alive of MQTT is a number of whole seconds, here from 1s to 65535s

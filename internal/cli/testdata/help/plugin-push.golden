@@ -13,6 +13,10 @@ the plugins policy of the trust policy file before it uploads anything. The
 tag names the artifact once its signature is uploaded. Prints
 REFERENCE@sha256:<digest>.
 
+For a filter of the proxy-wasm ABI the ArtifactConfig has the rootId of the
+project too, and a line on standard error names it, since the Plugin that
+names the artifact in a Bundle needs the same rootId.
+
 Arguments:
   REFERENCE  The repository and tag to publish to
   DIR        The Plugin project (default .)

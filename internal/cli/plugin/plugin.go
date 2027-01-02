@@ -9,21 +9,23 @@
 // # Projects
 //
 // A Plugin project is a directory with plugin.yaml, format
-// ruralz.plugin-project.v1: the Plugin's name, its PDK language, go, rust
-// or typescript, and its spec without the image (abi, phases, capabilities,
-// configSchema, limits). init writes one from the language's scaffold,
-// pinning the PDK version this CLI ships with. build compiles it, with the
-// tinygo on PATH for Go (wasip1, c-shared), the cargo on PATH for Rust
-// (wasm32-unknown-unknown) or the node on PATH for TypeScript (package
-// typescript), into build/<name>.wasm, then checks the module as a Node's
-// activation does (pluginhost.CheckModule) and prints the Phases it exports
-// and the Capabilities its imports request (pluginhost.Inspect). test builds
+// ruralz.plugin-project.v1: the Plugin's name, its PDK language, go, rust,
+// typescript or csharp, and its spec without the image (abi, phases,
+// capabilities, configSchema, limits, and the rootId of a filter). init writes
+// one from the language's scaffold, pinning the PDK version this CLI ships
+// with. build compiles it, with the tinygo on PATH for Go (wasip1, c-shared),
+// the cargo on PATH for Rust (wasm32-unknown-unknown), the node on PATH for
+// TypeScript (package typescript) or the dotnet on PATH for C# (package
+// csharp), into build/<name>.wasm, then checks the module as a Node's activation does
+// (pluginhost.CheckModule) and prints the Phases it exports and the
+// Capabilities its imports request (pluginhost.Inspect). test builds
 // and runs the project's tests/*.yaml cases on the in-process harness
 // (cases.go). push builds, signs and publishes the module (push.go);
 // inspect reads a published one (inspect.go).
 //
-// The commands take the languages this build serves (Options.Serves):
-// another one is Planned.
+// The commands take the languages and the ABIs this build serves
+// (Options.Serves): another one is Planned. A project of the proxy-wasm ABI is a
+// filter (proxywasm.go).
 package plugin
 
 import (
@@ -40,10 +42,12 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"text/template"
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/plugin/csharp"
 	"github.com/ravindu-rev/ruralz/internal/cli/plugin/typescript"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
@@ -56,7 +60,7 @@ import (
 // tag sdk/go/<GoPDKVersion>, the ruralz-pdk crate's version and that of the
 // npm package @ruralz/pdk, held equal to sdk/go/pdk.Version,
 // sdk/rust/Cargo.toml and sdk/typescript/package.json by the package's
-// tests.
+// tests. Package csharp holds those of the C# PDK.
 const (
 	GoPDKVersion         = "v1.0.0"
 	RustPDKVersion       = "1.0.0"
@@ -96,7 +100,7 @@ type Options struct {
 	// delivers; nil is milestone.Current().Serves.
 	Serves func(milestone.Item) bool
 	// Compile replaces the toolchain run of build, test and push, building
-	// p's module; nil runs tinygo, cargo or node. Tests set it.
+	// p's module; nil runs tinygo, cargo, go, node or dotnet. Tests set it.
 	Compile func(ctx context.Context, sio command.IO, p *Project) ([]byte, error)
 	// Registry is the base of every registry connection, its root CAs and
 	// transport; the credentials and user agent come from the command.
@@ -141,7 +145,7 @@ func Specs(o Options) []command.Spec {
 			New:  func() command.Command { return &initCommand{opts: o} },
 		},
 		{
-			Path: []string{"plugin", "build"}, Summary: "Compile to WASM, derive Capabilities, generate shims", Help: buildHelp(o),
+			Path: []string{"plugin", "build"}, Summary: "Compile to WASM, derive Capabilities, generate shims", Help: buildHelp(o) + o.filterHelp(buildFilterHelp),
 			Args: []command.Arg{{Name: "DIR", Usage: "The Plugin project (default .)", Optional: true, Complete: command.CompleteFile}},
 			New:  func() command.Command { return &buildCommand{opts: o} },
 		},
@@ -151,7 +155,7 @@ func Specs(o Options) []command.Spec {
 			New:  func() command.Command { return &testCommand{opts: o} },
 		},
 		{
-			Path: []string{"plugin", "push"}, Summary: "Publish to OCI and sign", Help: pushHelp,
+			Path: []string{"plugin", "push"}, Summary: "Publish to OCI and sign", Help: pushHelp + o.filterHelp(pushFilterHelp),
 			Args: []command.Arg{
 				{Name: "REFERENCE", Usage: "The repository and tag to publish to"},
 				{Name: "DIR", Usage: "The Plugin project (default .)", Optional: true, Complete: command.CompleteFile},
@@ -159,7 +163,7 @@ func Specs(o Options) []command.Spec {
 			New: func() command.Command { return &pushCommand{opts: o} },
 		},
 		{
-			Path: []string{"plugin", "inspect"}, Summary: "ABI, Phases, Capabilities, digest, signatures", Help: inspectHelp,
+			Path: []string{"plugin", "inspect"}, Summary: "ABI, Phases, Capabilities, digest, signatures", Help: inspectHelp + o.filterHelp(inspectFilterHelp),
 			Args: []command.Arg{{Name: "REFERENCE", Usage: "The Plugin artifact, by tag or digest"}},
 			New:  func() command.Command { return &inspectCommand{opts: o} },
 		},
@@ -189,14 +193,17 @@ type initCommand struct {
 // Flags binds --language.
 func (c *initCommand) Flags(f *command.Flags) {
 	usage := "The PDK language: " + c.opts.served()
-	var later []string
+	var notes []string
 	for _, l := range languages() {
-		if !c.opts.servesItem(l.planned) {
-			later = append(later, l.name+" "+l.planned.Tag())
+		switch {
+		case !c.opts.servesItem(l.planned):
+			notes = append(notes, l.name+" "+l.planned.Tag())
+		case l.notice != "":
+			notes = append(notes, l.name+" is experimental")
 		}
 	}
-	if len(later) > 0 {
-		usage += " (" + strings.Join(later, ", ") + ")"
+	if len(notes) > 0 {
+		usage += " (" + strings.Join(notes, ", ") + ")"
 	}
 	f.String(&c.language, "language", "LANGUAGE", "", usage, command.CompleteNone)
 }
@@ -221,23 +228,31 @@ func (c *initCommand) Run(_ context.Context, sio command.IO, args []string) erro
 	default:
 		return command.Usagef("--language must be %s", c.opts.served())
 	}
-	if entries, err := os.ReadDir(name); err == nil && len(entries) > 0 {
+	entries, err := os.ReadDir(name)
+	switch {
+	case err != nil && !errors.Is(err, fs.ErrNotExist): // It may hold files that init must not replace.
+		return command.NoResultf("ruralz plugin init: %w", err)
+	case len(entries) > 0:
 		return command.NoResultf("%s exists and is not empty", name)
 	}
 	data := map[string]string{
 		"Name": name, "GoPDKVersion": GoPDKVersion, "GoPDKSum": goPDKSum, "GoPDKModSum": goPDKModSum,
 		"RustPDKVersion": RustPDKVersion, "RustToolchain": rustToolchain,
 		"TypeScriptPDKVersion": TypeScriptPDKVersion, "EsbuildVersion": esbuildVersion, "TypeScriptVersion": typescriptVersion,
+		"CSharpPDKVersion": csharp.Version, "CSharpPDKContentHash": csharp.ContentHash, "DotNetSDKVersion": csharp.SDKVersion,
 	}
 	root := path.Join("scaffold", c.language)
 	var written []string
-	err := fs.WalkDir(scaffolds, root, func(p string, d fs.DirEntry, err error) error {
+	err = fs.WalkDir(scaffolds, root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
 		rel := strings.TrimSuffix(strings.TrimPrefix(p, root+"/"), ".tmpl")
-		if rel == "gitignore" {
+		switch rel {
+		case "gitignore":
 			rel = ".gitignore"
+		case "project.csproj":
+			rel = name + ".csproj"
 		}
 		text, err := scaffolds.ReadFile(p)
 		if err != nil {
@@ -267,11 +282,22 @@ func (c *initCommand) Run(_ context.Context, sio command.IO, args []string) erro
 	for _, w := range written {
 		_, _ = fmt.Fprintf(sio.Stdout, "created %s\n", filepath.ToSlash(w))
 	}
+	noteExperiment(sio, c.language)
 	return nil
 }
 
 // buildHelp returns the paragraph of ruralz plugin build --help.
 func buildHelp(o Options) string {
+	if ok, _ := o.serves(LanguageCSharp); ok {
+		return `Compiles the Plugin project DIR into DIR/build/<name>.wasm, with the tinygo
+on PATH for Go, the cargo on PATH for Rust, the node on PATH for TypeScript,
+whose packages it installs when some are missing, or the dotnet on PATH and
+the WASI SDK of WASI_SDK_PATH for C#, which is experimental and does not
+build on macOS. Then it checks the module as a Node's activation does: its
+structure, Phase exports equal to phases and imports within capabilities.
+Prints the module's digest, the Phases it exports and the Capabilities its
+imports request; exits 1 when the compile or the check fails.`
+	}
 	if ok, _ := o.serves(LanguageTypeScript); ok {
 		return `Compiles the Plugin project DIR into DIR/build/<name>.wasm, with the tinygo
 on PATH for Go, the cargo on PATH for Rust or the node on PATH for
@@ -308,14 +334,22 @@ func (c *buildCommand) Run(ctx context.Context, sio command.IO, args []string) e
 	if err != nil {
 		return err
 	}
+	filter := b.info.ABI == v1alpha1.PluginABIProxyWasm
 	if c.output == "json" {
-		return command.WriteJSON(sio.Stdout, map[string]any{
+		out := map[string]any{
 			"module": filepath.ToSlash(p.ModulePath()), "digest": b.digest, "size": len(b.module),
 			"phases": b.info.Phases, "capabilities": b.info.Capabilities,
-		})
+		}
+		if filter {
+			out["abi"], out["abiVersion"], out["unserved"] = b.info.ABI, b.info.FilterVersion, b.info.Unserved
+		}
+		return command.WriteJSON(sio.Stdout, out)
 	}
-	_, _ = fmt.Fprintf(sio.Stdout, "%s: %d bytes, %s\nphases: %s\ncapabilities: %s\n", filepath.ToSlash(p.ModulePath()), len(b.module), b.digest,
-		join(b.info.Phases), join(b.info.Capabilities))
+	_, _ = fmt.Fprintf(sio.Stdout, "%s: %d bytes, %s\n", filepath.ToSlash(p.ModulePath()), len(b.module), b.digest)
+	if filter {
+		_, _ = fmt.Fprintf(sio.Stdout, "abi: %s %s\n", b.info.ABI, b.info.FilterVersion)
+	}
+	_, _ = fmt.Fprintf(sio.Stdout, "phases: %s\ncapabilities: %s\n", join(b.info.Phases), join(b.info.Capabilities))
 	return nil
 }
 
@@ -339,14 +373,24 @@ type built struct {
 }
 
 // build compiles p and checks its module as a Node's activation does,
-// writing it to p.ModulePath(). A compile that fails, and a module the
-// check refuses, print why and exit 1; a missing toolchain exits 2.
+// writing it to p.ModulePath(), and the script of a TypeScript Plugin beside
+// it. A compile that fails, and a module the check refuses, print why and
+// exit 1; a missing toolchain exits 2.
 func build(ctx context.Context, sio command.IO, o Options, p *Project) (built, error) {
-	compile := o.Compile
-	if compile == nil {
-		compile = runToolchain
+	var module, script []byte
+	var err error
+	switch {
+	case p.Module != "":
+		module, err = readModule(p)
+	case o.Compile != nil:
+		module, err = o.Compile(ctx, sio, p)
+	case p.Language == LanguageTypeScript:
+		var out typescript.Output
+		out, err = typescript.Build(ctx, typescript.Project{Dir: p.Dir, Capabilities: p.Spec.Capabilities, Stderr: sio.Stderr})
+		module, script = out.Module, out.Script
+	default:
+		module, err = runToolchain(ctx, sio, p)
 	}
-	module, err := compile(ctx, sio, p)
 	if err != nil {
 		var exit *command.ExitError
 		if errors.As(err, &exit) {
@@ -355,11 +399,14 @@ func build(ctx context.Context, sio command.IO, o Options, p *Project) (built, e
 		_, _ = fmt.Fprintf(sio.Stderr, "ruralz plugin: the %s build of %s failed: %v\n", p.Language, p.Name, err)
 		return built{}, command.Negative()
 	}
-	if err := os.MkdirAll(filepath.Dir(p.ModulePath()), 0o750); err != nil {
-		return built{}, command.NoResultf("ruralz plugin: %w", err)
+	if script != nil {
+		// The positions of the script's errors are in this file.
+		if err := p.write(typescript.ScriptName, script); err != nil {
+			return built{}, err
+		}
 	}
-	if err := os.WriteFile(p.ModulePath(), module, 0o600); err != nil {
-		return built{}, command.NoResultf("ruralz plugin: %w", err)
+	if err := p.write(filepath.Base(p.ModulePath()), module); err != nil {
+		return built{}, err
 	}
 	info, err := pluginhost.Inspect(module)
 	if err == nil {
@@ -370,38 +417,35 @@ func build(ctx context.Context, sio command.IO, o Options, p *Project) (built, e
 		_, _ = fmt.Fprintf(sio.Stderr, "%s: %v\n", filepath.ToSlash(p.ModulePath()), err)
 		return built{}, command.Negative()
 	}
+	warnUnserved(sio, info)
 	sum := sha256.Sum256(module)
 	return built{module: module, digest: "sha256:" + hex.EncodeToString(sum[:]), info: info}, nil
 }
 
-// runToolchain compiles p with its language's toolchain on PATH, which
-// writes its output to the standard error; a missing toolchain exits 2.
+// runToolchain compiles p, whose language is not TypeScript, with that
+// language's toolchain on PATH, which writes its output to the standard error;
+// a missing toolchain exits 2.
 func runToolchain(ctx context.Context, sio command.IO, p *Project) ([]byte, error) {
 	switch p.Language {
 	case LanguageGo:
+		if p.Spec.ABI == v1alpha1.PluginABIProxyWasm {
+			return buildGoFilter(ctx, sio, p)
+		}
 		tinygo, err := exec.LookPath("tinygo")
 		if err != nil {
 			return nil, command.NoResultf("tinygo is not on PATH: a Go Plugin builds with TinyGo")
 		}
-		if err := os.MkdirAll(filepath.Dir(p.ModulePath()), 0o750); err != nil {
-			return nil, command.NoResultf("ruralz plugin: %w", err)
-		}
-		out, err := filepath.Abs(p.ModulePath())
-		if err != nil {
-			return nil, command.NoResultf("ruralz plugin: %w", err)
-		}
-		cmd := exec.CommandContext(ctx, tinygo, "build", "-target=wasip1", "-buildmode=c-shared", "-no-debug", "-o", out, ".") //nolint:gosec // G204: the toolchain on PATH on the user's project.
-		cmd.Dir, cmd.Stdout, cmd.Stderr = p.Dir, sio.Stderr, sio.Stderr
-		if err := cmd.Run(); err != nil {
-			return nil, err
-		}
-		return os.ReadFile(out) //nolint:gosec // G304: the module TinyGo just wrote.
+		return buildGo(ctx, sio, p, nil, tinygo, "build", "-target=wasip1", "-buildmode=c-shared", "-no-debug")
 	case LanguageRust:
 		cargo, err := exec.LookPath("cargo")
 		if err != nil {
 			return nil, command.NoResultf("cargo is not on PATH: a Rust Plugin builds with cargo")
 		}
-		cmd := exec.CommandContext(ctx, cargo, "build", "--release", "--target", rustTarget) //nolint:gosec // G204: the toolchain on PATH on the user's project.
+		triple := rustTarget
+		if p.Spec.ABI == v1alpha1.PluginABIProxyWasm {
+			triple = filterRustTarget
+		}
+		cmd := exec.CommandContext(ctx, cargo, "build", "--release", "--target", triple) //nolint:gosec // G204: the toolchain on PATH on the user's project.
 		cmd.Dir, cmd.Stdout, cmd.Stderr = p.Dir, sio.Stderr, sio.Stderr
 		if err := cmd.Run(); err != nil {
 			return nil, err
@@ -410,28 +454,42 @@ func runToolchain(ctx context.Context, sio command.IO, p *Project) ([]byte, erro
 		if dir, ok := sio.LookupEnv("CARGO_TARGET_DIR"); ok && dir != "" {
 			target = dir
 		}
-		mod := filepath.Join(target, rustTarget, "release", strings.ReplaceAll(p.Name, "-", "_")+".wasm")
+		mod := filepath.Join(target, triple, "release", strings.ReplaceAll(p.Name, "-", "_")+".wasm")
 		b, err := os.ReadFile(mod) //nolint:gosec // G304: the module cargo just wrote.
 		if err != nil {
 			return nil, fmt.Errorf("cargo wrote no %s: the crate's name must be the Plugin's: %w", mod, err)
 		}
 		return b, nil
-	case LanguageTypeScript:
-		out, err := typescript.Build(ctx, typescript.Project{Dir: p.Dir, Capabilities: p.Spec.Capabilities, Stderr: sio.Stderr})
-		if err != nil {
-			return nil, err
-		}
-		// The positions of the script's errors are in this file.
-		script := filepath.Join(filepath.Dir(p.ModulePath()), typescript.ScriptName)
-		if err := os.MkdirAll(filepath.Dir(script), 0o750); err != nil {
-			return nil, command.NoResultf("ruralz plugin: %w", err)
-		}
-		if err := os.WriteFile(script, out.Script, 0o600); err != nil {
-			return nil, command.NoResultf("ruralz plugin: %w", err)
-		}
-		return out.Module, nil
+	case LanguageCSharp:
+		noteExperiment(sio, p.Language)
+		return csharp.Build(ctx, csharp.Project{
+			Dir: p.Dir, Capabilities: p.Spec.Capabilities, GOOS: sio.GOOS, GOARCH: runtime.GOARCH, Environ: sio.Environ, Stderr: sio.Stderr,
+		})
 	}
 	return nil, command.NoResultf("ruralz plugin: language %q", p.Language)
+}
+
+// buildGo compiles the Go package in p's directory with compiler, whose build
+// command is args, under the environment with env added, and returns the
+// module. The compiler writes it into a temporary folder, which is gone when
+// the command ends: in the project it would follow a link that is there.
+func buildGo(ctx context.Context, sio command.IO, p *Project, env []string, compiler string, args ...string) ([]byte, error) {
+	dir, err := os.MkdirTemp("", "ruralz-plugin-")
+	if err != nil {
+		return nil, command.NoResultf("ruralz plugin: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	out, err := filepath.Abs(filepath.Join(dir, filepath.Base(p.ModulePath())))
+	if err != nil {
+		return nil, command.NoResultf("ruralz plugin: %w", err)
+	}
+	cmd := exec.CommandContext(ctx, compiler, append(args, "-o", out, ".")...) //nolint:gosec // G204: the toolchain on PATH on the user's project.
+	cmd.Dir, cmd.Stdout, cmd.Stderr = p.Dir, sio.Stderr, sio.Stderr
+	cmd.Env = append(cmd.Environ(), env...)
+	if err := cmd.Run(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(out) //nolint:gosec // G304: the module the compiler just wrote.
 }
 
 // specOf returns p's Plugin spec with the image ref.

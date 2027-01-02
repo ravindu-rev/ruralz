@@ -7,9 +7,10 @@
 // docs/engineering/02-repository-layout-and-conventions.md "Package
 // layers": it wires the packages of layers L0 to L6 and injects what an
 // import would climb for, such as the admin server's /metrics,
-// /config/dump, /debug/snapshots, /debug/upstreams and /tap handlers, the
-// State Store drivers' openers, the offline Policy checks
-// (checks.Table()), the built-in Filter tables and the CEL compiler.
+// /config/dump, /debug/snapshots, /debug/upstreams, /debug/event-sources, /tap
+// and /test/messages handlers, the openers of the State Store drivers and of the
+// clients that publish to message brokers and read from them, the offline Policy
+// checks (checks.Table()), the built-in Filter tables and the CEL compiler.
 //
 // # Start
 //
@@ -41,8 +42,9 @@
 // state and the snapshot compiler, both with the Node's RURALZ_REGION, the
 // registry of the long-lived streams and sessions, which a retiring snapshot
 // and the Drain ask to end (internal/gateway/stream), the retirer, the
-// request handler with the Response Cache replayer, the client listeners,
-// the readiness tracker, the admin server and its sockets, the /tap hub,
+// request handler with the Response Cache replayer, the event sources, whose
+// messages it takes as requests (internal/gateway/eventsource), the client
+// listeners, the readiness tracker, the admin server and its sockets, the /tap hub,
 // Last-Known-Good, the source watcher, the activation loader, sd_notify
 // with its watchdog, and the Drain. A Control-mode Node
 // (docs/architecture/04-control-plane-and-gitops.md "Control Stream") has
@@ -62,7 +64,11 @@
 // (docs/engineering/03-testing-and-quality-strategy.md "Hermetic rule
 // scope"). With RURALZ_BIND_LOOPBACK=true every client listener and the
 // admin port bind 127.0.0.1 and, where the host has IPv6, ::1, one socket
-// per address (listener.LoopbackHosts).
+// per address (listener.LoopbackHosts). With RURALZ_TEST_MESSAGES=true, which
+// ruralz test run sets, the event sources connect to no broker: their messages
+// come at /test/messages of the admin port, and the answers there have their
+// dead letters (internal/gateway/testmessage). A record at level warn says at
+// start that the setting is on.
 //
 // # Boot
 //
@@ -84,7 +90,8 @@
 // ends the boot. A process that finds a live lock holder is a handover
 // successor (Linux): it binds the admin port of the holder's candidate
 // without listening, boots that candidate with its sockets bound and not
-// listening, then runs the handover gate (internal/gateway/handover). Once
+// listening, then runs the handover gate (internal/gateway/handover). It
+// listens and starts its event sources once the holder accepted it. Once
 // it has taken the lock and sent MAINPID=, it records its admin port and
 // starts its watchdog, with its own interval when its environment enables
 // one, else with the interval its holder's accepted message carried, since
@@ -97,15 +104,18 @@
 //
 // # Supervision
 //
-// Every background part runs on a goroutine the Node owns: the retirer, the
-// Upstream manager, the secret resolver's poller, the revocation list, each
-// Filter Component, the Control Stream session, the activation loop and the
-// watchdog. One that returns, or panics, before the Node stops it, like an
-// admin server whose Serve fails outside shutdown, is logged at error and
-// starts a Drain on the stop-signal timeline that ends with exit 1, so the
-// process manager
-// restarts the Node (docs/architecture/03-data-plane.md "Process and
-// concurrency model"). The watchdog sends WATCHDOG=1 as soon as the admin
+// Every background part runs on a goroutine the Node owns: the telemetry
+// runtime, the State Store manager, the listeners, the retirer, the Upstream
+// manager, the mirror legs, the secret resolver's poller, the revocation list,
+// each Filter Component, the Control Stream session, the activation loop, the
+// handover socket and the watchdog. One that returns, or panics, before the
+// Node stops it, like an admin server whose Serve fails outside shutdown, is
+// logged at error and starts a Drain on the stop-signal timeline that ends with
+// exit 1, so the process manager restarts the Node; so does a panic of the boot
+// or of what hears the signals. A part starts goroutines of its own with
+// internal/goroutine: a panic in one goes on in the part, unless it ends no more
+// than a request, a connection or a try (docs/architecture/03-data-plane.md
+// "Goroutines"). The watchdog sends WATCHDOG=1 as soon as the admin
 // server, the retirer and the activation loop each answered its probe, then
 // every half interval while each answered within the interval: the admin
 // server's probe is a GET /healthz over the admin socket.
@@ -114,12 +124,17 @@
 //
 // Run returns the Drain's exit code (internal/gateway/drain): 0 after a
 // stop signal or an accepted handover, 1 after a failed part. The end of
-// Run's context counts as a stop signal. After the Drain deadline it stops,
+// Run's context counts as a stop signal. The event sources take no further
+// message from the start of the Drain on. After its deadline it stops,
 // in order, the Filter Components (once the last snapshot retired) and the
-// admin server, then the State Store manager with its post-commit queue, and
-// the telemetry runtime with its final flush, which wait 2 s at most for what
-// comes before them; Run then stops every remaining goroutine before it
-// returns.
+// admin server, waits for the event sources, which have left their brokers by
+// then, and for the clients of message brokers, each of which closes
+// once its last message is confirmed, then stops the State Store manager with
+// its post-commit queue, and the telemetry runtime with its final flush, which
+// wait 2 s at most for what comes before them; Run then stops every remaining
+// goroutine before it returns. A step that panics keeps none of the later ones
+// from running and makes the exit code 1; one after the Drain, with which the
+// process log ends, writes its panic to standard error as well.
 //
 // # Several Nodes in one process
 //
@@ -144,10 +159,17 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/gateway/drain"
+	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/kafka"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/mqtt"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/nats"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
 	"github.com/ravindu-rev/ruralz/internal/gateway/source"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/telemetry"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // Process exit codes of ruralzd (internal/gateway/setting).
@@ -155,9 +177,8 @@ const (
 	// ExitOK follows a completed Drain after a stop signal or an
 	// accepted handover.
 	ExitOK = setting.ExitOK
-	// ExitRuntime is a fatal runtime error: a part that stopped after
-	// boot, an admin port that cannot be bound, a refused or lost
-	// handover.
+	// ExitRuntime is a fatal runtime error: a part that stopped or panicked,
+	// an admin port that cannot be bound, a refused or lost handover.
 	ExitRuntime = setting.ExitRuntime
 	// ExitUsage refuses start: an argument, an invalid process setting,
 	// an unusable data directory, admin credential or secret root, or a
@@ -256,9 +277,9 @@ type process struct {
 	// pid is the process ID holder.json, the handover and MAINPID= name.
 	pid int
 	// signals forwards the stop signals of the process to d and SIGHUP to r
-	// until the process ends; nil forwards none, as tests stop a Node through
-	// its context instead.
-	signals func(d *drain.Drainer, r source.Reloader)
+	// until the process ends; faulted hears of a panic that ends the forwarding.
+	// nil forwards none, as tests stop a Node through its context instead.
+	signals func(d *drain.Drainer, r source.Reloader, faulted func(goroutine.Fault))
 	// libraryErrors routes the OpenTelemetry SDK's errors to the process
 	// log, a library global set once per process.
 	libraryErrors bool
@@ -291,6 +312,14 @@ type process struct {
 	serviceAccountDir string
 	// serving is what the Node serves; nil means milestone.Current().
 	serving *milestone.Serving
+	// brokers opens the clients that publish to message brokers, by the protocol
+	// of their Upstreams. The Node serves no Upstream of a broker protocol that has
+	// none.
+	brokers map[v1alpha1.UpstreamProtocol]messaging.Open
+	// consumers opens the clients that read the event sources from message brokers, by
+	// the protocol of their Upstreams. The Node serves no event source of a protocol
+	// that has none.
+	consumers map[v1alpha1.UpstreamProtocol]ingress.Open
 }
 
 // osProcess returns the process of the ruralzd binary.
@@ -307,6 +336,16 @@ func osProcess() process {
 		libraryErrors:  true,
 		files:          os.DirFS("/"),
 		setMemoryLimit: debug.SetMemoryLimit,
+		brokers: map[v1alpha1.UpstreamProtocol]messaging.Open{
+			v1alpha1.UpstreamProtocolKafka: kafka.Open,
+			v1alpha1.UpstreamProtocolNATS:  nats.Open,
+			v1alpha1.UpstreamProtocolMQTT:  mqtt.Open,
+		},
+		consumers: map[v1alpha1.UpstreamProtocol]ingress.Open{
+			v1alpha1.UpstreamProtocolKafka: kafka.OpenConsumer,
+			v1alpha1.UpstreamProtocolNATS:  nats.OpenConsumer,
+			v1alpha1.UpstreamProtocolMQTT:  mqtt.OpenConsumer,
+		},
 	}
 }
 
@@ -314,13 +353,18 @@ func osProcess() process {
 // Go's default action would end the process by one that comes after the Drain, while the
 // Node closes what it opened, in place of the Drain's exit code and before the last log
 // lines are written.
-func forwardSignals(d *drain.Drainer, r source.Reloader) {
-	drain.Notify(d)
-	source.NotifySIGHUP(r)
+func forwardSignals(d *drain.Drainer, r source.Reloader, faulted func(goroutine.Fault)) {
+	drain.Notify(d, faulted)
+	source.NotifySIGHUP(r, faulted)
 }
 
-// run is Run over p.
+// run is Run over p. It refuses an argument before it opens the process clock, so that a
+// controllable-clock build writes its usage text too.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, p process) int {
+	if err := setting.Arguments(args); err != nil {
+		reportSettings(stderr, err)
+		return setting.ExitCode(err)
+	}
 	clk, err := p.clock()
 	if err != nil {
 		if errors.Is(err, clock.ErrNoCommandDescriptor) {

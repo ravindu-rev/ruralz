@@ -19,8 +19,9 @@
 // A case that needs the API of a cluster runs on internal/testkit/kubeapi, in
 // memory, and on each official API server of Kubernetes that
 // RURALZ_TEST_KUBERNETES=apiserver selects (cluster_test.go, official_test.go).
-// Only those answer what install_test.go, crds_test.go and t4_test.go ask: the
-// operations of a release, the CRDs, and the whole of T4.
+// Only those answer what install_test.go, crds_test.go, t4_test.go and the stories of
+// two Regions ask: the operations of a release, the CRDs, the whole of T4, and Nodes
+// that enroll with the tokens of their service accounts.
 //
 // The process cases (process_test.go) run the rendered pods on Linux with
 // the built ruralz-control, ruralz-control-kube and ruralzd: an install of
@@ -31,6 +32,9 @@
 // a mode or a name the chart gets wrong fails there. They skip without the
 // privilege to create the namespaces, which the PR pipeline's integration job
 // grants.
+//
+// The stories of two Regions (second_region_test.go, region_upgrade_test.go) run two
+// such clusters beside each other, which regions_test.go joins by load balancers alone.
 package chart
 
 import (
@@ -69,6 +73,14 @@ const (
 
 // podUser is the user and the group of every pod.
 const podUser = 65532
+
+// site is where a release of the chart is installed: its name, and the namespace
+// of its objects.
+type site struct{ release, namespace string }
+
+// suite is the site of the release that the suite renders, and installs where a
+// test names no other one.
+func suite() site { return site{release: release, namespace: namespace} }
 
 // The components of the chart's labels.
 const (
@@ -124,11 +136,17 @@ func output(cmd *exec.Cmd) (stdout, stderr string, err error) {
 	return out.String(), errs.String(), err
 }
 
-// arguments returns those of a Helm command about the release that reads the
-// chart in dir with the values file name, or the chart's own values when name is
-// empty, and more of them.
+// arguments returns those of a Helm command about the release of the suite, as
+// site.arguments does.
 func arguments(command, dir, name string, more ...string) []string {
-	all := []string{command, release, dir, "--namespace", namespace}
+	return suite().arguments(command, dir, name, more...)
+}
+
+// arguments returns those of a Helm command about the release of s that reads
+// the chart in dir with the values file name, or the chart's own values when name
+// is empty, and more of them.
+func (s site) arguments(command, dir, name string, more ...string) []string {
+	all := []string{command, s.release, dir, "--namespace", s.namespace}
 	if name != "" {
 		all = append(all, "--values", filepath.Join(valuesDir, name+".yaml"))
 	}
@@ -150,18 +168,38 @@ func valuesFiles(t testing.TB) []string {
 	return names
 }
 
+// relayValues is the values file of a release of relays.
+const relayValues = "relay"
+
+// chartOf returns the chart that the values file name is for: the one of the
+// repository, or for a release of relays, which that refuses until its release
+// serves them, the one of a release that does.
+func chartOf(t testing.TB, name string) string {
+	t.Helper()
+	if name == relayValues {
+		return multiRegionChart(t, true)
+	}
+	return chartDir
+}
+
 // render renders the chart with the values file name, or the chart's own
 // values when name is empty, and more helm arguments.
 func render(t testing.TB, name string, args ...string) manifest {
 	t.Helper()
-	return renderChart(t, chartDir, "", name, args...)
+	return renderChart(t, chartOf(t, name), "", name, args...)
 }
 
 // renderChart renders the chart in dir as render does, with the cluster of
 // kubeconfig unless it is empty.
 func renderChart(t testing.TB, dir, kubeconfig, name string, args ...string) manifest {
 	t.Helper()
-	all := arguments("template", dir, name, args...)
+	return suite().render(t, dir, kubeconfig, name, args...)
+}
+
+// render is renderChart for the release of s.
+func (s site) render(t testing.TB, dir, kubeconfig, name string, args ...string) manifest {
+	t.Helper()
+	all := s.arguments("template", dir, name, args...)
 	if kubeconfig != "" {
 		// As an upgrade, which finds objects of the release.
 		all = append(all, "--dry-run=server", "--is-upgrade")
@@ -377,15 +415,17 @@ func matches(selector, labels map[string]string) bool {
 	return len(selector) > 0
 }
 
-// eachValues runs f over the render of every values file, and over that of the
+// eachValues runs f over the render of every values file, over that of the
 // chart with the conversion webhook for a release that reads objects, which
-// has the clean-up Job.
+// has the clean-up Job, and over that of a release whose Control Store is in
+// PostgreSQL.
 func eachValues(t *testing.T, f func(t *testing.T, name string, m manifest)) {
 	t.Helper()
 	for _, name := range valuesFiles(t) {
 		t.Run(name, func(t *testing.T) { f(t, name, render(t, name)) })
 	}
 	t.Run("crd, with the conversion webhook", func(t *testing.T) { f(t, "crd", renderChart(t, webhookChart(t, true), "", "crd")) })
+	t.Run("defaults, with the postgres driver", func(t *testing.T) { f(t, "defaults", renderPostgres(t, "defaults")) })
 }
 
 // keys returns the sorted keys of a map.

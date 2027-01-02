@@ -42,7 +42,7 @@ type Assignment struct {
 	RolloutID   string `json:"rolloutId"`
 	Fence       Fence  `json:"fence"`
 	Signed      []byte `json:"signed"`
-	// Index is the Raft index the state machine accepted it at; zero in a
+	// Index is the log index the state machine accepted it at; zero in a
 	// proposal.
 	Index uint64 `json:"index,omitempty"`
 }

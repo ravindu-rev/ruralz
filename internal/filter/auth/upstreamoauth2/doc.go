@@ -147,4 +147,14 @@
 // ruralz_ai_provider_token_age_seconds and
 // ruralz_ai_provider_refresh_failures_total, which counts a failed fetch by its
 // reason. Check reports the rules of the config at spec.credentials.oauth2.
+//
+// # Message brokers
+//
+// The Upstream of a message broker may hold messaging.credentials.oauth2, with
+// the same fields (docs/architecture/07-multi-protocol.md "Signing in to
+// brokers"). Factory.BrokerTokens gives it a hold on tokens in a registry entry
+// of the Upstream's own, and Tokens.AccessToken returns the token that the Node
+// signs in with. Its metrics are ruralz_upstream_token_age_seconds and
+// ruralz_upstream_token_refresh_failures_total, and Check reports the rules of
+// the config at spec.messaging.credentials.oauth2.
 package upstreamoauth2

@@ -1,0 +1,84 @@
+<!-- Copyright 2027 Revington -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+<!--
+  How a Plugin's project becomes a module: the options of Microsoft's
+  NativeAOT-LLVM compiler and of its linker that Plugin ABI v1 and the limits of
+  an instance ask for (docs/architecture/05-wasm-plugin-system.md, "C# PDK").
+  ruralz plugin build publishes the project and links the module for the host.
+-->
+<Project>
+  <PropertyGroup>
+    <!-- The WASI SDK that the compiler package was made for. -->
+    <RuralzWasiSdkVersion>29.0</RuralzWasiSdkVersion>
+    <!-- No debugging symbols in the module, whatever the project writes beside it. -->
+    <NativeDebugSymbols />
+    <_RuralzModule Condition="'$(RuntimeIdentifier)' == 'wasi-wasm'">true</_RuralzModule>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(_RuralzModule)' == 'true' and '$(PathMap)' == ''">
+    <!-- The same sources give the same module in every directory. -->
+    <PathMap>$(MSBuildProjectDirectory.Replace(',', ',,').Replace('=', '=='))=/_</PathMap>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The generator writes the exports of a module only. -->
+    <CompilerVisibleProperty Include="RuntimeIdentifier" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(_RuralzModule)' == 'true'">
+    <DirectPInvoke Include="ruralz_pdk" />
+    <NativeLibrary Include="$(MSBuildThisFileDirectory)pdk.c" />
+    <!-- Optimizes pdk.c. Clang's own O2 would reach the linker too, and for some targets run a wasm-opt that the machine has. -->
+    <LinkerArg Include="-Xclang -O2" />
+    <IlcArg Include="--runtimeopt:GCSegmentSize=$([System.Int64]::Parse('$(RuralzHeapSegmentSize)').ToString('x'))" />
+    <!-- pdk.c tells what it does in the place of these functions. -->
+    <LinkerArg Include="-Wl,--wrap=RhpReversePInvoke" />
+    <LinkerArg Include="-Wl,--wrap=RhpReversePInvokeAndPushSparseVirtualUnwindFrame" />
+    <LinkerArg Include="-Wl,--wrap=RhpReversePInvokeReturn" />
+    <LinkerArg Include="-Wl,--wrap=RhpReversePInvokeReturnAndPopSparseVirtualUnwindFrame" />
+    <LinkerArg Include="-Wl,--wrap=RhpPInvoke" />
+    <LinkerArg Include="-Wl,--wrap=RhExceptionHandling_FailedAllocation" />
+    <LinkerArg Include="-Wl,--wrap=SystemNative_GetNonCryptographicallySecureRandomBytes" />
+    <LinkerArg Include="-Wl,--wrap=_ZN15GCToOSInterface23QueryPerformanceCounterEv" />
+    <LinkerArg Include="-Wl,--wrap=_ZN15GCToOSInterface24GetLowPrecisionTimeStampEv" />
+    <!-- A Node runs a module, not a component. -->
+    <LinkerArg Include="-Wl,--skip-wit-component" />
+    <!-- ruralz plugin build needs room on the stack where it replaces a WASI call. -->
+    <LinkerArg Include="-Wl,--export=__stack_pointer" />
+  </ItemGroup>
+
+  <Target Name="_RuralzCheckProject" BeforeTargets="_InitializeWasiSdk" Condition="'$(_RuralzModule)' == 'true'">
+    <PropertyGroup>
+      <_RuralzWasiSdk>none</_RuralzWasiSdk>
+      <_RuralzWasiSdk Condition="'$(WASI_SDK_PATH)' != '' and Exists('$(WASI_SDK_PATH)/VERSION')">$([System.IO.File]::ReadAllText('$(WASI_SDK_PATH)/VERSION').Split()[0])</_RuralzWasiSdk>
+      <_RuralzSegment>$([System.Int64]::Parse('$(RuralzHeapSegmentSize)'))</_RuralzSegment>
+    </PropertyGroup>
+    <Error Condition="'$(_RuralzWasiSdk)' != '$(RuralzWasiSdkVersion)'"
+           Text="WASI_SDK_PATH must name the directory of WASI SDK $(RuralzWasiSdkVersion), and the one it names holds $(_RuralzWasiSdk): install https://github.com/WebAssembly/wasi-sdk/releases/tag/wasi-sdk-$(RuralzWasiSdkVersion.Split('.')[0])" />
+    <Error Condition="$(_RuralzSegment) &lt; 4194304 or $(_RuralzSegment) &gt; 1073741824 or '$([MSBuild]::BitwiseAnd($(_RuralzSegment), $([MSBuild]::Subtract($(_RuralzSegment), 1))))' != '0'"
+           Text="RuralzHeapSegmentSize is $(RuralzHeapSegmentSize): a heap segment has a power of two of bytes, from 4194304 to 1073741824" />
+    <Error Condition="'$(OptimizationPreference)' == 'Speed'"
+           Text="OptimizationPreference is Speed, at which the compiler NativeAOT-LLVM fails: leave it out, or set it to Size or to nothing" />
+  </Target>
+
+  <!--
+    The stack lies below everything else, so that one which overflows traps and
+    writes into nothing. Only the linker learns of it: the compiler takes what
+    lies below its own value of the base, 1024, for null.
+  -->
+  <Target Name="_RuralzPlaceStack" BeforeTargets="LinkNativeLlvm" Condition="'$(_RuralzModule)' == 'true'">
+    <PropertyGroup>
+      <IlcWasmStackSize>524288</IlcWasmStackSize>
+      <IlcWasmGlobalBase>$(IlcWasmStackSize)</IlcWasmGlobalBase>
+    </PropertyGroup>
+    <ItemGroup>
+      <LinkerArg Include="-Wl,--stack-first" />
+    </ItemGroup>
+  </Target>
+
+  <!-- Writes the module where ruralz plugin build takes it from. -->
+  <Target Name="_RuralzCopyModule" AfterTargets="LinkNative" Condition="'$(_RuralzModule)' == 'true' and '$(RuralzModulePath)' != ''">
+    <Copy SourceFiles="$(NativeBinary)" DestinationFiles="$(RuralzModulePath)" />
+  </Target>
+</Project>

@@ -20,6 +20,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/resource"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -127,7 +128,7 @@ func (p *syncProducer) Produce(ctx context.Context) ([]metricdata.ScopeMetrics, 
 
 // releasingExporter wraps the OTLP metric exporter: it bounds and retries
 // each export (exportRetry), then releases the collection to the
-// producer's pool and reports the result.
+// producer's pool and reports the result, a panic of the export among them.
 type releasingExporter struct {
 	sdkmetric.Exporter
 	inner  *aggregate.Producer
@@ -137,7 +138,9 @@ type releasingExporter struct {
 
 // Export implements sdkmetric.Exporter.
 func (e *releasingExporter) Export(ctx context.Context, rm *metricdata.ResourceMetrics) error {
-	err := e.retry.run(ctx, func(ctx context.Context) error { return e.Exporter.Export(ctx, rm) })
+	err := goroutine.Try(func() error {
+		return e.retry.run(ctx, func(ctx context.Context) error { return e.Exporter.Export(ctx, rm) })
+	})
 	e.inner.ReleaseResource(rm)
 	e.report(err)
 	return err

@@ -24,6 +24,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/readiness"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/source"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -385,37 +386,20 @@ func (l *Loader) Booted() <-chan struct{} { return l.booted }
 
 // Run boots the first Revision, then activates every later one until ctx
 // ends: the activation loop. It returns nil once ctx ended and every
-// goroutine it started returned. A second Run returns ErrRunning.
+// goroutine it started returned. A panic in one of them ends the others too and
+// goes on in Run. A second Run returns ErrRunning.
 func (l *Loader) Run(ctx context.Context) error {
 	if !l.running.CompareAndSwap(false, true) {
 		return ErrRunning
 	}
-	jctx, cancel := context.WithCancel(ctx)
-	var wg sync.WaitGroup
-	defer func() {
-		cancel()
-		l.mu.Lock()
-		if l.job != nil {
-			l.job.cancel(context.Canceled)
-		}
-		l.mu.Unlock()
-		wg.Wait()
-		// A delivery that never ran, or that a job queued again, ends here.
-		l.mu.Lock()
-		l.pendLocked(nil)
-		l.closed = true
-		l.mu.Unlock()
-	}()
+	defer l.end()
+	jobs, ctx := goroutine.NewGroup(ctx)
+	defer jobs.Stop()
 	l.initPointers(ctx)
 	l.checkFileLimit(ctx, 0)
-	l.mu.Lock()
-	if l.cfg.Control != nil {
-		l.rehashDue = l.clk.Now().Add(l.rehashEvery())
-	}
-	l.startJobLocked(jctx, &wg, l.boot)
-	l.mu.Unlock()
+	l.begin(ctx, jobs)
 	for {
-		due := l.plan(jctx, &wg)
+		due := l.plan(ctx, jobs)
 		var fire <-chan time.Time
 		var t clock.Timer
 		if !due.IsZero() {
@@ -437,12 +421,31 @@ func (l *Loader) Run(ctx context.Context) error {
 	}
 }
 
+// begin starts the first job, the boot.
+func (l *Loader) begin(ctx context.Context, jobs *goroutine.Group) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.cfg.Control != nil {
+		l.rehashDue = l.clk.Now().Add(l.rehashEvery())
+	}
+	l.startJobLocked(ctx, jobs, l.boot)
+}
+
+// end ends the loop once no job runs: a delivery that never ran, or that a job
+// queued again, ends here.
+func (l *Loader) end() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.closed = true
+	l.pendLocked(nil)
+}
+
 // plan answers the waiting probes and starts what is due, at most one
 // job: a handover Reload, the latest pending Revision once the retirer
 // allows it, the re-hash of a Control-mode Node, a Last-Known-Good write, a
 // source reload or the watcher. It returns when it next has something due,
 // zero for nothing.
-func (l *Loader) plan(ctx context.Context, wg *sync.WaitGroup) time.Time {
+func (l *Loader) plan(ctx context.Context, jobs *goroutine.Group) time.Time {
 	holder := l.cfg.Lock != nil && l.cfg.Lock() != nil
 	now := l.clk.Now()
 	l.mu.Lock()
@@ -458,7 +461,7 @@ func (l *Loader) plan(ctx context.Context, wg *sync.WaitGroup) time.Time {
 	}
 	if l.watchDueLocked() {
 		l.watching = true
-		wg.Go(func() {
+		jobs.Go(func() {
 			if err := l.cfg.Source.Run(ctx); err != nil {
 				l.log.ErrorContext(ctx, "configuration source watcher failed", "error", err.Error())
 			}
@@ -478,13 +481,13 @@ func (l *Loader) plan(ctx context.Context, wg *sync.WaitGroup) time.Time {
 	}
 	if l.pointersStale {
 		l.pointersStale = false
-		l.startJobLocked(ctx, wg, l.initPointers)
+		l.startJobLocked(ctx, jobs, l.initPointers)
 		return due
 	}
 	if len(l.requests) > 0 {
 		req := l.requests[0]
 		l.requests = l.requests[1:]
-		l.startJobLocked(ctx, wg, func(ctx context.Context) { req.done <- l.reload(ctx, req.digest) })
+		l.startJobLocked(ctx, jobs, func(ctx context.Context) { req.done <- l.reload(ctx, req.digest) })
 		return due
 	}
 	if l.holds > 0 || !l.bootDone {
@@ -498,10 +501,10 @@ func (l *Loader) plan(ctx context.Context, wg *sync.WaitGroup) time.Time {
 		case now.Before(c.due):
 			due = earliest(due, c.due)
 		case !l.cfg.Holder.CanActivate():
-			l.waitRetirementLocked(ctx, wg)
+			l.waitRetirementLocked(ctx, jobs)
 		default:
 			l.next = nil
-			l.startJobLocked(ctx, wg, func(ctx context.Context) { l.run(ctx, c) })
+			l.startJobLocked(ctx, jobs, func(ctx context.Context) { l.run(ctx, c) })
 			return due
 		}
 	}
@@ -510,7 +513,7 @@ func (l *Loader) plan(ctx context.Context, wg *sync.WaitGroup) time.Time {
 			due = earliest(due, l.rehashDue)
 		} else {
 			l.rehashDue = now.Add(l.rehashEvery())
-			l.startJobLocked(ctx, wg, l.rehash)
+			l.startJobLocked(ctx, jobs, l.rehash)
 			return due
 		}
 	}
@@ -518,7 +521,7 @@ func (l *Loader) plan(ctx context.Context, wg *sync.WaitGroup) time.Time {
 		if now.Before(l.lkgDue) {
 			due = earliest(due, l.lkgDue)
 		} else {
-			l.startJobLocked(ctx, wg, l.writeLKG)
+			l.startJobLocked(ctx, jobs, l.writeLKG)
 		}
 	}
 	return due
@@ -542,12 +545,12 @@ func (l *Loader) watchDueLocked() bool {
 // waitRetirementLocked starts the goroutine that waits until the retirer
 // accepts a new snapshot, so grace is never cut short; the loop plans
 // again when it returns.
-func (l *Loader) waitRetirementLocked(ctx context.Context, wg *sync.WaitGroup) {
+func (l *Loader) waitRetirementLocked(ctx context.Context, jobs *goroutine.Group) {
 	if l.waiting {
 		return
 	}
 	l.waiting = true
-	wg.Go(func() {
+	jobs.Go(func() {
 		err := l.cfg.Holder.WaitActivate(ctx)
 		l.mu.Lock()
 		l.waiting = false
@@ -562,11 +565,11 @@ func (l *Loader) waitRetirementLocked(ctx context.Context, wg *sync.WaitGroup) {
 
 // startJobLocked runs fn as the one job; the loop plans again when it
 // ends.
-func (l *Loader) startJobLocked(ctx context.Context, wg *sync.WaitGroup, fn func(ctx context.Context)) {
+func (l *Loader) startJobLocked(ctx context.Context, jobs *goroutine.Group, fn func(ctx context.Context)) {
 	jctx, cancel := context.WithCancelCause(ctx)
 	j := &job{cancel: cancel, since: l.clk.Now()}
 	l.job = j
-	wg.Go(func() {
+	jobs.Go(func() {
 		defer func() {
 			cancel(nil)
 			l.mu.Lock()

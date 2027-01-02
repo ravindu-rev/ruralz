@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -15,7 +16,6 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -358,10 +358,12 @@ func semantic(similarity float64) *v1alpha1.SemanticCache {
 type api struct {
 	name    string
 	dialect v1alpha1.AIDialect
-	path    string
-	query   string
-	ask     func(question string, stream bool) string
-	doc     func(answer string) string
+	// path is that of a request, and streams that of one for a stream where the API has
+	// another for it. "" is that of the first operation of the dialect.
+	path, streams string
+	query         string
+	ask           func(question string, stream bool) string
+	doc           func(answer string) string
 	// streamed is the Content-Type of its streams.
 	streamed string
 }
@@ -397,6 +399,8 @@ func apis() []api {
 		chatted   = `{"model":"chat","created_at":"2026-10-17T10:20:00Z","message":{"role":"assistant","content":"%s"},"done_reason":"stop","done":true,"prompt_eval_count":3,"eval_count":2}`
 		contents  = `{"contents":[{"role":"user","parts":[{"text":"%s"}]}]}`
 		messages  = `{"model":"chat","stream":%t,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"%s"}]}`
+		invoked   = `{"anthropic_version":"bedrock-2023-05-31","max_tokens":9,"messages":[{"role":"user","content":"%s"}]}`
+		input     = `{"model":"chat","stream":%t,"input":"%s"}`
 	)
 	// The client of Chat Completions says that it wants the usage only with a stream.
 	completions := func(question string, stream bool) string {
@@ -408,13 +412,20 @@ func apis() []api {
 	return []api{
 		{name: "the façade", path: "/v1/chat/completions", ask: completions, doc: written(completed), streamed: sse},
 		{name: "openai", dialect: v1alpha1.AIDialectOpenAI, path: "/v1/chat/completions", ask: completions, doc: written(completed), streamed: sse},
-		{name: "openai, Responses", dialect: v1alpha1.AIDialectOpenAI, path: "/v1/responses", ask: flagged(`{"model":"chat","stream":%t,"input":"%s"}`), doc: written(responded), streamed: sse},
+		{name: "openai, Responses", dialect: v1alpha1.AIDialectOpenAI, path: "/v1/responses", ask: flagged(input), doc: written(responded), streamed: sse},
 		{name: "anthropic", dialect: v1alpha1.AIDialectAnthropic, ask: flagged(`{"model":"chat","max_tokens":9,"stream":%t,"messages":[{"role":"user","content":"%s"}]}`), doc: written(message), streamed: sse},
 		{name: "gemini", dialect: v1alpha1.AIDialectGemini, ask: pathed(contents), doc: written(generated), streamed: sse},
 		{name: "gemini as an array", dialect: v1alpha1.AIDialectGemini, query: "alt=json", ask: pathed(contents), doc: written(generated), streamed: "application/json"},
 		{name: "bedrock", dialect: v1alpha1.AIDialectBedrock, ask: pathed(`{"messages":[{"role":"user","content":[{"text":"%s"}]}]}`), doc: written(conversed), streamed: "application/vnd.amazon.eventstream"},
+		{
+			name: "bedrock, InvokeModel", dialect: v1alpha1.AIDialectBedrock, path: "/model/chat/invoke", streams: "/model/chat/invoke-with-response-stream",
+			ask: pathed(invoked), doc: written(message), streamed: "application/vnd.amazon.eventstream",
+		},
 		{name: "ollama", dialect: v1alpha1.AIDialectOllama, ask: flagged(`{"model":"chat","stream":%t,"messages":[{"role":"user","content":"%s"}]}`), doc: written(chatted), streamed: "application/x-ndjson"},
 		{name: "mistral", dialect: v1alpha1.AIDialectMistral, path: "/v1/chat/completions", ask: flagged(`{"model":"chat","stream":%t,"messages":[{"role":"user","content":"%s"}]}`), doc: written(completed), streamed: sse},
+		{name: "the façade, Responses", path: "/v1/responses", ask: flagged(input), doc: func(answer string) string {
+			return responds(fmt.Sprintf(input, false, "a"), fmt.Sprintf(message, answer))
+		}, streamed: sse},
 	}
 }
 
@@ -426,6 +437,8 @@ func (a api) request(question string, stream bool) modelcalltest.Request {
 	r := modelcalltest.Request{Dialect: a.dialect, Path: a.path, Query: a.query, Stream: stream, Body: a.ask(question, stream)}
 	if !stream {
 		r.Query = ""
+	} else if a.streams != "" {
+		r.Path = a.streams
 	}
 	return r
 }
@@ -581,8 +594,11 @@ func (tr *trip) hit(tb testing.TB) *filter.Response {
 		tb.Fatalf("the Policy says %s, want a hit", tr.verdict())
 	}
 	want := http.Header{"Content-Type": r.Header["Content-Type"], "Cache-Status": r.Header["Cache-Status"]}
+	if f := tr.Format(); f.API == dialect.APIInvoke && f.Stream {
+		want["X-Amzn-Bedrock-Content-Type"] = []string{"application/json"}
+	}
 	if r.Status != http.StatusOK || !r.Cached || r.Code != "" || !maps.EqualFunc(r.Header, want, slices.Equal) || len(want["Cache-Status"]) != 1 {
-		tb.Errorf("the response is %+v, want 200, cached, with a Content-Type and a Cache-Status alone", r)
+		tb.Errorf("the response is %+v, want 200, cached, with the header fields %v alone", r, want)
 	}
 	return r
 }
@@ -626,12 +642,25 @@ func said(tb testing.TB, f dialect.Format, contentType string, body []byte) stri
 	return string(doc)
 }
 
-// toolInput returns the stream of Messages, or of Converse, in which a tool gets the
-// input, which stands there between the quotes of a string, and the model is then cut off.
-func toolInput(tb testing.TB, d v1alpha1.AIDialect, input string) string {
+// toolInput returns the stream of Messages, of InvokeModel or of Converse in which a tool
+// gets the input, which stands there between the quotes of a string, and the model is then
+// cut off.
+func toolInput(tb testing.TB, a dialect.API, input string) string {
 	tb.Helper()
-	if d == v1alpha1.AIDialectAnthropic {
-		var b strings.Builder
+	var out []byte
+	message := func(name, payload string) {
+		var head []byte
+		var err error
+		for _, h := range [][2]string{{":event-type", name}, {":content-type", "application/json"}, {":message-type", "event"}} {
+			if head, err = eventstream.AppendHeader(head, h[0], h[1]); err != nil {
+				tb.Fatal(err)
+			}
+		}
+		if out, err = eventstream.Append(out, eventstream.Message{HeaderBlock: head, Payload: []byte(payload)}); err != nil {
+			tb.Fatal(err)
+		}
+	}
+	if a != dialect.APIConverse {
 		for _, e := range [][2]string{
 			{"message_start", `{"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"chat","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":1}}}`},
 			{"content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t","name":"f","input":{}}}`},
@@ -640,11 +669,14 @@ func toolInput(tb testing.TB, d v1alpha1.AIDialect, input string) string {
 			{"message_delta", `{"type":"message_delta","delta":{"stop_reason":"max_tokens","stop_sequence":null},"usage":{"output_tokens":2}}`},
 			{"message_stop", `{"type":"message_stop"}`},
 		} {
-			fmt.Fprintf(&b, "event: %s\ndata: %s\n\n", e[0], e[1])
+			if a == dialect.APIInvoke {
+				message("chunk", `{"bytes":"`+base64.StdEncoding.EncodeToString([]byte(e[1]))+`","p":"abc"}`)
+				continue
+			}
+			out = fmt.Appendf(out, "event: %s\ndata: %s\n\n", e[0], e[1])
 		}
-		return b.String()
+		return string(out)
 	}
-	var out []byte
 	for _, e := range [][2]string{
 		{"messageStart", `{"role":"assistant"}`},
 		{"contentBlockStart", `{"contentBlockIndex":0,"start":{"toolUse":{"toolUseId":"t","name":"f"}}}`},
@@ -653,16 +685,7 @@ func toolInput(tb testing.TB, d v1alpha1.AIDialect, input string) string {
 		{"messageStop", `{"stopReason":"max_tokens"}`},
 		{"metadata", `{"usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5},"metrics":{"latencyMs":1}}`},
 	} {
-		var head []byte
-		var err error
-		for _, h := range [][2]string{{":event-type", e[0]}, {":content-type", "application/json"}, {":message-type", "event"}} {
-			if head, err = eventstream.AppendHeader(head, h[0], h[1]); err != nil {
-				tb.Fatal(err)
-			}
-		}
-		if out, err = eventstream.Append(out, eventstream.Message{HeaderBlock: head, Payload: []byte(e[1])}); err != nil {
-			tb.Fatal(err)
-		}
+		message(e[0], e[1])
 	}
 	return string(out)
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/drain"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handover"
 	"github.com/ravindu-rev/ruralz/internal/gateway/lkg"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/sdnotify"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -41,20 +42,26 @@ const (
 // serve runs the Node: the Drain first, so a stop signal during the boot
 // drains at once, then the boot, then the wait for the Drain's end. It
 // returns the Drain's exit code once every goroutine the Node started
-// has ended.
-func (n *node) serve(ctx context.Context) int {
-	defer n.close(ctx)
-	done := make(chan int, 1)
-	go func() { done <- n.drainer.Run(context.WithoutCancel(ctx)) }()
+// has ended, or exit 1 when a step after the Drain panicked.
+func (n *node) serve(ctx context.Context) (code int) {
+	defer func() {
+		if !n.close(ctx) {
+			code = ExitRuntime
+		}
+	}()
+	var draining goroutine.Group
+	draining.Go(func() { code = n.drainer.Run(context.WithoutCancel(ctx)) })
 	// The end of ctx counts as a stop signal.
 	stopCtx := context.AfterFunc(ctx, n.drainer.Signal)
 	defer stopCtx()
 	if n.p.signals != nil {
-		n.p.signals(n.drainer, n.watcher)
+		n.p.signals(n.drainer, n.watcher, n.loops.faulted("signals"))
 	}
-	n.boot(ctx)
-	code := <-done
-	n.shutdown(ctx)
+	n.loops.do("boot", func() { n.boot(ctx) })
+	draining.Wait()
+	if !n.end(ctx, "background parts", func() { n.shutdown(ctx) }) {
+		return ExitRuntime
+	}
 	return code
 }
 
@@ -66,9 +73,14 @@ func (n *node) serve(ctx context.Context) int {
 // Node, exit 1; one that a stop finds before that ends there, since the
 // Drain already decides the exit.
 func (n *node) boot(ctx context.Context) {
+	n.loops.goRun("telemetry", n.rt.Run)
+	n.loops.goRun("state stores", n.stores.Run)
+	n.loops.goRun("listeners", n.set.Run)
 	n.loops.goRun("retirer", n.retirer.Run)
 	n.loops.goRun("upstream manager", n.ups.Run)
 	n.loops.goRun("mirror legs", n.mirrors.Run)
+	n.loops.goRun("event sources", n.sources.Run)
+	n.loops.goRun("devices", n.devices.Run)
 	n.loops.goRun("secret resolver", n.res.Run)
 	if n.revocations != nil {
 		n.loops.goRun(n.revocations.Name(), n.revocations.Run)
@@ -206,14 +218,15 @@ func (n *node) recordAdmin(ctx context.Context) {
 // without in-place upgrades, logged at error.
 func (n *node) startHolder(ctx context.Context, watchdog time.Duration) {
 	var count func() *handover.NodeCount
+	var absence func() *handover.ControlAbsence
 	if n.control != nil {
-		count = n.handedCount
+		count, absence = n.handedCount, n.handedAbsence
 	}
 	h, err := handover.StartHolder(n.loopCtx, handover.HolderConfig{ //nolint:contextcheck // the holder serves until shutdown ends the loops' context, not this call's.
 		Dir: n.dir, Lock: n.lock, Activations: n.loader, Drain: n.drainer,
 		Sockets: []handover.Sockets{n.set, n.adminSock}, Admin: n.adminSrv,
 		Meter:   handover.Meter{Conns: n.conns, Units: n.units, Budget: n.budget, PluginMemory: n.plugins.Reserved},
-		Plugins: n.plugins, Watchdog: watchdog, NodeCount: count, Clock: n.clk, Logger: n.rt.Logger(componentHandover),
+		Plugins: n.plugins, Watchdog: watchdog, NodeCount: count, ControlAbsence: absence, Clock: n.clk, Logger: n.rt.Logger(componentHandover),
 	})
 	if err != nil {
 		n.log.ErrorContext(ctx, "handover socket not served: in-place upgrades are off", catalog.KeyError, err.Error())
@@ -222,6 +235,7 @@ func (n *node) startHolder(ctx context.Context, watchdog time.Duration) {
 	n.mu.Lock()
 	n.holderSrv = h
 	n.mu.Unlock()
+	n.loops.goRun("handover socket", h.Run)
 }
 
 // handover runs a successor's handover gate once its boot ended: taking
@@ -234,9 +248,10 @@ func (n *node) handover(ctx context.Context) {
 	if err != nil {
 		n.log.WarnContext(ctx, "holder.json record incomplete", catalog.KeyError, err.Error())
 	}
-	var adopt func(handover.NodeCount)
+	var count func(handover.NodeCount)
+	var absence func(handover.ControlAbsence)
 	if n.control != nil {
-		adopt = n.adoptCount
+		count, absence = n.adoptCount, n.adoptAbsence
 	}
 	succ, err := handover.NewSuccessor(handover.SuccessorConfig{
 		Dir: n.dir, Lock: n.lock, Drain: n.drainer, Start: n.p.start, Version: n.version, PID: n.p.pid,
@@ -247,7 +262,7 @@ func (n *node) handover(ctx context.Context) {
 			Conns: n.conns, Units: n.units, Budget: n.budget, PluginMemory: n.plugins,
 			SetMemoryLimit: n.p.setMemoryLimit, MemoryMax: n.cgroupMemory,
 		},
-		NodeCount: adopt,
+		NodeCount: count, ControlAbsence: absence,
 	})
 	if err != nil {
 		n.failed(fmt.Errorf("handover: %w", err))

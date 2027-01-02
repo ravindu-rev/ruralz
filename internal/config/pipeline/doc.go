@@ -107,10 +107,11 @@
 // compiled once per attachment of a Policy some Route's effective chain
 // runs, with the scope, the first Phase it runs in there and whether it
 // gates the request body there (for transform.request, whether its config
-// needs the body, registry.Registry.TransformBody); a Policy no chain runs
-// is compiled at every scope its type allows, with the first Phase it
-// would run in there, and a finding is reported only when every one of
-// those sites raises it. A transform set[] valueExpression takes the
+// needs the body, registry.Registry.TransformBody). The mqtt.authentication
+// of a listener is an attachment too, at Gateway scope in onRequestHeaders. A
+// Policy nothing runs is compiled at every scope its type allows, with the
+// first Phase it would run in there, and a finding is reported only when
+// every one of those sites raises it. A transform set[] valueExpression takes the
 // result of its entry's target: string for header, query and path, dyn
 // for body. Composition fields carry the mode and the earlier steps.
 // hub.Validated.CEL lists every expression that can run, with its site,
@@ -162,6 +163,12 @@
 // descriptors, or a set at hand without the service or the method that match.grpc
 // names, so the Node cannot tell which other calls are unary. These Upstreams are
 // the related locations.
+//
+// RZ-CFG-064 warns at each PolicyRef that attaches a Policy which runs in onResponse
+// or onChunk, and elsewhere too, to the chain of a Route with match.topic: nobody
+// gets the answer to a message, so these Phases are left out. The warning at a
+// PolicyRef of the Gateway has the first Route that inherits it as the related
+// location. A Policy that stage I refuses on the Route has no warning beside it.
 //
 // RZ-CFG-005: the GraphQL documents that a Bundle holds or pins, each of
 // which has to run (docs/architecture/07-multi-protocol.md "Fixed

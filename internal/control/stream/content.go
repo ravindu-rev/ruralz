@@ -21,6 +21,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
 	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -108,9 +110,9 @@ func newContents(store contentStore, clk clock.Clock, log *slog.Logger) *content
 
 // run runs the workers until ctx ends.
 func (c *contents) run(ctx context.Context) {
-	var wg sync.WaitGroup
+	workers, ctx := goroutine.NewGroup(ctx)
 	for range contentWorkers {
-		wg.Go(func() {
+		workers.Go(func() {
 			for {
 				if job := c.next(); job != nil {
 					job(ctx)
@@ -124,7 +126,7 @@ func (c *contents) run(ctx context.Context) {
 			}
 		})
 	}
-	wg.Wait()
+	workers.Wait()
 }
 
 // next takes the oldest job, nil when none waits.
@@ -151,7 +153,7 @@ func (c *contents) submit(job func(context.Context)) {
 
 // ask returns the cell at k, queuing the computation of one that is new or
 // failed long enough ago, and leaves w to be woken when it is not ready;
-// c.mu is held.
+// c.mu is held. A computation that panics has failed.
 func ask[K comparable, T any](c *contents, cells map[K]*cell[T], k K, w waker, compute func(context.Context) (T, error)) *cell[T] {
 	c.stamp++
 	e := cells[k]
@@ -162,19 +164,17 @@ func ask[K comparable, T any](c *contents, cells map[K]*cell[T], k K, w waker, c
 		e = &cell[T]{waiting: map[waker]struct{}{}}
 		cells[k] = e
 		c.submit(func(ctx context.Context) {
-			val, err := compute(ctx)
-			if err != nil && ctx.Err() == nil {
+			var val T
+			err := goroutine.Try(func() (err error) {
+				val, err = compute(ctx)
+				return err
+			})
+			if fault := faultlog.Of(err); fault != nil {
+				c.log.ErrorContext(ctx, "content panic recovered", fault...)
+			} else if err != nil && ctx.Err() == nil {
 				c.log.WarnContext(ctx, "content for a Node is not readable", slog.String(catalog.KeyError, err.Error()))
 			}
-			c.mu.Lock()
-			e.ready, e.val, e.err = true, val, err
-			if err != nil {
-				e.retry = c.clk.Now().Add(contentRetry)
-			}
-			waiting := e.waiting
-			e.waiting = nil
-			c.mu.Unlock()
-			for w := range waiting {
+			for w := range settle(c, e, val, err) {
 				w.wake()
 			}
 		})
@@ -184,6 +184,19 @@ func ask[K comparable, T any](c *contents, cells map[K]*cell[T], k K, w waker, c
 		e.waiting[w] = struct{}{}
 	}
 	return e
+}
+
+// settle gives a cell its value, or why there is none, and returns who waits for it.
+func settle[T any](c *contents, e *cell[T], val T, err error) map[waker]struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err != nil {
+		e.retry = c.clk.Now().Add(contentRetry)
+	}
+	e.ready, e.val, e.err = true, val, err
+	waiting := e.waiting
+	e.waiting = nil
+	return waiting
 }
 
 // read reads a Revision's content.

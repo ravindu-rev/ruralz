@@ -128,6 +128,29 @@ func TestFixedLeg(t *testing.T) {
 	}
 }
 
+// TestFixedIdempotency covers which fixed operations an Upstream may get twice, all of
+// them by POST: the queries.
+func TestFixedIdempotency(t *testing.T) {
+	for document, want := range map[string]snapshot.Idempotency{"{a}": snapshot.Idempotent, "query Q{a}": snapshot.Idempotent, "mutation{a}": snapshot.NotIdempotent} {
+		op, err := gql.ParseFixed(document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := &sender{}
+		f, err := newFixed(&FixedConfig{Route: "rest", Operation: op, Forward: s, Limits: snapshot.Limits{MaxRequestBodyBytes: 1 << 20}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		o := newNode(t, 1<<20).begin(arrival(http.MethodGet, "/products", "", nil)).Outbound()
+		if _, err := f.Leg(t.Context(), o, upstream.Target{Method: http.MethodPost, Path: Path}); err != nil {
+			t.Fatal(err)
+		}
+		if s.o.Idempotency != want || o.Idempotency != snapshot.IdempotentByMethod {
+			t.Errorf("the leg of %s has the idempotency %d and the client's request %d, want %d and %d", document, s.o.Idempotency, o.Idempotency, want, snapshot.IdempotentByMethod)
+		}
+	}
+}
+
 // TestFixedReservesBeforeWriting covers the memory of a request whose length is
 // known only once it is written: whatever that takes, the copies included, is reserved
 // before it is taken, and what stays reserved is what the request takes. Where the

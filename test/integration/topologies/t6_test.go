@@ -447,7 +447,7 @@ func TestT6Detached(t *testing.T) {
 
 	step(t, "a credential is revoked", func(t *testing.T) {
 		r.answers(t, lost, "3", nodes...)
-		d.revokes(t, lost, "a till was stolen", large.cluster, small.cluster)
+		d.revokes(t, lost, large.cluster, small.cluster)
 		r.revoked(t, lost, nodes...)
 		r.answers(t, key, "3", nodes...)
 	})

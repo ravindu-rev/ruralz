@@ -41,6 +41,7 @@ func surfaces() map[string]Endpoint {
 		"anthropic": {Dialect: v1alpha1.AIDialectAnthropic, API: APIMessages},
 		"gemini":    {Dialect: v1alpha1.AIDialectGemini, API: APIGemini},
 		"bedrock":   {Dialect: v1alpha1.AIDialectBedrock, API: APIConverse},
+		"invoke":    {Dialect: v1alpha1.AIDialectBedrock, API: APIInvoke},
 		"ollama":    {Dialect: v1alpha1.AIDialectOllama, API: APIOllama},
 	}
 }
@@ -62,6 +63,7 @@ func TestProblem(t *testing.T) {
 		"anthropic": `{"type":"error","error":{"type":"invalid_request_error","message":"` + said + `","details":{"error_code":"RZ-AI-002"}},"request_id":"` + requestID + `",` + doc,
 		"gemini":    `{"error":{"code":400,"message":"` + said + `","status":"INVALID_ARGUMENT"},` + doc,
 		"bedrock":   `{"message":"` + said + `",` + doc,
+		"invoke":    `{"message":"` + said + `",` + doc,
 		"ollama":    `{"error":"` + said + `",` + doc,
 	}
 	p := problemOf("RZ-AI-002", http.StatusBadRequest, `messages[0].name has "no" place`)
@@ -74,7 +76,7 @@ func TestProblem(t *testing.T) {
 			t.Errorf("%s: the body is no strict JSON", name)
 		}
 		var wanted http.Header
-		if name == "bedrock" {
+		if e.Dialect == v1alpha1.AIDialectBedrock {
 			wanted = http.Header{"X-Amzn-Errortype": {"ValidationException"}}
 		}
 		if !maps.EqualFunc(header, wanted, slices.Equal[[]string]) {
@@ -140,16 +142,23 @@ func TestProblemSaysTheStatus(t *testing.T) {
 		if doc := read("gemini"); doc.Error.Status != c.google {
 			t.Errorf("gemini names a %d %s, want %s", c.status, doc.Error.Status, c.google)
 		}
-		header, body := surfaces()["bedrock"].Problem(p, "")
-		if got := header.Get("x-amzn-errortype"); got != c.aws {
-			t.Errorf("bedrock names a %d %s, want %s", c.status, got, c.aws)
-		}
-		m, err := eventstream.Parse(NewReader(streamOf(v1alpha1.AIDialectBedrock, APIConverse), FramingEvents, AnswerOptions{}).Problem(p))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := string(m.Text(eventstream.HeaderExceptionType)); got != c.stream || !bytes.Equal(m.Payload, body) {
-			t.Errorf("a stream of bedrock names a %d %s, want %s, with %s", c.status, got, c.stream, m.Payload)
+		for _, name := range []string{"bedrock", "invoke"} {
+			header, body := surfaces()[name].Problem(p, "")
+			if got := header.Get("x-amzn-errortype"); got != c.aws {
+				t.Errorf("%s names a %d %s, want %s", name, c.status, got, c.aws)
+			}
+			m, err := eventstream.Parse(NewReader(streamOf(v1alpha1.AIDialectBedrock, surfaces()[name].API), FramingEvents, AnswerOptions{}).Problem(p))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := c.stream
+			if name == "invoke" && c.aws == "ModelTimeoutException" {
+				// A stream of InvokeModel has an exception for a model that took too long.
+				want = "modelTimeoutException"
+			}
+			if got := string(m.Text(eventstream.HeaderExceptionType)); got != want || !bytes.Equal(m.Payload, body) {
+				t.Errorf("a stream of %s names a %d %s, want %s, with %s", name, c.status, got, want, m.Payload)
+			}
 		}
 	}
 	for _, code := range errcode.All() {
@@ -446,7 +455,8 @@ func TestMatchSaysTheAPI(t *testing.T) {
 		{v1alpha1.AIDialectMistral, "POST", responsesPath, APIChat},
 		{v1alpha1.AIDialectAnthropic, "POST", chatPath, APIMessages},
 		{v1alpha1.AIDialectGemini, "POST", "/v1beta/files", APIGemini},
-		{v1alpha1.AIDialectBedrock, "POST", "/model/m/invoke", APIConverse},
+		{v1alpha1.AIDialectBedrock, "POST", "/model/m/invoke-with-bidirectional-stream", APIConverse},
+		{v1alpha1.AIDialectBedrock, "GET", invokePath, APIInvoke},
 		{v1alpha1.AIDialectOllama, "DELETE", "/api/chat", APIOllama},
 	} {
 		e, err := Match(c.dialect, c.method, c.path)

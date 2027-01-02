@@ -63,9 +63,10 @@ type EnrollerConfig struct {
 	// Credentials reads the credential; nil without a token file, and every
 	// Enrollment then fails with ErrNoCredential.
 	Credentials CredentialSource
-	// Dial returns a client whose dial trusts the server CA of fingerprint
-	// serverCA alone and presents no certificate.
-	Dial func(serverCA string) (Caller, error)
+	// Dial returns a client for cred: its dial trusts the server CA that cred
+	// names alone, takes no regional relay that does not serve the Cluster that cred
+	// names, and presents no certificate.
+	Dial func(cred Credential) (Caller, error)
 	// Version is the Node's product version and SchemaLevels the highest
 	// schema level it serves per apiVersion.
 	Version      string
@@ -160,7 +161,7 @@ func (e *Enroller) Enroll(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("enrollment: %w", err)
 	}
-	c, err := e.cfg.Dial(cred.ServerCA)
+	c, err := e.cfg.Dial(cred)
 	if err != nil {
 		return fmt.Errorf("enrollment: %w", err)
 	}

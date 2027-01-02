@@ -4,7 +4,7 @@
 package genai
 
 import (
-	"bytes"
+	"errors"
 	"math/bits"
 	"slices"
 
@@ -159,23 +159,15 @@ func (r *Recorder) Sent(f dialect.Framing, b []byte, last bool) {
 	case len(b) == 0, f == dialect.FramingNone && !last:
 		return
 	}
-	limit := readCost(b)
 	// The Framer may copy the frames, and a read takes a few KiB that it does
 	// not count.
-	if room := limit + int64(len(b)) + 12<<10; r.purse.take(room) {
+	if room := int64(len(b)) + 12<<10; r.purse.take(room) {
 		if r.reader == nil {
 			r.reader = dialect.NewReader(r.format, f, dialect.AnswerOptions{})
 			r.out = newBox(&r.purse, r.format.Dialect, outputSlack)
 		}
-		r.reader.Limit(limit)
 		r.ended = !r.read(f, b)
-		kept := r.reader.Kept()
-		if more := kept - r.kept - room; more > 0 {
-			r.purse.take(more)
-		} else {
-			r.purse.give(-more)
-		}
-		r.kept = kept
+		r.purse.give(room)
 	}
 	page := int64(cap(r.page))
 	r.page = nil
@@ -184,16 +176,8 @@ func (r *Recorder) Sent(f dialect.Framing, b []byte, last bool) {
 	}
 }
 
-// readCost returns what a dialect.Reader may take beside b to read it: some 50
-// bytes for each value and each name of most answers, and 300 at the most where
-// each is a part of its own, as the fields are that an API does not have.
-func readCost(b []byte) int64 {
-	n := 0
-	for _, mark := range []string{",", ":", "[", "{"} {
-		n += bytes.Count(b, []byte(mark))
-	}
-	return 4<<10 + int64(len(b)) + 320*int64(n)
-}
+// errNoRoom ends the read of an answer for which the budget has no room.
+var errNoRoom = errors.New("no room for the text of an answer")
 
 // read records the frames in b, and reports false for one that cannot be read.
 // What was recorded before it stays.
@@ -213,18 +197,32 @@ func (r *Recorder) read(f dialect.Framing, b []byte) bool {
 	return err == nil && (len(rest) == 0 || r.frame(rest))
 }
 
-// frame records one event of the answer, or all of it.
+// frame records one event of the answer, or all of it. What the read takes, of which
+// the length of b says little, is gone behind it, but for what the reader keeps.
 func (r *Recorder) frame(b []byte) bool {
-	e, err := r.reader.Read(b)
-	if err != nil {
-		return false
-	}
-	for i := range e.Parts {
-		if p := &e.Parts[i]; p.Message >= 0 && !p.Repeat && !p.Echo {
-			r.out.follow(&e.Content, i)
+	took := int64(0)
+	e, err := r.reader.ReadWith(b, func(n int64) error {
+		if !r.purse.take(n) {
+			return errNoRoom
+		}
+		took += n
+		return nil
+	})
+	if err == nil {
+		for i := range e.Parts {
+			if p := &e.Parts[i]; p.Message >= 0 && !p.Repeat && !p.Echo {
+				r.out.follow(&e.Content, i)
+			}
 		}
 	}
-	return true
+	kept := r.reader.Kept()
+	if more := kept - r.kept - took; more > 0 {
+		r.purse.take(more)
+	} else {
+		r.purse.give(-more)
+	}
+	r.kept = kept
+	return err == nil
 }
 
 // Attach gives the span what was recorded: that of the attempt that answered or,

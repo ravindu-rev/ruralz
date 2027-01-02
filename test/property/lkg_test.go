@@ -20,6 +20,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
+	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
@@ -29,7 +30,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/reload"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/source"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
+	"github.com/ravindu-rev/ruralz/internal/testkit/unserved"
 )
 
 // Codes of the gate steps FuzzLastKnownGoodFileMode drives.
@@ -42,6 +45,16 @@ const (
 	codeFault    = "RZ-CFG-045"
 )
 
+// lkgTools is sharedTools for a build of milestone M3, which serves nothing of
+// unserved.Registry.
+var lkgTools = sync.OnceValues(func() (*toolchain, error) {
+	tc, err := sharedTools()
+	if err != nil {
+		return nil, err
+	}
+	return newToolchain(tc.cel, pipeline.Options{Schemas: tc.pipe.Schemas(), Registry: unserved.Registry(milestone.Serving{Release: 3})})
+})
+
 // lkgKind is what a rendered source holds.
 type lkgKind int
 
@@ -53,8 +66,8 @@ const (
 	srcParse
 	// srcRef fails stage H, references: RZ-CFG-009.
 	srcRef
-	// srcUnserved has a protocol of a later milestone, so it passes the
-	// pipeline and fails the Node's serve check: RZ-CFG-040.
+	// srcUnserved has a protocol that the build does not serve (lkgTools), so
+	// it passes the pipeline and fails the Node's serve check: RZ-CFG-040.
 	srcUnserved
 	// srcSecret names a file secret that does not exist yet: the
 	// transient RZ-CFG-026.
@@ -151,8 +164,11 @@ type lkgEnv struct {
 // newLKGEnv starts the first process, the lock holder, on a valid source.
 func newLKGEnv(t *testing.T) *lkgEnv {
 	t.Helper()
-	e := &lkgEnv{t: t, tc: tools(t), clk: clocktest.New(epoch()), part: &faultPart{}}
-	var err error
+	tc, err := lkgTools()
+	if err != nil {
+		t.Fatalf("build the configuration pipeline: %v", err)
+	}
+	e := &lkgEnv{t: t, tc: tc, clk: clocktest.New(epoch()), part: &faultPart{}}
 	if e.dir, err = nodedir.Open(t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
@@ -406,15 +422,17 @@ func lkgBundle(n int, kind lkgKind, secret string) map[string][]byte {
 		return map[string][]byte{"ruralz.yaml": []byte("apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata: [unclosed\n")}
 	}
 	ann := fmt.Sprintf("{property.ruralz.test/render: %q}", strconv.Itoa(n))
-	protocol, upstream := "http", "u"
+	// What the protocol adds to the Upstream keeps the Bundle valid, so that
+	// the serve check alone refuses it.
+	protocol, messaging, upstream := "http", "", "u"
 	if kind == srcUnserved {
-		protocol = "kafka"
+		protocol, messaging = "kafka", "  messaging: {topic: renders}\n"
 	}
 	if kind == srcRef {
 		upstream = "missing"
 	}
 	docs := "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata: {name: edge, annotations: " + ann + "}\nspec:\n  listeners:\n    - {name: http, protocol: http, port: 8080}\n" +
-		"---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: u}\nspec:\n  protocol: " + protocol + "\n  endpoints: [{address: \"127.0.0.1:9\"}]\n" +
+		"---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: u}\nspec:\n  protocol: " + protocol + "\n  endpoints: [{address: \"127.0.0.1:9\"}]\n" + messaging +
 		"---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: r}\nspec:\n  match: {path: {prefix: /}}\n  upstreams: [{name: " + upstream + "}]\n"
 	if kind == srcSecret {
 		docs += "---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: oauth}\nspec:\n  type: auth.upstream-oauth2\n" +

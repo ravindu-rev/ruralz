@@ -1,0 +1,139 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 94,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "calls"
+    },
+    "path": [
+      "spec",
+      "upstreams",
+      {
+        "name": "calls"
+      }
+    ],
+    "message": "Upstream \"calls\" has protocol grpc, and the messages that match.topic takes go to http, kafka, nats and mqtt Upstreams",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 33,
+        "column": 1,
+        "message": "declared in"
+      }
+    ]
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 104,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "graph"
+    },
+    "path": [
+      "spec",
+      "upstreams",
+      {
+        "name": "graph"
+      }
+    ],
+    "message": "Upstream \"graph\" has protocol graphql, and the messages that match.topic takes go to http, kafka, nats and mqtt Upstreams",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 42,
+        "column": 1,
+        "message": "declared in"
+      }
+    ]
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 114,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "sessions"
+    },
+    "path": [
+      "spec",
+      "upstreams",
+      {
+        "name": "sessions"
+      }
+    ],
+    "message": "Upstream \"sessions\" has protocol websocket, and the messages that match.topic takes go to http, kafka, nats and mqtt Upstreams",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 51,
+        "column": 1,
+        "message": "declared in"
+      }
+    ]
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 124,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "models"
+    },
+    "path": [
+      "spec",
+      "upstreams",
+      {
+        "name": "models"
+      }
+    ],
+    "message": "Upstream \"models\" has protocol ai, and the messages that match.topic takes go to http, kafka, nats and mqtt Upstreams",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 60,
+        "column": 1,
+        "message": "declared in"
+      }
+    ]
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 140,
+    "column": 19,
+    "resource": {
+      "kind": "Route",
+      "name": "step"
+    },
+    "path": [
+      "spec",
+      "composition",
+      "steps",
+      {
+        "name": "answer"
+      },
+      "upstream"
+    ],
+    "message": "step \"answer\" calls Upstream \"models\" of protocol ai, and a step of a Route with match.topic calls an http Upstream",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 60,
+        "column": 1,
+        "message": "declared in"
+      }
+    ]
+  }
+]

@@ -351,6 +351,38 @@ func TestBudgetSetExternal(t *testing.T) {
 }
 
 // TestAccountUnbound: the zero Account refuses and releases nothing.
+// TestBudgetHolds: what a budget has room for when it is empty depends on neither what is
+// reserved now nor what the other process of a handover has.
+func TestBudgetHolds(t *testing.T) {
+	for _, tt := range []struct {
+		total, most int64
+	}{
+		{0, 0},
+		{Increment - 1, 0},
+		{Increment, Increment},
+		{4 * Increment, 3 * Increment},
+		{9*Increment + 5, 7 * Increment},
+		{512 << 20, 384 << 20},
+	} {
+		b := NewBudget(tt.total, nil)
+		var a Account
+		a.Bind(b, Gate, 0)
+		if err := a.Reserve(tt.most); err != nil {
+			t.Errorf("total %d: Reserve(%d) = %v", tt.total, tt.most, err)
+		}
+		for n, want := range map[int64]bool{-1: true, 0: true, tt.most: true, tt.most + 1: false, 1<<63 - 1: false} {
+			if got := b.Holds(n); got != want {
+				t.Errorf("total %d: Holds(%d) = %t beside %d reserved bytes, want %t", tt.total, n, got, a.Reserved(), want)
+			}
+			b.SetExternal(tt.total)
+			if got := b.Holds(n); got != want {
+				t.Errorf("total %d: Holds(%d) = %t during a handover, want %t", tt.total, n, got, want)
+			}
+			b.SetExternal(0)
+		}
+	}
+}
+
 func TestAccountUnbound(t *testing.T) {
 	var a Account
 	if err := a.Reserve(1); !errors.Is(err, ErrBudget) {

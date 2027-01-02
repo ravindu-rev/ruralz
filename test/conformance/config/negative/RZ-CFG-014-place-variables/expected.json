@@ -15,6 +15,6 @@
       "when"
     ],
     "message": "CEL Route.spec.match.when: undeclared reference to 'consumer'",
-    "hint": "Route.spec.match.when has request, source, now"
+    "hint": "Route.spec.match.when has request, source, now, region"
   }
 ]

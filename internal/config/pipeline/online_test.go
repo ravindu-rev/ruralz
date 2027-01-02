@@ -84,7 +84,8 @@ func (f *fakePluginChecker) Check(_ context.Context, plugins []hub.PluginCheck) 
 // TestOnlinePlugins: every Plugin is fetched by its image, a fetch failure
 // keeping its code at spec.image (RZ-CFG-028 when it has none); the
 // fetched ones go to the checker with the configs of the plugin Policies
-// some chain runs, and its findings land on the Plugin or on the Policy.
+// some chain runs, and its findings land on the Plugin or on the Policy, a
+// warning among them refusing nothing.
 func TestOnlinePlugins(t *testing.T) {
 	const image = "ghcr.io/acme/ruralz-plugins/geo-block:1.4.0@sha256:fc37c2971bb6e82aa12a871aed718818afcf45ab42bd093f0cf52f4ad8045435"
 	shop := loader.Source{Path: filepath.Join(examplesDir, "shop-bundle")}
@@ -103,6 +104,18 @@ func TestOnlinePlugins(t *testing.T) {
 	if len(checker.got) != 1 || checker.got[0].Name != "geo-block" || string(checker.got[0].Binary) != "wasm" ||
 		len(checker.got[0].Configs) != 1 || checker.got[0].Configs[0].Policy != "geo-block-default" {
 		t.Errorf("checked %+v", checker.got)
+	}
+	checker = &fakePluginChecker{findings: []hub.PluginFinding{
+		{Plugin: "geo-block", Code: "RZ-CFG-028", Severity: diag.SeverityWarning, Path: diag.Path{diag.Field("spec"), diag.Field("image")}, Message: "may fail"},
+	}}
+	p = newPipeline(t, Options{PluginArtifacts: fakePluginArtifacts{bins: map[string][]byte{image: []byte("wasm")}}, Plugins: checker})
+	if res, err = p.Run(t.Context(), Request{Source: shop, Online: true}); err != nil {
+		t.Fatal(err)
+	}
+	wantTexts(t, "a warning of the checker", res.Diagnostics,
+		`plugins/geo-block.yaml:6:10 warning RZ-CFG-028 Plugin/geo-block spec.image: may fail`)
+	if res.HasErrors() {
+		t.Error("a warning of the checker refuses the Bundle")
 	}
 	for name, tt := range map[string]struct {
 		err  error

@@ -406,19 +406,30 @@ func TestTranslationOfEmbeddings(t *testing.T) {
 // TestDroppedFieldsSayNothing: the plain request and one with the fields that
 // change no answer make one body, down to the byte.
 func TestDroppedFieldsSayNothing(t *testing.T) {
-	const dropped = `"user":"u","safety_identifier":"s","store":true,"service_tier":"flex","prediction":{"type":"content","content":"x"},` +
-		`"prompt_cache_options":{"mode":"explicit"},"prompt_cache_retention":"24h","verbosity":"medium","logit_bias":{},"modalities":["text"]`
-	for _, to := range targets()[1:] {
-		_, plain, err := facadeCall("/v1/chat/completions", cell{}.body(), to, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, got, err := facadeCall("/v1/chat/completions", cell{fields: dropped}.body(), to, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(got.Body, plain.Body) {
-			t.Errorf("%s: %s, want %s", to.dialect, got.Body, plain.Body)
+	const (
+		both    = `"user":"u","safety_identifier":"s","store":true,"service_tier":"flex","prompt_cache_options":{"mode":"explicit"},"prompt_cache_retention":"24h",`
+		dropped = both + `"prediction":{"type":"content","content":"x"},"verbosity":"medium","logit_bias":{},"modalities":["text"]`
+		said    = both + `"max_tool_calls":3,"truncation":"disabled","background":false,"background_options":{"completion_window":"soonest"},` +
+			`"text":{"format":{"type":"text"},"verbosity":"medium"},"reasoning":{"context":"auto","mode":"standard"},"context_management":[],` +
+			`"image":{"context_compression":"auto"},"access_programs":{"cyber":"standard"},"top_logprobs":3,` +
+			`"include":["web_search_call.results","message.input_image.image_url"]`
+	)
+	for path, bodies := range map[string][2]string{
+		"/v1/chat/completions": {cell{}.body(), cell{fields: dropped}.body()},
+		"/v1/responses":        {wish{}.body(), wish{fields: said}.body()},
+	} {
+		for _, to := range targets()[1:] {
+			plain, err := facadeCallOf(path, bodies[0], to, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := facadeCallOf(path, bodies[1], to, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got.Body, plain.Body) {
+				t.Errorf("%s, %s: %s, want %s", to.dialect, path, got.Body, plain.Body)
+			}
 		}
 	}
 }
@@ -508,6 +519,20 @@ func TestCallHasOneResult(t *testing.T) {
 		twice  = "answers a call that has a result before it"
 		none   = "names no call before it that it answers"
 	)
+	refuses := func(name, path, body, field, reason string) {
+		for _, to := range targets()[1:] {
+			_, err := facadeCallOf(path, body, to, nil)
+			var refusal *Refusal
+			switch {
+			case field == "":
+				if err != nil {
+					t.Errorf("%s, %s: %v", name, to.dialect, err)
+				}
+			case !errors.As(err, &refusal) || refusal.Field != field || refusal.Reason != reason:
+				t.Errorf("%s, %s: %v, want %s %s", name, to.dialect, err, field, reason)
+			}
+		}
+	}
 	for name, c := range map[string]struct{ messages, field, reason string }{
 		"by ID":                   {callsF + "," + answerF + "," + answerF, "messages[3]", twice},
 		"by ID, much later":       {callsF + "," + answerF + "," + saysHi + "," + answerF, "messages[4]", twice},
@@ -519,19 +544,16 @@ func TestCallHasOneResult(t *testing.T) {
 		"of a call in a new turn": {callsF + "," + answerF + "," + callsF + "," + answerF, "", ""},
 		"of an old call again":    {old + "," + result + "," + old + "," + result, "", ""},
 	} {
-		body := cell{fields: tools, messages: saysHi + "," + c.messages}.body()
-		for _, to := range targets()[1:] {
-			_, _, err := facadeCall("/v1/chat/completions", body, to, nil)
-			var refusal *Refusal
-			switch {
-			case c.field == "":
-				if err != nil {
-					t.Errorf("%s, %s: %v", name, to.dialect, err)
-				}
-			case !errors.As(err, &refusal) || refusal.Field != c.field || refusal.Reason != c.reason:
-				t.Errorf("%s, %s: %v, want %s %s", name, to.dialect, err, c.field, c.reason)
-			}
-		}
+		refuses(name, "/v1/chat/completions", cell{fields: tools, messages: saysHi + "," + c.messages}.body(), c.field, c.reason)
+	}
+	for name, c := range map[string]struct{ items, field, reason string }{
+		"twice":            {itemCall + "," + itemDone + "," + itemDone, "input[3]", twice},
+		"twice, later on":  {itemCall + "," + itemDone + "," + userHi + "," + itemDone, "input[4]", twice},
+		"without a call":   {itemDone, "input[1]", none},
+		"before its call":  {itemDone + "," + itemCall, "input[1]", none},
+		"of a second call": {itemCall + "," + itemDone + "," + itemCall + "," + itemDone, "", ""},
+	} {
+		refuses(name, "/v1/responses", wish{fields: twoTools, input: userHi + "," + c.items}.body(), c.field, c.reason)
 	}
 }
 
@@ -552,6 +574,7 @@ func TestCallLimits(t *testing.T) {
 	for _, to := range targets()[1:] {
 		for _, c := range []struct{ path, body string }{
 			{path, cell{fields: tools}.body()},
+			{"/v1/responses", wish{fields: twoTools}.body()},
 			{"/v1/embeddings", `{"model":"assistant","input":["a","b"]}`},
 		} {
 			_, free, err := facadeCall(c.path, c.body, to, nil)
@@ -561,7 +584,8 @@ func TestCallLimits(t *testing.T) {
 				}
 				continue
 			}
-			size := int64(len(free.Body))
+			// What the answer repeats of a Responses request is under the same limit.
+			size := int64(max(len(free.Body), len(free.Echo)))
 			call, err := facadeCallOf(c.path, c.body, to, limited(size))
 			if err != nil || !bytes.Equal(call.Body, free.Body) {
 				t.Errorf("%s: a body of its limit: %v", to.dialect, err)

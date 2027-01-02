@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/ai"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -67,6 +68,8 @@ type encoder struct {
 	// mint makes an ID that starts with prefix, and store one that names
 	// state the account keeps.
 	mint, store func(prefix string) string
+	// sign makes what signs a text of the reasoning.
+	sign func(text string) string
 
 	// id is the ID of a stream of Chat Completions, which every chunk bears.
 	id     string
@@ -103,6 +106,9 @@ func (e *encoder) wholeCalls() bool {
 		return false
 	}
 }
+
+// signature is what signs the reasoning of the answer.
+func (e *encoder) signature() string { return e.sign(strings.Join(e.a.Thinking, "")) }
 
 // fail keeps the first error of an encoding.
 func (e *encoder) fail(err error) {

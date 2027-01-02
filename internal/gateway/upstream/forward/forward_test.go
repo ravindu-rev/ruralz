@@ -101,8 +101,8 @@ func TestForwardAllZeroWeightsWeighOne(t *testing.T) {
 }
 
 // TestForwardRepicksAfterRefusal checks the pick again: a leg refused
-// before any attempt is sent, 503 RZ-UP-005, RZ-UP-006 or RZ-UP-008, is
-// followed by a leg to another entry, whose response answers.
+// before any attempt is sent, 503 RZ-UP-005, RZ-UP-006, RZ-UP-008 or
+// RZ-UP-012, is followed by a leg to another entry, whose response answers.
 func TestForwardRepicksAfterRefusal(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -112,6 +112,7 @@ func TestForwardRepicksAfterRefusal(t *testing.T) {
 		{"breaker open", resilience.GateBreaker, "RZ-UP-005"},
 		{"bulkhead full", resilience.GateBulkhead, "RZ-UP-006"},
 		{"no Endpoint", resilience.GateNoEndpoint, "RZ-UP-008"},
+		{"no place for a message", resilience.GateUnconfirmed, "RZ-UP-012"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, b := refusing("a", tc.gate), serving("b")

@@ -23,10 +23,10 @@ const (
 	// opsPerEntry bounds the deletions and signatures of one entry.
 	opsPerEntry = 200
 	// reconnectGrace is how long a Node may take to reconnect after a
-	// replica was lost or a leader changed (target)
+	// replica or a regional relay was lost or a leader changed (target)
 	// (docs/architecture/04-control-plane-and-gitops.md "Replica roles"):
-	// until it passed, the Revisions Nodes report are not all known and no
-	// Revision is deleted.
+	// until it passed, the Revisions that the Nodes of a Cluster report are not
+	// all known, and no Revision of an Environment that they run is deleted.
 	reconnectGrace = 5 * time.Minute
 )
 
@@ -44,12 +44,16 @@ func (b *Builder) Prune(ctx context.Context) error {
 	defer free()
 	var ops []controlstore.Op
 	keep := map[controlstore.Digest]bool{}
+	var runs map[served]bool
 	if err := b.view(func(v controlstore.View) error {
 		flying, err := inFlight(v, keep)
 		if err != nil {
 			return err
 		}
 		if ops, err = staleBuilds(v, flying, keep); err != nil {
+			return err
+		}
+		if runs, err = environmentsOf(v); err != nil {
 			return err
 		}
 		return delivered(v, keep)
@@ -59,15 +63,18 @@ func (b *Builder) Prune(ctx context.Context) error {
 	if err := b.apply(ctx, ops, ""); err != nil {
 		return fmt.Errorf("builder: delete old builds: %w", err)
 	}
+	unheard := map[string]bool{}
 	if live := b.o.Live; live != nil {
-		if b.o.Clock.Now().Before(live.Steady().Add(reconnectGrace)) {
-			return nil
+		for s := range runs {
+			if b.o.Clock.Now().Before(live.Steady(s.cluster).Add(reconnectGrace)) {
+				unheard[s.environment] = true
+			}
 		}
 		for _, n := range live.Nodes("") {
 			keep[n.ActiveDigest], keep[n.LKGDigest] = true, true
 		}
 	}
-	n, err := b.o.Store.PruneRevisions(ctx, func(_ string, d controlstore.Digest) bool { return keep[d] })
+	n, err := b.o.Store.PruneRevisions(ctx, func(environment string, d controlstore.Digest) bool { return unheard[environment] || keep[d] })
 	if err != nil {
 		return fmt.Errorf("builder: delete old Revisions: %w", err)
 	}
@@ -96,6 +103,31 @@ func (b *Builder) Prune(ctx context.Context) error {
 		return fmt.Errorf("builder: delete the signatures of old Revisions: %w", err)
 	}
 	return nil
+}
+
+// served names an Environment whose Revisions Nodes of a Cluster may run.
+type served struct{ cluster, environment string }
+
+// environmentsOf returns the Environment of each Cluster, and the one that each
+// enrolled Node enrolled for: its Cluster may have moved to another one since,
+// and the Node runs the Revision of the one before until it enrolls again.
+func environmentsOf(v controlstore.View) (map[served]bool, error) {
+	clusters, err := fleet.List[fleet.Cluster](v, fleet.BucketClusters, "")
+	if err != nil {
+		return nil, err
+	}
+	nodes, err := fleet.List[fleet.Node](v, fleet.BucketNodes, "")
+	if err != nil {
+		return nil, err
+	}
+	out := map[served]bool{}
+	for i := range clusters {
+		out[served{clusters[i].Name, clusters[i].Spec.Environment}] = true
+	}
+	for i := range nodes {
+		out[served{nodes[i].Cluster, nodes[i].Environment}] = true
+	}
+	return out, nil
 }
 
 // inFlight returns, by Environment, the changes an Environment that promotes

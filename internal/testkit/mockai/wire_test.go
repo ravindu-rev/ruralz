@@ -23,6 +23,8 @@ func full(a api) Answer {
 		w = wireChat
 	case strings.Contains(a.name, "responses"):
 		w = wireResponses
+	case strings.Contains(a.name, "invoke"):
+		w = wireInvoke
 	}
 	can := abilities(a.dialect, w, a.stream)
 	u := ai.Usage{Input: 1000, Output: 50}
@@ -98,6 +100,9 @@ func TestSpecialAnswers(t *testing.T) {
 		{"gemini blocked", "gemini", Answer{Stop: StopBlocked}},
 		{"gemini refused stream", "gemini stream", Answer{Stop: StopRefused}},
 		{"bedrock refused stream", "bedrock converse stream", Answer{Stop: StopRefused}},
+		{"bedrock invoke refused stream", "bedrock invoke stream", Answer{Stop: StopRefused}},
+		{"bedrock invoke guardrail stream", "bedrock invoke stream", Answer{Text: []string{"No."}, Stop: StopGuardrail}},
+		{"bedrock invoke guardrail", "bedrock invoke", Answer{Text: []string{"No."}, Stop: StopGuardrail, UsageAt: UsageNever}},
 		{"mistral usage after stream", "mistral chat stream", Answer{Text: []string{"Hi"}, UsageAt: UsageAfter}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -131,6 +136,7 @@ func TestStops(t *testing.T) {
 		{"anthropic messages", [8]string{"end_turn", "max_tokens", "tool_use", "refusal", none, none, "model_context_window_exceeded", none}},
 		{"gemini", [8]string{"STOP", "MAX_TOKENS", "STOP", "SAFETY", `"promptFeedback":{"blockReason":"PROHIBITED_CONTENT"`, none, none, none}},
 		{"bedrock converse", [8]string{"end_turn", "max_tokens", "tool_use", "content_filtered", none, "guardrail_intervened", "model_context_window_exceeded", none}},
+		{"bedrock invoke", [8]string{"end_turn", "max_tokens", "tool_use", "refusal", none, `"amazon-bedrock-guardrailAction":"INTERVENED"`, "model_context_window_exceeded", none}},
 		{"ollama", [8]string{"stop", "length", "stop", none, none, none, none, none}},
 	} {
 		for i, a := range []Answer{
@@ -223,6 +229,9 @@ func TestFailures(t *testing.T) {
 						continue // not every error of bedrock is an exception of its stream
 					}
 					res := send(t, s, a.path, a.body)
+					if d == v1alpha1.AIDialectBedrock && res.status == http.StatusInternalServerError {
+						continue // one that the stream of its other API alone has
+					}
 					if res.status != http.StatusOK {
 						t.Errorf("%s in the stream of %s has status %d", f, a.name, res.status)
 					}

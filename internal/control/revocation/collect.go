@@ -32,6 +32,11 @@ type watch struct {
 	// Cluster last had no connected Node to report any.
 	seen      map[sighting]time.Time
 	unwatched map[string]time.Time
+	// behind is since when each connected Node, by its node.id, has not
+	// acknowledged all key entries of its Cluster, and lacked when such a Node
+	// last had not for longer than ackGrace.
+	behind map[string]time.Time
+	lacked map[sighting]time.Time
 	// serving are the keys that a connected Node reports served.
 	serving map[sighting]struct{}
 }
@@ -44,11 +49,15 @@ type sighting struct {
 
 // newWatch returns an empty watch.
 func newWatch() watch {
-	return watch{seen: map[sighting]time.Time{}, unwatched: map[string]time.Time{}, serving: map[sighting]struct{}{}}
+	return watch{
+		seen: map[sighting]time.Time{}, unwatched: map[string]time.Time{}, behind: map[string]time.Time{}, lacked: map[sighting]time.Time{},
+		serving: map[sighting]struct{}{},
+	}
 }
 
 // observe takes in what Nodes report of the revoked IdP keys, and logs a
-// key whose issuer still serves it.
+// key whose issuer still serves it. Only a Node that holds the entry of a key
+// looks for the key.
 func (k *keeper) observe(ctx context.Context) {
 	live := k.s.o.Live()
 	if live == nil {
@@ -58,17 +67,23 @@ func (k *keeper) observe(ctx context.Context) {
 	next := newWatch()
 	for cluster, f := range *k.s.feeds.Load() {
 		revoked := map[credential]int{}
+		newest := uint64(0)
 		for i := range f.recs {
 			if f.recs[i].typ == revocation.TypeKey {
 				revoked[f.recs[i].cred] = i
+				newest = max(newest, f.recs[i].seq)
 			}
 		}
 		if len(revoked) == 0 {
 			continue
 		}
 		for id := range revoked {
-			if t, ok := k.watch.seen[sighting{cluster: cluster, id: id}]; ok {
-				next.seen[sighting{cluster: cluster, id: id}] = t
+			at := sighting{cluster: cluster, id: id}
+			if t, ok := k.watch.seen[at]; ok {
+				next.seen[at] = t
+			}
+			if t, ok := k.watch.lacked[at]; ok {
+				next.lacked[at] = t
 			}
 		}
 		next.unwatched[cluster] = k.watch.unwatched[cluster]
@@ -76,6 +91,20 @@ func (k *keeper) observe(ctx context.Context) {
 		for _, n := range live.Nodes(cluster) {
 			if n.Connected {
 				connected++
+				if n.RevocationSeq < newest {
+					since, ok := k.watch.behind[n.NodeID]
+					if !ok {
+						since = now
+					}
+					next.behind[n.NodeID] = since
+					if now.Sub(since) >= ackGrace {
+						for id, i := range revoked {
+							if f.recs[i].seq > n.RevocationSeq {
+								next.lacked[sighting{cluster: cluster, id: id}] = now
+							}
+						}
+					}
+				}
 			}
 			for _, key := range n.RevokedKeysServed {
 				id := credentialOf(revocation.Item{Type: revocation.TypeKey, Issuer: key.Issuer, KID: key.KeyID})
@@ -290,22 +319,23 @@ func (d *draft) tombstone(who access.Who, environment string, t tombstone) error
 
 // unseenKeys returns the key entries whose key no Node saw served for
 // KeyUnseen, all through which Nodes were there to see it: since the entry
-// was added, since this replica or another that holds Control Streams came
-// or went, and since the Cluster had no connected Node.
+// was added, since this replica, or another or a regional relay that holds
+// Control Streams of the Cluster, came or went, since the Cluster had no
+// connected Node, and since a connected one lacked the entry.
 func (k *keeper) unseenKeys(cluster string, f *feed, now time.Time) []ending {
 	live := k.s.o.Live()
 	if live == nil {
 		return nil
 	}
-	steady := live.Steady()
+	steady := live.Steady(cluster)
 	var out []ending
 	for i := range f.recs {
 		r := &f.recs[i]
 		if r.typ != revocation.TypeKey {
 			continue
 		}
-		last := time.Unix(0, r.at)
-		for _, t := range []time.Time{steady, k.watch.unwatched[cluster], k.watch.seen[sighting{cluster: cluster, id: r.cred}]} {
+		last, at := time.Unix(0, r.at), sighting{cluster: cluster, id: r.cred}
+		for _, t := range []time.Time{steady, k.watch.unwatched[cluster], k.watch.seen[at], k.watch.lacked[at]} {
 			if t.After(last) {
 				last = t
 			}

@@ -125,7 +125,7 @@ func (s *Texts) Drop() {
 // (docs/architecture/06-ai-llm-gateway.md "Memory of AI traffic").
 func (s *Texts) Apply(ctx context.Context, x filter.Exchange) error {
 	all, err := s.changes, s.err
-	s.changes, s.err = nil, nil
+	s.changes, s.err, s.buffer = nil, nil, nil
 	defer x.Release(listed(cap(all)))
 	if err != nil || len(all) == 0 {
 		return err

@@ -44,6 +44,7 @@ func intermediaryCases() []intermediaryCase {
 		{"Host and :authority", caseHostAuthority},
 		{"Content-Length", caseContentLength},
 		{"HEAD and 304", caseHeadAnd304},
+		{"Fields of a message", caseFieldsOfAMessage},
 	}
 }
 
@@ -1050,6 +1051,38 @@ func caseHeadAnd304(t *testing.T, g *gateway) {
 				t.Errorf("response %v ETag %q, want 304 without content", r, r.Header.Get("ETag"))
 			}
 		})
+	})
+}
+
+// caseFieldsOfAMessage checks the row on the fields of a message: what a
+// client sends under one of their names, in the header section or in the
+// trailer section, reaches no Upstream, while the fields beside it do.
+func caseFieldsOfAMessage(t *testing.T, g *gateway) {
+	header, trailer := [][2]string{{"X-Kept", "1"}}, [][2]string{{"X-Client-Checksum", "c0ffee"}}
+	announced := "X-Client-Checksum"
+	for _, name := range [...]string{"topic", "message-id", "message-key", "message-null", "message-time", "client-id"} {
+		for _, field := range [...]string{"ruralz-" + name, "Ruralz_" + strings.ReplaceAll(name, "-", "_")} {
+			header, trailer = append(header, [2]string{field, "forged"}), append(trailer, [2]string{field, "forged"})
+			announced += ", " + field
+		}
+	}
+	header = append(header, [2]string{"Trailer", announced})
+	eachPairing(t, protos(), func(t *testing.T, p proto, u upstream) {
+		id := g.origin.newCase()
+		wantOK(t, g.do(t, p, request{
+			Method: http.MethodPost, Target: u.path(bOK), Body: []byte("payload"), Header: withCase(id, header...), Trailer: trailer,
+		}))
+		s := g.origin.only(t, id)
+		for _, section := range []http.Header{s.Header, s.Trailer} {
+			for name, v := range section {
+				if strings.HasPrefix(strings.ToLower(name), "ruralz") {
+					t.Errorf("the origin got %s %q, a field that only a message has", name, v)
+				}
+			}
+		}
+		if s.Header.Get("X-Kept") != "1" || s.Trailer.Get("X-Client-Checksum") != "c0ffee" || string(s.Body) != "payload" {
+			t.Errorf("the origin got the header %v, the body %q and the trailers %v, want them without the fields of a message alone", s.Header, s.Body, s.Trailer)
+		}
 	})
 }
 

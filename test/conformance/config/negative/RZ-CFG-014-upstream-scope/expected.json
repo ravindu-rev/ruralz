@@ -17,7 +17,7 @@
       "valueExpression"
     ],
     "message": "CEL transform.request config.set[].valueExpression: undeclared reference to 'upstream'",
-    "hint": "transform.request config.set[].valueExpression has request, source, route, consumer, auth, now",
+    "hint": "transform.request config.set[].valueExpression has request, source, route, consumer, auth, now, region",
     "related": [
       {
         "file": "ruralz.yaml",

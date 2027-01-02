@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"slices"
@@ -36,8 +37,11 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/keys"
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
+	"github.com/ravindu-rev/ruralz/internal/control/rest"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/postgres"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
 	"github.com/ravindu-rev/ruralz/internal/ulid"
 )
@@ -94,6 +98,16 @@ type harness struct {
 	// patience is how long the replicas hear nothing of one another before
 	// a follower starts an election and a leader steps down.
 	patience time.Duration
+	// database is the connection string of the database in which the replicas
+	// made next keep their Control Store, "" for replicas that keep it over
+	// Raft.
+	database string
+	// server is the server of that database, nil for a test that has none or
+	// that ends it itself.
+	server databaseServer
+	// regional has the replicas that start next be of a build that serves regional
+	// relays, as those under the postgres driver are.
+	regional bool
 	// nodes are the replicas made so far.
 	nodes []*node
 }
@@ -106,6 +120,33 @@ const (
 	alonePatience = 100 * time.Millisecond
 	groupPatience = 500 * time.Millisecond
 )
+
+// databaseServer is a PostgreSQL server that a test ends and starts again.
+type databaseServer interface {
+	Stop()
+	Restart()
+}
+
+// onDatabase returns the connection string of a database of its own for each
+// harness, and the server. It is nil, and the replicas keep their Control Store
+// over Raft, except while TestOnPostgres runs the tests of whole replicas again.
+var onDatabase func(t *testing.T) (string, databaseServer)
+
+// onStatus has the replicas that start next, under either driver, answer what
+// the others ask of a leader by the handler that wrap makes of their own.
+func (h *harness) onStatus(wrap func(answer controlstore.StatusHandler) controlstore.StatusHandler) {
+	h.tweak = func(o *Options) {
+		overRaft, onPostgres := o.Raft, o.Postgres
+		o.Raft = func(c *raft.Config) {
+			overRaft(c)
+			c.StatusHandler = wrap(c.StatusHandler)
+		}
+		o.Postgres = func(c *postgres.Config) {
+			onPostgres(c)
+			c.StatusHandler = wrap(c.StatusHandler)
+		}
+	}
+}
 
 // newGroup returns the harness of a test that runs several replicas at a
 // time.
@@ -134,12 +175,17 @@ func newHarness(t *testing.T) *harness {
 	if err := os.WriteFile(h.token, []byte("operator-token-0123456789\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if onDatabase != nil {
+		h.database, h.server = onDatabase(t)
+	}
 	return h
 }
 
-// node is one test replica.
+// node is one test replica, or a regional relay.
 type node struct {
-	h        *harness
+	h *harness
+	// relay says that it is a relay.
+	relay    bool
 	dir      string
 	cfgFile  string
 	env      map[string]string
@@ -155,6 +201,11 @@ type node struct {
 	// address is the peer address of a replica of the Helm chart, "" of
 	// another one, which advertises its loopback port.
 	address string
+	// urlFile holds the connection string of a replica under the postgres
+	// driver, "" under the raft driver.
+	urlFile string
+	// extra are the lines that writeConfig last added to the harness's.
+	extra string
 }
 
 // newNode prepares a replica with a fresh data directory, a configuration
@@ -165,28 +216,53 @@ func (h *harness) newNode(extra string) *node {
 	n := &node{h: h, dir: filepath.Join(h.t.TempDir(), "data"), cfgFile: filepath.Join(h.t.TempDir(), "ruralz-control.yaml"), out: &syncBuffer{}}
 	n.peerPort = strconv.Itoa(proc.FreePort(h.t))
 	n.peerLn = listen(h.t.Context(), h.t, n.peerPort)
-	n.writeConfig(extra)
-	n.env = map[string]string{EnvConfig: n.cfgFile, EnvDataDir: n.dir, "RURALZ_ADMIN_TOKEN_FILE": h.token}
+	if h.database != "" {
+		n.onPostgres(h.database)
+	}
+	h.add(n, extra)
 	if h.pods != nil {
 		h.pods.host(n)
 	}
 	if h.chart != nil {
 		h.chart.host(n)
 	}
-	h.nodes = append(h.nodes, n)
-	h.t.Cleanup(func() {
-		if out := n.out.String(); h.t.Failed() && out != "" {
-			h.t.Logf("log of the replica at %s:\n%s", n.advertise(), out)
-		}
-	})
 	return n
 }
 
-// writeConfig writes the configuration file.
+// add gives a prepared node its configuration file and its environment, and shows
+// its log when the test fails.
+func (h *harness) add(n *node, extra string) {
+	h.t.Helper()
+	n.writeConfig(extra)
+	n.env = map[string]string{EnvConfig: n.cfgFile, EnvDataDir: n.dir, "RURALZ_ADMIN_TOKEN_FILE": h.token}
+	h.nodes = append(h.nodes, n)
+	h.t.Cleanup(func() {
+		if out := n.out.String(); h.t.Failed() && out != "" {
+			h.t.Logf("log of the node at %s:\n%s", n.advertise(), out)
+		}
+	})
+}
+
+// writeConfig writes the configuration file, with extra, whose controlStore
+// names no driver. That of a relay holds nothing else.
 func (n *node) writeConfig(extra string) {
 	n.h.t.Helper()
-	body := "keyEncryptionKeyFile: " + n.h.kek + "\n" + n.h.settings + extra
-	if err := os.WriteFile(n.cfgFile, []byte(body), 0o600); err != nil { //nolint:gosec // G703: a file under t.TempDir.
+	n.extra = extra
+	body := ""
+	if !n.relay {
+		body = "keyEncryptionKeyFile: " + n.h.kek + "\n" + n.h.settings
+	}
+	if n.urlFile != "" {
+		const store = "controlStore:\n"
+		driver := store + "  driver: postgres\n  postgres:\n    urlFile: " + n.urlFile + "\n"
+		if strings.Contains(extra, store) {
+			extra = strings.Replace(extra, store, driver, 1)
+		} else {
+			body += driver
+		}
+	}
+	body += extra
+	if err := os.WriteFile(n.cfgFile, []byte(body), 0o600); err != nil {
 		n.h.t.Fatal(err)
 	}
 }
@@ -246,25 +322,56 @@ func (n *node) options() Options {
 	if n.h.chart != nil {
 		n.h.chart.options(n, &o)
 	}
+	if n.h.regional || n.relay {
+		serving := milestone.Preview()
+		o.Serving = &serving
+	}
+	if n.urlFile != "" {
+		n.postgresOptions(&o)
+	}
 	if n.h.tweak != nil {
 		n.h.tweak(&o)
 	}
 	return o
 }
 
-// start starts the replica and serves it until stopped.
+// start starts the replica, which serves until stopped, and returns once it
+// serves from its Control Store.
 func (n *node) start() {
+	n.h.t.Helper()
+	n.launch()
+	waitFor(n.h.t, "the replica to serve from its Control Store", func() bool {
+		if len(n.exit) > 0 {
+			n.h.t.Fatal("the replica stopped")
+		}
+		return n.r.up.Load()
+	})
+}
+
+// launch starts the replica, which serves until stopped. One whose Control
+// Store is in a database serves from it only once that answered.
+func (n *node) launch() {
+	n.h.t.Helper()
+	if err := n.run(); err != nil {
+		n.h.t.Fatalf("start: %v\n%s", err, n.out.String())
+	}
+}
+
+// run starts the replica, which serves until stopped, or returns why it does
+// not start.
+func (n *node) run() error {
 	n.h.t.Helper()
 	if n.h.patience < groupPatience && slices.ContainsFunc(n.h.nodes, func(o *node) bool { return o.r != nil }) {
 		n.h.t.Fatal("a test that runs several replicas at a time takes the harness of newGroup")
 	}
 	r, err := start(context.Background(), n.options(), n.out)
 	if err != nil {
-		n.h.t.Fatalf("start: %v\n%s", err, n.out.String())
+		return err
 	}
 	n.r, n.sigs, n.exit = r, make(chan os.Signal, 4), make(chan int, 1)
 	go func() { n.exit <- r.serve(context.Background(), n.sigs) }()
 	n.h.t.Cleanup(n.stop)
+	return nil
 }
 
 // stop sends SIGTERM and waits for the exit code.
@@ -320,7 +427,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-// issued reports whether the replica serves all three certificates.
+// issued reports whether the replica serves all its certificates.
 func (n *node) issued() bool {
 	return n.r.creds.peer.leaf() != nil && n.r.creds.server.leaf() != nil && n.r.creds.api.leaf() != nil
 }
@@ -363,7 +470,7 @@ func (n *node) hasAudit(action, digest string) bool {
 // admin requests a 9902 path, with the operator token when token is set.
 func (n *node) admin(t *testing.T, path string, token bool) (int, string) {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+n.r.lns[2].Addr().String()+path, nil)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+n.r.lns[PortAdmin].Addr().String()+path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -450,7 +557,7 @@ func TestFirstServe(t *testing.T) {
 	client := &http.Client{Transport: &http.Transport{
 		TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13, Time: h.clk.Now}, ForceAttemptHTTP2: true,
 	}}
-	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+n.r.lns[1].Addr().String()+"/ruralz.control.v1.Unknown/Call", nil)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+n.r.lns[PortStream].Addr().String()+"/ruralz.control.v1.Unknown/Call", nil)
 	req.Header.Set("Content-Type", "application/grpc")
 	resp, err := client.Do(req)
 	if err != nil {
@@ -460,7 +567,7 @@ func TestFirstServe(t *testing.T) {
 	if resp.ProtoMajor != 2 || resp.Header.Get("Grpc-Status") != grpcUnimplemented {
 		t.Errorf("8091 answered %s with grpc-status %q", resp.Proto, resp.Header.Get("Grpc-Status"))
 	}
-	req, _ = http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+n.r.lns[0].Addr().String()+"/api/v1/nothing", nil)
+	req, _ = http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+n.r.lns[PortAPI].Addr().String()+"/api/v1/nothing", nil)
 	resp, err = client.Do(req)
 	if err != nil {
 		t.Fatalf("8090: %v", err)
@@ -661,7 +768,7 @@ func TestJoinAndRenewal(t *testing.T) {
 		t.Errorf("the joined replica runs as %s, want %s", n2.r.id, res.ServerID)
 	}
 	waitFor(t, "the joined replica to vote and hold its certificates", func() bool {
-		h.walk(raft.ReportInterval)
+		h.walk(controlstore.ReportInterval)
 		voter := false
 		_ = n1.r.store.View(func(v controlstore.View) {
 			for _, m := range v.Members() {
@@ -674,14 +781,14 @@ func TestJoinAndRenewal(t *testing.T) {
 		t.Error("the join was not audited")
 	}
 	waitFor(t, "the joined replica's configuration audit entry", func() bool {
-		h.walk(raft.ReportInterval)
+		h.walk(controlstore.ReportInterval)
 		return n1.hasAudit(audit.ActionConfigApplied, n2.r.cfg.Load().Digest) && countAudit(n1, audit.ActionConfigApplied) >= 2
 	})
 	before := map[*node]time.Time{n1: n1.r.creds.server.leaf().NotBefore, n2: n2.r.creds.server.leaf().NotBefore}
 	peerBefore := n2.r.creds.peer.leaf().NotBefore
 	h.clk.Advance(pki.LeafLifetime * 2 / 3)
 	waitFor(t, "every certificate renewed", func() bool {
-		h.walk(raft.ReportInterval)
+		h.walk(controlstore.ReportInterval)
 		for n, nb := range before {
 			if !n.r.creds.server.leaf().NotBefore.After(nb) || !n.r.creds.api.leaf().NotBefore.After(nb) {
 				return false
@@ -764,6 +871,17 @@ func TestAbortOfALeader(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.r = r
+	if !r.up.Load() {
+		// The Control Store is in a database, and serve has the replica begin.
+		select {
+		case <-r.store.Ready():
+		case <-time.After(waitBound):
+			t.Fatal("the Control Store does not load")
+		}
+		if err := r.begin(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	waitFor(t, "the certificates, which a leader issues", n.issued)
 	ended := make(chan struct{})
 	go func() {
@@ -782,30 +900,10 @@ func TestAbortOfALeader(t *testing.T) {
 func TestStopTransfersLeadership(t *testing.T) {
 	h := newGroup(t)
 	n1 := h.firstServe("")
-	nodes := []*node{n1}
-	for range 2 {
-		tok, err := n1.r.joiner.Mint(t.Context(), join.MintOptions{Peer: n1.advertise()})
-		if err != nil {
-			t.Fatal(err)
-		}
-		n := h.newNode("")
-		if _, err := (join.Client{Clock: h.clk}).JoinDir(t.Context(), replicadir.Dir{Root: n.dir}, tok.String(), "", n.advertise()); err != nil {
-			t.Fatal(err)
-		}
-		n.start()
-		nodes = append(nodes, n)
-	}
+	nodes := []*node{n1, h.another(t, n1, ""), h.another(t, n1, "")}
 	waitFor(t, "three voters", func() bool {
-		h.walk(raft.ReportInterval)
-		voters := 0
-		_ = n1.r.store.View(func(v controlstore.View) {
-			for _, m := range v.Members() {
-				if m.Voter {
-					voters++
-				}
-			}
-		})
-		return voters == 3
+		h.walk(controlstore.ReportInterval)
+		return n1.votes(nodes[1]) && n1.votes(nodes[2])
 	})
 	r := n1.r
 	n1.sigs <- syscall.SIGTERM
@@ -822,6 +920,85 @@ func TestStopTransfersLeadership(t *testing.T) {
 		t.Error("the stopping replica was not draining")
 	}
 	waitFor(t, "another leader", func() bool { return nodes[1].leads() || nodes[2].leads() })
+}
+
+// TestStopEndsForwardedRequests: a follower that stops takes no request any
+// more, and a request in flight that it forwards to the leader still goes
+// through.
+func TestStopEndsForwardedRequests(t *testing.T) {
+	h := newGroup(t)
+	leader := h.firstServe("")
+	b := h.bootstrap(t, leader)
+	follower := h.joined(t, leader, "")
+	if follower.leads() {
+		t.Fatal("the replica that joined leads")
+	}
+	c := follower.client(t)
+	c.http.Transport.(*http.Transport).ExpectContinueTimeout = waitBound
+	const body = `{"name": "late", "grants": [{"role": "viewer", "scope": {"kind": "global"}}]}`
+	rd, wr := io.Pipe()
+	// The follower asks for the body once it forwards the request.
+	forwarded := make(chan struct{})
+	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{Got100Continue: sync.OnceFunc(func() { close(forwarded) })})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+follower.r.lns[PortAPI].Addr().String()+"/api/v1/access/users", rd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.nextStep()
+	req.ContentLength = int64(len(body))
+	for k, v := range with(bearer(b.adminToken), rest.HeaderTOTP, h.totpFor(t, b.adminURI), "Expect", "100-continue") {
+		req.Header.Set(k, v)
+	}
+	closing := make(chan struct{})
+	follower.r.api.RegisterOnShutdown(sync.OnceFunc(func() { close(closing) }))
+	type answer struct {
+		status int
+		body   string
+		err    error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		resp, err := c.http.Do(req)
+		if err != nil {
+			answered <- answer{err: err}
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		raw, err := io.ReadAll(resp.Body)
+		answered <- answer{status: resp.StatusCode, body: string(raw), err: err}
+	}()
+	bounded := func(what string, ch <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-ch:
+		case a := <-answered:
+			t.Fatalf("the request ended before %s: %+v", what, a)
+		case <-time.After(waitBound):
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+	bounded("the follower forwarded it", forwarded)
+	if _, err := io.WriteString(wr, body[:10]); err != nil {
+		t.Fatal(err)
+	}
+	follower.sigs <- syscall.SIGTERM
+	bounded("the follower closed 8090", closing)
+	if _, err := io.WriteString(wr, body[10:]); err != nil {
+		t.Fatal(err)
+	}
+	_ = wr.Close()
+	if a := <-answered; a.err != nil || a.status != http.StatusCreated {
+		t.Errorf("the request in flight = %d %s, %v, want 201", a.status, a.body, a.err)
+	}
+	select {
+	case code := <-follower.exit:
+		if code != ExitOK {
+			t.Errorf("exit = %d, want 0", code)
+		}
+	case <-time.After(waitBound):
+		t.Fatal("the follower did not stop")
+	}
+	follower.r = nil
 }
 
 // TestStopContext: a second stop signal cancels the leadership transfer

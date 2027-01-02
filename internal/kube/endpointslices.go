@@ -119,9 +119,10 @@ func (e *EndpointSlices) Namespace() string { return e.c.namespace }
 // reports that the Service has others. It lets the API server answer from
 // its watch cache: the Follow sees whatever that misses.
 func (e *EndpointSlices) List(ctx context.Context, namespace, service string) (s []EndpointSlice, state string, more bool, err error) {
-	items, state, more, err := e.collection(namespace, service).read(ctx, e.c, true)
+	col := e.collection(namespace, service)
+	items, state, more, err := col.read(ctx, e.c, true)
 	if err != nil {
-		return nil, "", false, err
+		return nil, "", false, col.failure(ctx, err)
 	}
 	s, over := slicesOf(items)
 	return s, state, more || over, nil
@@ -162,7 +163,7 @@ func (e *EndpointSlices) collection(namespace, service string) *collection[*disc
 			s, ok := obj.(*discoveryv1.EndpointSlice)
 			return s, ok
 		},
-		failure: func(err error) error { return describe("read", what, needSlices, err) },
+		failure: func(_ context.Context, err error) error { return describe("read", what, needSlices, err) },
 		enough: func(items []*discoveryv1.EndpointSlice) bool {
 			n := 0
 			for _, s := range items {

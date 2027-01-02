@@ -1,0 +1,11 @@
+frame 0 chunk
+	tag behind "msg_bdrk_05" at message.id
+frame 1 chunk
+failure pre_content, status 0, code "overloaded_error"
+-1.0  other text type at error.type
+	text "overloaded_error"
+-1.1  other text message at error.message
+	text "Overloaded"
+content false, ended true, complete true, refused false
+stop error "overloaded_error"
+usage partial: {Input:25 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:1 Reasoning:0 WebSearches:0 WebFetches:0}

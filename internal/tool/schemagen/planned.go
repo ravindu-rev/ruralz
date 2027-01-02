@@ -190,7 +190,12 @@ func (b *tableBuilder) walk(kind, policyType string, t reflect.Type, path string
 		stack = append(stack, t)
 		for i := range t.NumField() {
 			f := t.Field(i)
-			if !f.IsExported() || f.Anonymous {
+			if f.Anonymous {
+				// Its fields are members of the same object.
+				b.walk(kind, policyType, f.Type, path, stack)
+				continue
+			}
+			if !f.IsExported() {
 				continue
 			}
 			name, _, err := jsonTag(f)

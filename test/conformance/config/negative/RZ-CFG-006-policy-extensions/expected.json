@@ -1,0 +1,37 @@
+[
+  {
+    "code": "RZ-CFG-006",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 21,
+    "column": 5,
+    "resource": {
+      "kind": "Policy",
+      "name": "orders-token"
+    },
+    "path": [
+      "spec",
+      "config",
+      "extensions"
+    ],
+    "message": "unknown field \"extensions\""
+  },
+  {
+    "code": "RZ-CFG-006",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 35,
+    "column": 7,
+    "resource": {
+      "kind": "AIProvider",
+      "name": "provider"
+    },
+    "path": [
+      "spec",
+      "credentials",
+      "oauth2",
+      "extensions"
+    ],
+    "message": "unknown field \"extensions\""
+  }
+]

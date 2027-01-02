@@ -1,0 +1,1 @@
+ruralz.yaml:53:18 error RZ-CFG-005 Route/everything spec.eventSources[item=orders]: event source "orders" has protocol kafka, whose topics have "." between their levels, and event source "meters" has protocol mqtt, whose topics have "/" (match the messages of each with a Route of its own)

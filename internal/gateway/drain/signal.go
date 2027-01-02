@@ -4,13 +4,12 @@
 package drain
 
 import (
-	"fmt"
 	"os"
 	"os/signal"
 	"sync"
 	"syscall"
 
-	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // signalHooks are the os/signal functions, injectable for tests.
@@ -25,13 +24,13 @@ type signalHooks struct {
 // stdout or stderr fails and drops log lines instead of ending the
 // process. SIGHUP is left to the source, which loads it at once and never
 // starts a Drain, and SIGQUIT keeps the Go runtime's stack dump and exit.
-// stop stops forwarding and waits for the forwarding goroutine; SIGPIPE
-// stays ignored. stop is idempotent.
-func Notify(d *Drainer) (stop func()) {
-	return notify(d, signalHooks{notify: signal.Notify, stop: signal.Stop, ignore: signal.Ignore})
+// faulted hears of a panic that ends the forwarding. stop stops forwarding and
+// waits for the forwarding goroutine; SIGPIPE stays ignored. stop is idempotent.
+func Notify(d *Drainer, faulted func(goroutine.Fault)) (stop func()) {
+	return notify(d, faulted, signalHooks{notify: signal.Notify, stop: signal.Stop, ignore: signal.Ignore})
 }
 
-func notify(d *Drainer, h signalHooks) func() {
+func notify(d *Drainer, faulted func(goroutine.Fault), h signalHooks) func() {
 	h.ignore(syscall.SIGPIPE)
 	// Two signals matter, the one that starts the Drain and the one that
 	// jumps to its deadline; os/signal drops a signal the channel cannot
@@ -42,11 +41,7 @@ func notify(d *Drainer, h signalHooks) func() {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		defer func() {
-			if v := recover(); v != nil {
-				d.log.Error("drain signal forwarding panicked", catalog.KeyError, fmt.Sprint(v))
-			}
-		}()
+		defer goroutine.Catch(faulted)
 		for {
 			select {
 			case <-quit:

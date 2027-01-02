@@ -16,14 +16,11 @@ const (
 	UpstreamProtocolGraphQL UpstreamProtocol = "graphql"
 	// UpstreamProtocolWebSocket serves WebSocket sessions.
 	UpstreamProtocolWebSocket UpstreamProtocol = "websocket"
-	// UpstreamProtocolKafka is Planned (M4).
-	// +ruralz:planned=M4
+	// UpstreamProtocolKafka publishes to a topic of a Kafka cluster.
 	UpstreamProtocolKafka UpstreamProtocol = "kafka"
-	// UpstreamProtocolNATS is Planned (M4).
-	// +ruralz:planned=M4
+	// UpstreamProtocolNATS publishes to a subject of a NATS system.
 	UpstreamProtocolNATS UpstreamProtocol = "nats"
-	// UpstreamProtocolMQTT is Planned (M4).
-	// +ruralz:planned=M4
+	// UpstreamProtocolMQTT publishes to a topic of an MQTT broker.
 	UpstreamProtocolMQTT UpstreamProtocol = "mqtt"
 	// UpstreamProtocolAI serves the models of AIModel resources.
 	UpstreamProtocolAI UpstreamProtocol = "ai"
@@ -92,8 +89,7 @@ type UpstreamSpec struct {
 	// GraphQL says how a graphql Upstream serves subscriptions.
 	// +ruralz:impact=traffic
 	GraphQL *UpstreamGraphQL `json:"graphql,omitempty"`
-	// Messaging applies to kafka, nats and mqtt only. Planned (M4).
-	// +ruralz:planned=M4
+	// Messaging says what a request becomes as a message of a kafka, nats or mqtt Upstream, and how a Node signs in to its brokers.
 	Messaging *Messaging `json:"messaging,omitempty"`
 	// AI applies to protocol ai only; its models replace endpoints.
 	// +ruralz:impact=ai
@@ -219,7 +215,8 @@ type LoadBalancing struct {
 	// +ruralz:default=least-request
 	Algorithm *LoadBalancingAlgorithm `json:"algorithm,omitempty"`
 	// HashKey is the ring-hash key; required when algorithm is ring-hash.
-	// +ruralz:cel=request,source,route,consumer,auth,now:string
+	// +ruralz:cel=request,source,route,consumer,auth,now,region:string
+	// +ruralz:celSince=region:1
 	HashKey string `json:"hashKey,omitempty"`
 }
 
@@ -282,9 +279,47 @@ type Retries struct {
 	Attempts *int32 `json:"attempts,omitempty"`
 	// PerTryTimeout is the deadline of each attempt; default the leg time left divided by the retries left plus one.
 	PerTryTimeout *Duration `json:"perTryTimeout,omitempty"`
-	// RetryOn decides whether an attempt is retried; default a method-dependent rule over connect and reset errors and status 503.
+	// RetryOn decides whether an attempt is retried; default a method-dependent rule over connect and reset errors and status 503, under which a GraphQL query and a unary call to a grpc method that the descriptors call idempotent count as a GET.
 	// +ruralz:cel=request,response,error,attempt,upstream:bool
 	RetryOn string `json:"retryOn,omitempty"`
+	// Backoff bounds the wait before each retry, a random time up to its bound.
+	// +ruralz:since=1
+	Backoff *RetryBackoff `json:"backoff,omitempty"`
+	// Budget bounds the retries and hedges in flight to the Upstream on each Node.
+	// +ruralz:since=1
+	Budget *RetryBudget `json:"budget,omitempty"`
+	// HedgeDelay is how long the first attempt may go without response headers before the Node sends the request to another Endpoint too and takes the answer that comes first; unset, it never does. Only for requests that may be sent twice: http, queries of graphql and the grpc methods whose descriptors call them idempotent.
+	// +ruralz:since=1
+	HedgeDelay *Duration `json:"hedgeDelay,omitempty"`
+}
+
+// RetryBackoff bounds the wait before a retry: base before the first one,
+// twice as much before each further one, and never more than max.
+type RetryBackoff struct {
+	// Base is the bound of the wait before the first retry.
+	// +ruralz:default=25ms
+	// +ruralz:since=1
+	Base *Duration `json:"base,omitempty"`
+	// Max is the bound that no wait passes.
+	// +ruralz:default=250ms
+	// +ruralz:since=1
+	Max *Duration `json:"max,omitempty"`
+}
+
+// RetryBudget bounds the retries and hedges that the requests of one Node
+// may have in flight to an Upstream, waits included.
+type RetryBudget struct {
+	// Percent is their share of the first attempts in flight.
+	// +ruralz:default=20
+	// +ruralz:minimum=0
+	// +ruralz:maximum=100
+	// +ruralz:since=1
+	Percent *int32 `json:"percent,omitempty"`
+	// Min is how many are always allowed, whatever the share.
+	// +ruralz:default=3
+	// +ruralz:minimum=0
+	// +ruralz:since=1
+	Min *int32 `json:"min,omitempty"`
 }
 
 // CircuitBreaker configures the circuit breaker and the bulkhead of an
@@ -333,13 +368,185 @@ type UpstreamTLS struct {
 	HandshakeTimeout *Duration `json:"handshakeTimeout,omitempty"`
 }
 
-// Messaging configures kafka, nats and mqtt Upstreams. Planned (M4).
+// MessagingAcks is what a broker confirms before a publish counts as done.
+type MessagingAcks string
+
+// Acknowledgments of a publish.
+const (
+	// MessagingAcksAll waits until every in-sync replica of a Kafka partition, a JetStream stream or an MQTT broker, at QoS 1, has the message.
+	MessagingAcksAll MessagingAcks = "all"
+	// MessagingAcksLeader waits for the leader of a Kafka partition alone; kafka only.
+	MessagingAcksLeader MessagingAcks = "leader"
+	// MessagingAcksNone waits for nothing, so an answer says that the message was sent, not that a broker has it: core NATS, and QoS 0 of MQTT.
+	MessagingAcksNone MessagingAcks = "none"
+)
+
+// MessagingCompression is the codec of the record batches of a kafka
+// Upstream.
+type MessagingCompression string
+
+// Record batch codecs.
+const (
+	// MessagingCompressionNone sends batches as they are.
+	MessagingCompressionNone MessagingCompression = "none"
+	// MessagingCompressionGzip is gzip.
+	MessagingCompressionGzip MessagingCompression = "gzip"
+	// MessagingCompressionSnappy is Snappy.
+	MessagingCompressionSnappy MessagingCompression = "snappy"
+	// MessagingCompressionLZ4 is LZ4.
+	MessagingCompressionLZ4 MessagingCompression = "lz4"
+	// MessagingCompressionZstd is Zstandard.
+	MessagingCompressionZstd MessagingCompression = "zstd"
+)
+
+// MessagingPartitioner is how a kafka Upstream spreads records over the
+// partitions of a topic.
+type MessagingPartitioner string
+
+// Partitioners.
+const (
+	// MessagingPartitionerKeyHash keeps the records of one key on one partition and spreads those without a key.
+	MessagingPartitionerKeyHash MessagingPartitioner = "key-hash"
+	// MessagingPartitionerRoundRobin takes the partitions in turn, whatever the key.
+	MessagingPartitionerRoundRobin MessagingPartitioner = "round-robin"
+)
+
+// Messaging configures a kafka, nats or mqtt Upstream. A Route that
+// publishes to one needs topic or topicExpression, and a field that the
+// protocol has no use for is RZ-CFG-005. Its expressions read the request
+// as the Policies of the Upstream left it, with the JSON of its body as
+// request.body, such as string(request.body.orderId).
+// +ruralz:atMostOneOf=topic,topicExpression
 type Messaging struct {
-	// Topic is the topic or subject.
+	// Topic is the topic of Kafka or MQTT, or the subject of NATS, that every message goes to.
 	Topic string `json:"topic,omitempty"`
-	// Key computes the message key.
-	// +ruralz:cel=request,source,route,consumer,auth,now:string
+	// TopicExpression computes the topic or subject of each message instead. A result that is empty, begins with $, or holds a wildcard or another character that the protocol does not allow answers 502.
+	// +ruralz:cel=request,source,route,consumer,auth,now,region:string
+	// +ruralz:impact=routing
+	// +ruralz:since=1
+	TopicExpression string `json:"topicExpression,omitempty"`
+	// Key computes the record key, and an empty result gives a record without one; kafka only.
+	// +ruralz:cel=request,source,route,consumer,auth,now,region:string
+	// +ruralz:celSince=region:1
 	Key string `json:"key,omitempty"`
+	// Headers maps the name of a message header to the CEL expression that computes its value, at most 64: record headers of Kafka, message headers of NATS and user properties of MQTT 5, beside the trace context, which the Node writes.
+	// +ruralz:cel=request,source,route,consumer,auth,now,region:string
+	// +ruralz:since=1
+	Headers map[string]string `json:"headers,omitempty"`
+	// MessageID computes the ID by which a consumer knows a message that came twice; without it, or where its result is empty, the trace ID and the span ID of the request joined with a hyphen. Every attempt of one request has the same: the header Nats-Msg-Id of NATS, by which a stream drops the second one itself, the header ruralz-message-id of Kafka and the user property ruralz-message-id of MQTT 5.
+	// +ruralz:cel=request,source,route,consumer,auth,now,region:string
+	// +ruralz:since=1
+	MessageID string `json:"messageId,omitempty"`
+	// Acks is what a broker confirms before the client gets its answer: all, leader or none.
+	// +ruralz:default=all
+	// +ruralz:impact=traffic
+	// +ruralz:since=1
+	Acks *MessagingAcks `json:"acks,omitempty"`
+	// MaxValueBytes bounds the value of a message; a larger request body is 413 RZ-RT-003. The broker has a limit of its own.
+	// +ruralz:default=1Mi
+	// +ruralz:impact=traffic
+	// +ruralz:since=1
+	MaxValueBytes *ByteSize `json:"maxValueBytes,omitempty"`
+	// Compression is the codec of record batches: none, gzip, snappy, lz4 or zstd; kafka only.
+	// +ruralz:default=none
+	// +ruralz:impact=traffic
+	// +ruralz:since=1
+	Compression *MessagingCompression `json:"compression,omitempty"`
+	// Partitioner spreads records over the partitions of a topic: key-hash or round-robin; kafka only.
+	// +ruralz:default=key-hash
+	// +ruralz:impact=traffic
+	// +ruralz:since=1
+	Partitioner *MessagingPartitioner `json:"partitioner,omitempty"`
+	// Stream is the JetStream stream that takes the subject: a publish that another stream would store, or none, is refused; nats only.
+	// +ruralz:impact=routing
+	// +ruralz:since=1
+	Stream string `json:"stream,omitempty"`
+	// Retain asks the broker to keep the message for clients that subscribe later; mqtt only.
+	// +ruralz:default=false
+	// +ruralz:since=1
+	Retain *bool `json:"retain,omitempty"`
+	// Credentials sign a Node in to the brokers; without them a Node has no more than the client certificate of tls.
+	// +ruralz:impact=security
+	// +ruralz:since=1
+	Credentials *MessagingCredentials `json:"credentials,omitempty"`
+}
+
+// MessagingCredentials sign a Node in to the brokers of an Upstream in
+// exactly one way. Beside a cleartext connection they are RZ-CFG-037 unless
+// every Endpoint is on the loopback interface.
+// +ruralz:exactlyOneOf=basic,oauth2,sigv4,token,nkey,jwt
+type MessagingCredentials struct {
+	// Basic signs in with a user name and a password: SASL of Kafka, a user of NATS or the CONNECT packet of MQTT.
+	// +ruralz:impact=security
+	// +ruralz:since=1
+	Basic *MessagingBasicCredentials `json:"basic,omitempty"`
+	// OAuth2 signs in with an access token by SASL OAUTHBEARER, obtained under the config fields and rules of auth.upstream-oauth2; kafka only.
+	// +ruralz:impact=security
+	// +ruralz:since=1
+	OAuth2 *MessagingOAuth2 `json:"oauth2,omitempty"`
+	// SigV4 signs in to Amazon MSK by SASL AWS_MSK_IAM; kafka only.
+	// +ruralz:impact=security
+	// +ruralz:since=1
+	SigV4 *AISigV4 `json:"sigv4,omitempty"`
+	// Token is the token of a NATS server; nats only.
+	// +ruralz:secret
+	// +ruralz:impact=security
+	// +ruralz:since=1
+	Token *SecretValue `json:"token,omitempty"`
+	// NKey is the seed of a NATS NKey, which signs the server's challenge and never leaves the Node; nats only.
+	// +ruralz:secret
+	// +ruralz:impact=security
+	// +ruralz:since=1
+	NKey *SecretValue `json:"nkey,omitempty"`
+	// JWT is a NATS credentials file: the JWT of a user with the seed of its NKey, which never leaves the Node; nats only.
+	// +ruralz:secret
+	// +ruralz:impact=security
+	// +ruralz:since=1
+	JWT *SecretValue `json:"jwt,omitempty"`
+}
+
+// MessagingOAuth2 signs a Node in to Kafka brokers with an access token,
+// which it obtains under the config fields and rules of
+// auth.upstream-oauth2.
+type MessagingOAuth2 struct {
+	AuthUpstreamOAuth2Config
+	// Extensions are the SASL extensions (RFC 7628) that go to the brokers beside the token at each sign-in, such as logicalCluster and identityPoolId, which Confluent Cloud reads: at most 16. A name is letters of the alphabet and not auth, and a value is 1 to 1024 bytes of printable ASCII, tab, CR and LF. They are no secrets and take no secretRef.
+	// +ruralz:impact=security
+	// +ruralz:since=1
+	Extensions map[string]string `json:"extensions,omitempty"`
+}
+
+// MessagingMechanism is the SASL mechanism by which a Kafka broker checks a
+// password.
+type MessagingMechanism string
+
+// SASL mechanisms.
+const (
+	// MessagingMechanismPlain sends the password itself.
+	MessagingMechanismPlain MessagingMechanism = "plain"
+	// MessagingMechanismSCRAMSHA256 proves the password by SCRAM-SHA-256.
+	MessagingMechanismSCRAMSHA256 MessagingMechanism = "scram-sha-256"
+	// MessagingMechanismSCRAMSHA512 proves the password by SCRAM-SHA-512.
+	MessagingMechanismSCRAMSHA512 MessagingMechanism = "scram-sha-512"
+)
+
+// MessagingBasicCredentials are a user name and a password.
+type MessagingBasicCredentials struct {
+	// Username is the user name.
+	// +ruralz:required
+	// +ruralz:minLength=1
+	// +ruralz:since=1
+	Username string `json:"username"`
+	// Password is the password.
+	// +ruralz:required
+	// +ruralz:secret
+	// +ruralz:impact=security
+	// +ruralz:since=1
+	Password SecretValue `json:"password"`
+	// Mechanism is the SASL mechanism of the brokers: plain, scram-sha-256 or scram-sha-512; kafka only, and required there.
+	// +ruralz:impact=security
+	// +ruralz:since=1
+	Mechanism MessagingMechanism `json:"mechanism,omitempty"`
 }
 
 // AISurface is the API surface an ai Upstream exposes.

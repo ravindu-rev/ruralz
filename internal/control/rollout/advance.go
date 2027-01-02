@@ -53,7 +53,7 @@ func values(readings []Reading) []fleet.GateValue {
 func (t *Term) records(ctx context.Context, h *held[fleet.Rollout]) (Input, error) {
 	r := h.rec
 	in := Input{
-		Now: t.now, Steady: t.steady(), Rollout: r, Acks: Acks{Rollout: r.ID}, Epoch: t.st.epoch,
+		Now: t.now, Steady: t.steady(r.Cluster), Rollout: r, Acks: Acks{Rollout: r.ID}, Epoch: t.st.epoch,
 		Quarantined: map[string]fleet.Quarantine{}, Revoked: map[string]bool{},
 	}
 	if !r.Plan.IsZero() {
@@ -159,10 +159,10 @@ func (t *Term) unserved(ctx context.Context, cluster string, nodes []Node) (map[
 	return out, nil
 }
 
-// steady returns when the streams were last disturbed, at the earliest when
-// this term began.
-func (t *Term) steady() time.Time {
-	if s := t.e.live.Steady(); s.After(t.began) {
+// steady returns when the streams of a Cluster's Nodes were last disturbed, at
+// the earliest when this term began.
+func (t *Term) steady(cluster string) time.Time {
+	if s := t.e.live.Steady(cluster); s.After(t.began) {
 		return s
 	}
 	return t.began

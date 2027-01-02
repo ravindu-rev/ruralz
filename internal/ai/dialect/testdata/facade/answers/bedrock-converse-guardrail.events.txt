@@ -1,0 +1,19 @@
+stream true
+frame 0 messageStart
+frame 1 contentBlockDelta
+	data: {"id":"chatcmpl-node-1","object":"chat.completion.chunk","created":1767225600,"model":"provider-model","choices":[{"index":0,"delta":{"role":"assistant","content":"","refusal":null},"finish_reason":null}],"usage":null}
+		commits
+		output "Sorry, the shop cannot help with that.", end false
+	data: {"id":"chatcmpl-node-1","object":"chat.completion.chunk","created":1767225600,"model":"provider-model","choices":[{"index":0,"delta":{"content":"Sorry, the shop cannot help with that."},"finish_reason":null}],"usage":null}
+		commits
+frame 2 contentBlockStop
+frame 3 messageStop
+	data: {"id":"chatcmpl-node-1","object":"chat.completion.chunk","created":1767225600,"model":"provider-model","choices":[{"index":0,"delta":{},"finish_reason":"content_filter"}],"usage":null}
+frame 4 metadata
+	data: {"id":"chatcmpl-node-1","object":"chat.completion.chunk","created":1767225600,"model":"provider-model","choices":[],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}}}
+	data: [DONE]
+end
+content true, ended true, complete true, refused false
+stop guardrail "guardrail_intervened"
+usage final: {Input:0 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:0 Reasoning:0 WebSearches:0 WebFetches:0}
+

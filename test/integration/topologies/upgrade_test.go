@@ -92,8 +92,9 @@ func (l linked) use(t *testing.T, p programs) {
 
 // fromRelease is scenario for one that takes a deployment from the programs
 // of the previous release, which RURALZ_TEST_RELEASED_DIR names, to those of
-// this commit, built as the minor release after it. The binaries it returns
-// are links, to the older ones at first.
+// this commit, built as the minor release after it and as preview builds, which
+// serve a field of the next schema level before its track exits. The binaries
+// it returns are links, to the older ones at first.
 func fromRelease(t *testing.T, bound time.Duration) (set binaries.Set, links linked, older, newer programs, here bool) {
 	t.Helper()
 	released := os.Getenv(binaries.EnvReleasedDir)
@@ -104,7 +105,7 @@ func fromRelease(t *testing.T, bound time.Duration) (set binaries.Set, links lin
 	dir := os.Getenv(envNewer)
 	links = linked(os.Getenv(binaries.EnvBinDir))
 	if dir == "" {
-		dir = filepath.Dir(afterRelease.make(t, "after-release", binaries.BuildOptions{TestClock: true, Commands: all(), Version: older.next(t)}).Ruralzd)
+		dir = filepath.Dir(afterRelease.make(t, "after-release", binaries.BuildOptions{TestClock: true, Preview: true, Commands: all(), Version: older.next(t)}).Ruralzd)
 		links = linked(filepath.Join(buildDir, "links"))
 		if err := os.MkdirAll(string(links), 0o750); err != nil {
 			t.Fatal(err)
@@ -129,6 +130,7 @@ func withField(t *testing.T, level int, bundle string) string {
 	field, ok := map[int]string{
 		2: "  limits: {maxLongLivedPercent: 40}\n",
 		3: "  stateStore: {driver: redis, url: {secretRef: {provider: env, name: RURALZ_STATE_STORE_URL}}, nodes: 3}\n",
+		4: "  eventSources: []\n",
 	}[level]
 	if !ok {
 		t.Fatalf("no field of schema level %d is known here: add one of those that raised it", level)

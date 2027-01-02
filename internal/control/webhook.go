@@ -68,7 +68,7 @@ func (r *replica) serveWebhook() {
 		Converters: r.converters(), Clock: r.clk, Logger: r.rt.Logger(componentConversion), Metrics: r.met.conversions,
 	})
 	r.webhook.srv, r.webhook.ln = h.Server(r.webhook.ln, r.creds.webhook.get, r.rt.ErrorLog(componentConversion))
-	r.serveOn(r.webhook.srv, r.webhook.ln, true)
+	r.serveOn(componentConversion, r.webhook.srv, r.webhook.ln, true)
 }
 
 // shutdown closes 8093 once the conversions under way have ended, or with ctx.
@@ -152,7 +152,7 @@ func (r *replica) definitionsAPI() (conversion.API, error) {
 	if err != nil {
 		return nil, err
 	}
-	objects, err := c.Objects()
+	objects, err := r.objects()
 	if err != nil {
 		return nil, err
 	}

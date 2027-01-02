@@ -37,6 +37,10 @@ func (p *workPanic) Unwrap() error {
 	return err
 }
 
+// Fault returns the panic value and the stack of the goroutine that panicked
+// (goroutine.Recovered).
+func (p *workPanic) Fault() (value any, stack []byte) { return p.value, p.stack }
+
 // capture calls fn and returns the panic it raised, or nil.
 func capture(fn func()) (wp *workPanic) {
 	defer func() {

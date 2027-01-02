@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // GoodbyeTimeout is how long a server has for the last message of a call that its
@@ -52,6 +53,7 @@ func (g *Goodbye) Cut() { g.end(true) }
 
 // expire ends the goodbye as its time is up.
 func (g *Goodbye) expire() {
+	defer goroutine.Catch(g.c.broke)
 	g.c.mu.Lock()
 	late := g.late
 	g.c.mu.Unlock()
@@ -102,7 +104,10 @@ func (g *Goodbye) end(cut bool) {
 		c.queue(newReset(g.stream))
 		// A server that takes nothing in keeps nobody waiting. A connection on which this was
 		// the last call may close before the reset is out, and that tells the server as much.
-		c.waits.Go(c.flush)
+		c.waits.Go(func() {
+			defer goroutine.Catch(c.broke)
+			c.flush()
+		})
 	}
 	c.mu.Unlock()
 	g.timer.Stop()

@@ -71,6 +71,9 @@ type site struct {
 	// replicas on hosts of their own.
 	runs       product
 	kubernetes *kubernetes
+	// database holds the Control Store of the deployment that is set up next;
+	// nil has its replicas keep it on their own disks, over Raft.
+	database *database
 	// deployments are those of Ruralz Control that were set up here, and
 	// nodes the Nodes.
 	deployments []*deployment
@@ -103,7 +106,7 @@ func newSite(t *testing.T) *site {
 		orders: upstream(t, "orders", http.StatusOK), broken: upstream(t, "broken", http.StatusServiceUnavailable),
 	}
 	s.tap = &tap{clk: s.clk}
-	s.clk.led = s.led
+	s.clk.led, s.clk.waits = s.led, s.waits
 	s.repo = s.forge.Create("shop")
 	writeFile(t, s.webhookSecretFile, s.webhookSecret+"\n")
 	writeFile(t, s.adminToken, operatorToken+"\n")
@@ -141,12 +144,12 @@ func (s *site) close(t *testing.T) {
 		n.ended(t)
 	}
 	for _, d := range s.deployments {
-		for _, r := range d.replicas {
+		for _, r := range d.instances() {
 			if r.running.Load() {
 				r.kill()
 			}
 		}
-		for _, r := range d.replicas {
+		for _, r := range d.instances() {
 			r.ended(t)
 		}
 	}
@@ -158,8 +161,8 @@ func (s *site) close(t *testing.T) {
 		return
 	}
 	for _, d := range s.deployments {
-		for _, r := range d.replicas {
-			t.Logf("the end of the log of replica %s:\n%s", r.name, tail(r.log.String(), logTail))
+		for _, r := range d.instances() {
+			t.Logf("the end of the log of %s:\n%s", r.name, tail(r.log.String(), logTail))
 		}
 	}
 	for _, n := range s.nodes {
@@ -167,8 +170,12 @@ func (s *site) close(t *testing.T) {
 	}
 }
 
-// led reports whether every deployment has a leader that can have one, with
-// more than half of its members running.
+// instances returns every ruralz-control of the deployment, the relays first.
+func (d *deployment) instances() []*replica { return slices.Concat(d.relays, d.replicas) }
+
+// led reports whether every deployment has a leader that can have one: with
+// more than half of its members running, or, where the Control Store is in a
+// database, with that and one of them.
 func (s *site) led() bool {
 	return !slices.ContainsFunc(s.deployments, func(d *deployment) bool {
 		members, running, elected := 0, 0, false
@@ -181,8 +188,16 @@ func (s *site) led() bool {
 				elected = elected || r.elected.Load()
 			}
 		}
+		if d.database != nil {
+			return running > 0 && !d.database.away.Load() && !elected
+		}
 		return running > members/2 && !elected
 	})
+}
+
+// waits reports whether a deployment waits for its database.
+func (s *site) waits() bool {
+	return slices.ContainsFunc(s.deployments, func(d *deployment) bool { return d.database != nil && d.database.works() })
 }
 
 // loopback is the address the replicas serve on.
@@ -199,13 +214,21 @@ func upstream(t *testing.T, name string, status int) *mockup.Server {
 	return u
 }
 
+// peersAddress is how the site's network knows the 8092 of the replicas as one
+// address, which the certificate of none of them names.
+const peersAddress = "control.home.test:8092"
+
 // deployment is one Ruralz Control deployment: its replicas, its accounts
 // and its settings.
 type deployment struct {
 	*site
 	name     string
 	replicas []*replica
-	staff    staff
+	// relays are its regional relays, and peers is the load balancer at
+	// peersAddress: each connection goes to the next replica that runs.
+	relays []*replica
+	peers  *front
+	staff  staff
 	// turn picks the replica the next call of the REST API goes to.
 	turn int
 	// more are lines of the process configuration beside those every
@@ -215,6 +238,8 @@ type deployment struct {
 	// kekFile holds the key-encryption key, under which the Control Store
 	// keeps the deployment's other keys.
 	kekFile string
+	// database holds the Control Store, nil over Raft.
+	database *database
 }
 
 // binding binds an Environment to a directory of the repository that holds
@@ -224,22 +249,27 @@ type binding struct{ directory, environment string }
 // newDeployment returns a deployment of three replicas, none started.
 func (s *site) newDeployment(t *testing.T, name, more string, bundles ...binding) *deployment {
 	t.Helper()
-	d := &deployment{site: s, name: name, more: more, bundles: bundles, kekFile: filepath.Join(s.owner.TempDir(), "kek")}
+	d := &deployment{site: s, name: name, more: more, bundles: bundles, kekFile: filepath.Join(s.owner.TempDir(), "kek"), database: s.database}
+	s.database = nil
 	for i := range 3 {
-		dir := s.owner.TempDir()
-		r := &replica{
-			d: d, name: fmt.Sprintf("%s-%d", name, i+1), dir: filepath.Join(dir, "data"), config: filepath.Join(dir, "ruralz-control.yaml"),
-			log: &logBuffer{}, link: newLink(), ports: map[int]int{},
-		}
-		for _, p := range []int{control.PortAPI, control.PortStream, control.PortPeer, control.PortWebhook, control.PortAdmin} {
-			r.ports[p] = proc.FreePort(s.owner)
-		}
-		r.env = map[string]string{control.EnvConfig: r.config, control.EnvDataDir: r.dir, "RURALZ_ADMIN_TOKEN_FILE": s.adminToken}
+		r := d.instance(fmt.Sprintf("%s-%d", name, i+1), control.PortAPI, control.PortStream, control.PortPeer, control.PortWebhook, control.PortAdmin)
 		if s.kubernetes != nil {
 			maps.Copy(r.env, s.kubernetes.Env())
 		}
+		if d.database != nil {
+			d.database.connect(t, r)
+		}
 		d.replicas = append(d.replicas, r)
 	}
+	d.peers = newFront(s.owner, 0, func() []string {
+		var out []string
+		for _, r := range d.replicas {
+			if r.running.Load() {
+				out = append(out, r.address(control.PortPeer))
+			}
+		}
+		return out
+	})
 	if s.kubernetes != nil {
 		s.kubernetes.d = d
 	}
@@ -249,6 +279,21 @@ func (s *site) newDeployment(t *testing.T, name, more string, bundles ...binding
 	d.configure(t)
 	s.deployments = append(s.deployments, d)
 	return d
+}
+
+// instance returns a ruralz-control that has ports, with an empty data
+// directory and not started.
+func (d *deployment) instance(name string, ports ...int) *replica {
+	dir := d.owner.TempDir()
+	r := &replica{
+		d: d, name: name, dir: filepath.Join(dir, "data"), config: filepath.Join(dir, "ruralz-control.yaml"),
+		log: &logBuffer{}, link: newLink(), ports: map[int]int{},
+	}
+	for _, p := range ports {
+		r.ports[p] = proc.FreePort(d.owner)
+	}
+	r.env = map[string]string{control.EnvConfig: r.config, control.EnvDataDir: r.dir, "RURALZ_ADMIN_TOKEN_FILE": d.adminToken}
+	return r
 }
 
 // configure writes the process configuration of every replica.
@@ -268,7 +313,11 @@ func (d *deployment) configure(t *testing.T) {
 		d.more,
 	}, "\n")
 	for _, r := range d.replicas {
-		writeFile(t, r.config, body)
+		own := ""
+		if r.urlFile != "" {
+			own = "\ncontrolStore: {driver: postgres, postgres: {urlFile: " + r.urlFile + "}}"
+		}
+		writeFile(t, r.config, body+own)
 	}
 }
 
@@ -276,8 +325,7 @@ func (d *deployment) configure(t *testing.T) {
 // docs/operations/01-deployment-topologies.md has an operator do it: the
 // first replica serves an empty Control Store, the first administrators
 // enroll with its bootstrap credential, the holder of the offline trust root
-// signs the first anchor set, and two more replicas join with a join token
-// each.
+// signs the first anchor set, and two more replicas join.
 func (s *site) bringUp(t *testing.T, name, more string, bundles ...binding) *deployment {
 	t.Helper()
 	d := s.newDeployment(t, name, more, bundles...)
@@ -395,18 +443,23 @@ func (d *deployment) members(t *testing.T) []member {
 	return v.Replicas
 }
 
-// join joins a replica with a one-time token of an admin and waits until it
-// votes and serves.
+// join joins a replica and waits until it votes and serves: with a one-time
+// token of an admin, or, where the Control Store is in a database, by its start
+// alone.
 func (d *deployment) join(t *testing.T, r *replica) {
 	t.Helper()
-	var minted struct {
-		Token string `json:"token"`
+	if d.database != nil {
+		r.env[control.EnvAdvertise] = r.advertise()
+	} else {
+		var minted struct {
+			Token string `json:"token"`
+		}
+		d.staff.root.call(t, http.MethodPost, "/api/v1/replicas", nil, &minted)
+		token := filepath.Join(t.TempDir(), "join-token")
+		writeFile(t, token, minted.Token+"\n")
+		d.must(t, nil, nil, "control", "join", "--data-dir", r.dir, "--peer", d.leader(t).advertise(),
+			"--advertise", r.advertise(), "--join-token-file", token)
 	}
-	d.staff.root.call(t, http.MethodPost, "/api/v1/replicas", nil, &minted)
-	token := filepath.Join(t.TempDir(), "join-token")
-	writeFile(t, token, minted.Token+"\n")
-	d.must(t, nil, nil, "control", "join", "--data-dir", r.dir, "--peer", d.leader(t).advertise(),
-		"--advertise", r.advertise(), "--join-token-file", token)
 	r.start(t)
 	d.clk.until(t, "replica "+r.name+" to vote and serve", 0, func() bool {
 		return r.ready() && slices.ContainsFunc(d.members(t), func(m member) bool {

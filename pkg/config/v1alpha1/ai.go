@@ -41,7 +41,7 @@ type AIProviderSpec struct {
 	Credentials *AICredentials `json:"credentials,omitempty"`
 	// Region is where the provider processes data, which data residency routing compares with AIModel allowedRegions.
 	Region string `json:"region,omitempty"`
-	// AllowedBetas are the beta values a client may send behind ai.surface native, in the header anthropic-beta or OpenAI-Beta or in the anthropic_beta of a Converse body; the Node removes any other. Dialects anthropic, openai and bedrock only.
+	// AllowedBetas are the beta values a client may send behind ai.surface native, in the header anthropic-beta or OpenAI-Beta or in the anthropic_beta of a Converse or InvokeModel body; the Node removes any other. Dialects anthropic, openai and bedrock only.
 	// +ruralz:list=set
 	// +ruralz:impact=ai,security
 	// +ruralz:since=2
@@ -73,7 +73,8 @@ type AICredentials struct {
 }
 
 // AISigV4 is the AWS credential source that signs the attempts of a bedrock
-// AIProvider. Each source takes only its own fields and has the ones it
+// AIProvider, or the sign-in of a Node to Amazon MSK. Each source takes only
+// its own fields and has the ones it
 // requires, as config.credentials of auth.upstream-sigv4 does; any other
 // combination is RZ-CFG-005.
 // +ruralz:requiredIf=accessKeyId,source=static

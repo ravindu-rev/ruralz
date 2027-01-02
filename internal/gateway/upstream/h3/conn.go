@@ -16,6 +16,7 @@ import (
 	"github.com/quic-go/quic-go/http3"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // receiveBufferWarning is the environment variable that turns off quic-go's
@@ -113,23 +114,30 @@ var _ net.Conn = (*Conn)(nil)
 // what listens there refuses the connection or offers no QUIC version in
 // common, and another address may do better. From then on
 // Config.HandshakeTimeout alone bounds it, whatever becomes of ctx, and its
-// failure is a [HandshakeError].
-func Dial(ctx context.Context, sock net.Conn, cfg Config) (*Conn, error) {
+// failure is a [HandshakeError]. A panic on the goroutine of the handshake goes on
+// here.
+func Dial(ctx context.Context, sock net.Conn, cfg Config) (opened *Conn, err error) {
 	if err := silenceBufferWarning(); err != nil {
 		_ = sock.Close()
 		return nil, err
 	}
 	s := newSocket(sock)
 	c := &Conn{tr: &quic.Transport{Conn: s}, sock: sock}
+	defer func() {
+		if opened == nil {
+			c.release()
+		}
+	}()
 	tc := cfg.TLS.Clone()
 	tc.NextProtos = []string{http3.NextProtoH3}
 	hctx, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
 	defer cancel(nil)
 	done := make(chan error, 1)
 	go func() {
-		var err error
-		c.qc, err = c.tr.Dial(hctx, sock.RemoteAddr(), tc, cfg.quic())
-		done <- err
+		done <- goroutine.Try(func() (err error) {
+			c.qc, err = c.tr.Dial(hctx, sock.RemoteAddr(), tc, cfg.quic())
+			return err
+		})
 	}()
 	// handshake waits for the end of the handshake with a server that
 	// answered.
@@ -138,7 +146,6 @@ func Dial(ctx context.Context, sock net.Conn, cfg Config) (*Conn, error) {
 		defer t.Stop()
 		return handshakeError(<-done)
 	}
-	var err error
 	select {
 	case <-s.answered():
 		err = handshake()
@@ -154,8 +161,10 @@ func Dial(ctx context.Context, sock net.Conn, cfg Config) (*Conn, error) {
 		cancel(context.Cause(ctx))
 		err = <-done
 	}
+	if f, ok := errors.AsType[goroutine.Fault](err); ok {
+		f.Raise()
+	}
 	if err != nil {
-		c.release()
 		return nil, err
 	}
 	c.h3 = (&http3.Transport{DisableCompression: true, MaxResponseHeaderBytes: cfg.MaxResponseHeaderBytes}).NewClientConn(c.qc)

@@ -15,6 +15,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/rest"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/auditexport"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -61,16 +62,13 @@ type markRecord struct {
 // counting committed entries, exporting to the audit sink, sweeping
 // expired credentials and auditing sign-in failures each minute.
 func (r *replica) auditServices(ctx context.Context) {
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		r.exportLoop(ctx)
-	}()
-	r.wg.Go(func() { r.periodic(ctx, sealCheck, r.seal) })
-	r.wg.Go(func() { r.periodic(ctx, sweepInterval, r.sweep) })
-	r.wg.Go(func() { r.periodic(ctx, failuresInterval, r.auditFailures) })
+	loops, ctx := goroutine.NewGroup(ctx)
+	defer loops.Stop()
+	loops.Go(func() { r.exportLoop(ctx) })
+	loops.Go(func() { r.periodic(ctx, sealCheck, r.seal) })
+	loops.Go(func() { r.periodic(ctx, sweepInterval, r.sweep) })
+	loops.Go(func() { r.periodic(ctx, failuresInterval, r.auditFailures) })
 	r.countEvents(ctx)
-	<-done
 }
 
 // periodic runs fn every interval on the store clock until ctx ends. An
@@ -218,7 +216,7 @@ func (r *replica) auditFailures(ctx context.Context) {
 }
 
 // exportLoop exports committed entries to the audit sink in order,
-// batches of at most exportBatch, advancing the Raft-recorded high-water
+// batches of at most exportBatch, advancing the committed high-water
 // mark at most once per markInterval after each acknowledgment; a failed
 // export retries with backoff, so the export lags and never drops. It
 // keeps ruralz_control_audit_export_lag_entries: committed, not exported.

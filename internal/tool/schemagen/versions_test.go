@@ -48,8 +48,8 @@ type sourcePackage struct {
 
 // readPackage reads the declarations of the package of configuration types
 // in dir. Every mention of the package's own apiVersion reads
-// "ruralz/<version>", and the marker +ruralz:since is left out: a schema
-// level belongs to one apiVersion.
+// "ruralz/<version>", and the markers +ruralz:since and +ruralz:celSince are
+// left out: a schema level belongs to one apiVersion.
 func readPackage(t *testing.T, dir string) sourcePackage {
 	t.Helper()
 	files, err := sourceFiles(dir)
@@ -86,7 +86,7 @@ func readPackage(t *testing.T, dir string) sourcePackage {
 				d.doc = append(d.doc, "the comment "+own(doc.description))
 			}
 			for _, m := range doc.markers {
-				if m.name != "since" {
+				if m.name != "since" && m.name != "celSince" {
 					d.doc = append(d.doc, "the marker "+strings.TrimSuffix(markerPrefix+m.name+"="+m.value, "="))
 				}
 			}
@@ -179,7 +179,7 @@ func compareVersions(a, b sourcePackage) []string {
 				d.pos, what, in.name, in.name, file, level, regenerate))
 		}
 	}
-	missing(b, a, "but without +ruralz:since as long as no release has shipped ruralz/"+b.name)
+	missing(b, a, "but with the +ruralz:since level that the next release ships of ruralz/"+b.name)
 	missing(a, b, "but with the +ruralz:since level that the next release ships of ruralz/"+a.name)
 	for name, da := range a.declarations {
 		db, ok := b.declarations[name]
@@ -227,8 +227,8 @@ func compareVersions(a, b sourcePackage) []string {
 // TestVersionsAgree is the guard against drift between the configuration
 // versions: pkg/config/v1alpha1 and pkg/config/v1beta1 declare the same
 // kinds, fields, types, constants, scalar functions, descriptions and
-// markers, all but the schema level +ruralz:since, so a change to one
-// package alone cannot merge
+// markers, all but the schema levels +ruralz:since and +ruralz:celSince, so a
+// change to one package alone cannot merge
 // (docs/engineering/02-repository-layout-and-conventions.md "Schema
 // generation from Go types"). Resources convert between the two versions as
 // they stand, which holds only while the packages agree.
@@ -256,6 +256,7 @@ func TestCompareVersions(t *testing.T) {
 		"// Spec is a spec of ruralz/VERSION.\n// +ruralz:atMostOneOf=one,two\ntype Spec struct {\n" +
 		"\t// One is a field.\n\t// +ruralz:since=2\n\tOne string `json:\"one,omitempty\"`\n" +
 		"\t// Two is a field.\n\t// +ruralz:impact=routing\n\tTwo *int32 `json:\"two,omitempty\"`\n}\n\n" +
+		"// Gate is a gate.\ntype Gate struct {\n\t// When is an expression.\n\t// +ruralz:cel=request,now:bool\n\t// +ruralz:celSince=now:2\n\tWhen string `json:\"when,omitempty\"`\n}\n\n" +
 		"// Valid reports whether m is known.\nfunc (m Mode) Valid() bool { return m == ModeA }\n"
 	pkg := func(name string, edit func(string) string) sourcePackage {
 		dir := filepath.Join(t.TempDir(), name)
@@ -285,9 +286,12 @@ func TestCompareVersions(t *testing.T) {
 		{"nothing", same, ""},
 		{"another level", replace("+ruralz:since=2", "+ruralz:since=1"), ""},
 		{"no level", replace("\t// +ruralz:since=2\n", ""), ""},
+		{"the level of a value", replace("\t// ModeB is another.\n", "\t// ModeB is another.\n\t// +ruralz:since=2\n"), ""},
+		{"another level of a variable", replace("+ruralz:celSince=now:2", "+ruralz:celSince=now:1"), ""},
+		{"no level of a variable", replace("\t// +ruralz:celSince=now:2\n", ""), ""},
 		{
 			"a field missing", replace("\t// Two is a field.\n\t// +ruralz:impact=routing\n\tTwo *int32 `json:\"two,omitempty\"`\n", ""),
-			"pkg/config/old/x.go:24: field Spec.Two is missing in pkg/config/new: add it to pkg/config/new/x.go as it stands here, but without +ruralz:since as long as no release has shipped ruralz/new" + regenerate,
+			"pkg/config/old/x.go:24: field Spec.Two is missing in pkg/config/new: add it to pkg/config/new/x.go as it stands here, but with the +ruralz:since level that the next release ships of ruralz/new" + regenerate,
 		},
 		{
 			"a field added", replace("\t// Two is a field.\n", "\t// Three is new.\n\t// +ruralz:since=1\n\tThree string `json:\"three,omitempty\"`\n\t// Two is a field.\n"),
@@ -295,7 +299,7 @@ func TestCompareVersions(t *testing.T) {
 		},
 		{
 			"a type added", replace("// Valid reports", "// Extra is new.\ntype Extra struct {\n\t// Name is a field.\n\tName string `json:\"name\"`\n}\n\n// Set sets the name.\nfunc (e *Extra) Set(n string) { e.Name = n }\n\n// Valid reports"),
-			"pkg/config/new/x.go:28: type Extra with its fields or constants is missing in pkg/config/old: add it to pkg/config/old/x.go as it stands here, but with the +ruralz:since level that the next release ships of ruralz/old" + regenerate,
+			"pkg/config/new/x.go:36: type Extra with its fields or constants is missing in pkg/config/old: add it to pkg/config/old/x.go as it stands here, but with the +ruralz:since level that the next release ships of ruralz/old" + regenerate,
 		},
 		{
 			"a constant added", replace("\tModeB Mode = \"b\"\n", "\tModeB Mode = \"b\"\n\t// ModeC is new.\n\tModeC Mode = \"c\"\n"),
@@ -331,7 +335,7 @@ func TestCompareVersions(t *testing.T) {
 		},
 		{
 			"another function", replace("m == ModeA", "m == ModeB"),
-			fmt.Sprintf(both, 28, 28) + "function Mode.Valid() differs: it is `func (m Mode) Valid() bool { return m == ModeA }` in old and `func (m Mode) Valid() bool { return m == ModeB }` in new: give both the same text" + regenerate,
+			fmt.Sprintf(both, 36, 36) + "function Mode.Valid() differs: it is `func (m Mode) Valid() bool { return m == ModeA }` in old and `func (m Mode) Valid() bool { return m == ModeB }` in new: give both the same text" + regenerate,
 		},
 		{
 			"another order", replace("\t// ModeA is one.\n\tModeA Mode = \"a\"\n\t// ModeB is another.\n\tModeB Mode = \"b\"\n", "\t// ModeB is another.\n\tModeB Mode = \"b\"\n\t// ModeA is one.\n\tModeA Mode = \"a\"\n"),
@@ -396,7 +400,8 @@ func TestVersionsAreSiblings(t *testing.T) {
 // they differ in the apiVersion, the source package their description names
 // and the schema levels, and in nothing else.
 func TestViewsOfVersionsAgree(t *testing.T) {
-	since := regexp.MustCompile(`,\n *"x-ruralz-since": [0-9]+|"x-ruralz-since": [0-9]+,?\n *`)
+	const level = `"x-ruralz-since(?:": [0-9]+|-(?:values|variables)": \{[^}]*\})`
+	since := regexp.MustCompile(`,\n *` + level + `|` + level + `,?\n *`)
 	common := func(v version, w view) string {
 		out, err := generate(versionInput(t, v), w)
 		if err != nil {
@@ -449,7 +454,6 @@ func TestPlannedOfEveryVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reached, refusal := marked(t)
 	for _, v := range versions() {
 		idx, ok := set.Index(v.apiVersion)
 		if !ok {
@@ -468,7 +472,12 @@ func TestPlannedOfEveryVersion(t *testing.T) {
 				t.Errorf("%s: no schema path %s of kind %s for the row %+v", v.apiVersion, r.path, r.kind, r)
 			}
 		}
-		if _, err := plannedTable(versionInput(t, v), reached); err == nil || !strings.Contains(err.Error(), refusal) {
+		dir, reached, refusal := markedCopy(t, v)
+		in, err := readInput(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := plannedTable(in, reached); err == nil || !strings.Contains(err.Error(), refusal) {
 			t.Errorf("%s at a release that has reached a marker: err = %v, want %q", v.apiVersion, err, refusal)
 		}
 	}

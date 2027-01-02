@@ -200,10 +200,11 @@ func TestActivate(t *testing.T) {
 
 // TestDiscard covers Discard: every Filter the compile built is closed
 // once, one Filter serving two attachments and a Filter that cannot be
-// compared included; a Filter whose Close panics is logged and the rest
-// still close; the Upstream set closes, dropping its runtimes, and the
-// State Store handles are released. A second Discard, and an Activate
-// after it, do nothing.
+// compared included; a Filter whose Close panics is logged, without the
+// value of the panic, which may hold a part of a secret, and the rest still
+// close; the Upstream set closes, dropping its runtimes, and the State Store
+// handles are released. A second Discard, and an Activate after it, do
+// nothing.
 func TestDiscard(t *testing.T) {
 	h := newHarness(t)
 	h.behave(v1alpha1.PolicyTypeHeaders, "hdr", behavior{share: true})
@@ -246,9 +247,7 @@ func TestDiscard(t *testing.T) {
 	if n := slice.closes.Load(); n != 1 {
 		t.Errorf("Filter that cannot be compared closed %d times, want 1", n)
 	}
-	if !slices.Contains(h.logs.messages(), "a Filter of a discarded snapshot panicked while closing") {
-		t.Errorf("logs = %q, want the Close panic", h.logs.messages())
-	}
+	h.logs.Fault(t, "a part of a discarded snapshot panicked while closing", "part=filter")
 	if got := h.runtimes(); len(got) != 0 {
 		t.Errorf("Upstream runtimes after Discard = %v, want none", got)
 	}
@@ -320,6 +319,81 @@ func TestCanceledCompileReleases(t *testing.T) {
 	assertAllClosed(t, h)
 	if !h.released() {
 		t.Error("a canceled compile kept the State Store handles")
+	}
+}
+
+// TestCanceledCompileNamesThePolicies covers what the error of a canceled
+// compile says of the Filters that it was still building: their Policies, with
+// the Plugins that those run, each Policy once and three of them by name. A
+// compile that was building none returns the context's error as it is.
+func TestCanceledCompileNamesThePolicies(t *testing.T) {
+	// slow are the types of the Policies that may be slow to build, by name.
+	slow := map[string]v1alpha1.PolicyType{
+		"waf": v1alpha1.PolicyTypePlugin, "rl": v1alpha1.PolicyTypeRateLimit, "twice": v1alpha1.PolicyTypeHeaders,
+		"x": v1alpha1.PolicyTypeHeaders, "y": v1alpha1.PolicyTypeHeaders,
+	}
+	docs := []string{
+		gateway(""),
+		upstreamDoc("orders", "127.0.0.1:9001", attach("twice")),
+		routeDoc("a", "/a", "orders", attach("waf", "rl", "twice", "x", "y", "quick")),
+		pluginDoc("coraza", "onRequestHeaders", ""),
+		pluginPolicyDoc("waf", "coraza"),
+		policyDoc("rl", "ratelimit", rateLimitConfig, ""),
+		policyDoc("quick", "cors", corsConfig, ""),
+	}
+	for _, name := range []string{"twice", "x", "y"} {
+		docs = append(docs, policyDoc(name, "headers", headersConfig, ""))
+	}
+	for _, tc := range []struct {
+		name string
+		slow []string
+		// builds counts the Filters of them.
+		builds int
+		want   string
+	}{
+		{name: "a Policy with a Plugin", slow: []string{"waf"}, builds: 1, want: `Policy "waf" (Plugin "coraza")`},
+		{name: "a Policy in two places", slow: []string{"twice"}, builds: 2, want: `Policy "twice"`},
+		{
+			name: "more than three", slow: []string{"waf", "rl", "twice", "x", "y"}, builds: 6,
+			want: `Policy "rl", Policy "twice", Policy "waf" (Plugin "coraza"), 2 more`,
+		},
+		{name: "none"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, func(d *Deps) { d.Workers = 8 })
+			for _, name := range tc.slow {
+				h.behave(slow[name], name, behavior{block: true})
+			}
+			res := h.validate(docs...)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.builds == 0 {
+				cancel()
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, _, err := h.comp.Compile(ctx, Input{Validated: res.Validated, Files: res.Files})
+				done <- err
+			}()
+			for builds := -1; builds < tc.builds; yield() {
+				builds = 0
+				for _, name := range tc.slow {
+					builds += len(h.buildsOf(name))
+				}
+			}
+			cancel()
+			err := <-done
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("Compile = %v, want context.Canceled", err)
+			}
+			var late *BuildingError
+			if got := errors.As(err, &late); got != (tc.want != "") {
+				t.Fatalf("Compile = %v, names Policies %t, want %q", err, got, tc.want)
+			}
+			if late != nil && late.Policies != tc.want {
+				t.Errorf("Compile names %s, want %s", late.Policies, tc.want)
+			}
+		})
 	}
 }
 

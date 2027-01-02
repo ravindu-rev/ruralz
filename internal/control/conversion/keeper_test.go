@@ -45,12 +45,12 @@ func edge() deployment.Service {
 	return deployment.Service{Namespace: "edge", Name: "edge-control-webhook"}
 }
 
-// file is a ruralz-crds.yaml with these versions, of which the first one is
-// stored, as the JSON of its objects; more are other members of each spec.
-func file(more string, versions ...string) []string {
+// file is a ruralz-crds.yaml with these versions, of which one is stored, as
+// the JSON of its objects; more are other members of each spec.
+func file(more, stored string, versions ...string) []string {
 	var list []string
-	for i, v := range versions {
-		list = append(list, fmt.Sprintf(`{"name":%q,"served":true,"storage":%t}`, v, i == 0))
+	for _, v := range versions {
+		list = append(list, fmt.Sprintf(`{"name":%q,"served":true,"storage":%t}`, v, v == stored))
 	}
 	namespaced, _ := crd.Resources()
 	var out []string
@@ -66,10 +66,12 @@ func file(more string, versions ...string) []string {
 	return out
 }
 
-// oneVersion is the file of a release that serves one version, and
-// twoVersions that of the next.
-func oneVersion() []string  { return file(`,"conversion":{"strategy":"None"}`, "v1alpha1") }
-func twoVersions() []string { return file("", "v1alpha1", "v1beta1") }
+// oneVersion is the file of a release that serves one version, olderStored that
+// of the next, which goes on storing it, and twoVersions the one after that,
+// which stores the version that came with it.
+func oneVersion() []string  { return file(`,"conversion":{"strategy":"None"}`, "v1alpha1", "v1alpha1") }
+func olderStored() []string { return file("", "v1alpha1", "v1alpha1", "v1beta1") }
+func twoVersions() []string { return file("", "v1beta1", "v1alpha1", "v1beta1") }
 
 // cluster is a Kubernetes cluster: its API server, and the webhooks behind
 // its Services.
@@ -160,14 +162,16 @@ func (c *cluster) put(s deployment.Service, addr string) {
 	}
 }
 
-// cart checks that the Route is as readable in each version as text says, ""
-// for one that is read.
+// cart checks that the Route is as readable in the version it is not stored in
+// as text says, "" for one that is read. Nothing keeps it from being read in
+// the version it is stored in.
 func (c *cluster) cart(want string) {
 	c.t.Helper()
+	stored, _ := c.Custom("routes", "shop", "cart")
 	for _, v := range []string{alpha, beta} {
 		o, err := c.Get(c.t.Context(), v, "routes", "shop", "cart")
 		switch {
-		case v == alpha || want == "":
+		case v == stored["apiVersion"] || want == "":
 			if err != nil || o["apiVersion"] != v {
 				c.t.Errorf("the Route in %s = %v, %v", v, o["apiVersion"], err)
 			}
@@ -240,7 +244,7 @@ func (c *cluster) connector(account string, rules ...kubeapi.Rule) func() (API, 
 		if err != nil {
 			return nil, err
 		}
-		o, err := client.Objects()
+		o, err := client.Objects(crd.Group, "v1alpha1", "v1beta1")
 		return struct {
 			*kube.Definitions
 			*kube.Objects
@@ -371,7 +375,7 @@ func TestKeeperNamesTheWebhook(t *testing.T) {
 	l.look(0, "named")
 	c.names(stanza(gateways(), c.ca))
 	c.cart("")
-	want := State{Name: routesDefinition, Versions: []string{"v1alpha1", "v1beta1"}, Storage: "v1alpha1", Webhook: "gateways/ruralz-control-webhook", Status: Named}
+	want := State{Name: routesDefinition, Versions: []string{"v1alpha1", "v1beta1"}, Storage: "v1beta1", Webhook: "gateways/ruralz-control-webhook", Status: Named}
 	if got := l.state(); fmt.Sprint(got) != fmt.Sprint(want) || l.next != LookInterval {
 		t.Errorf("state = %+v with the next look in %s, want %+v in %s", got, l.next, want, LookInterval)
 	}
@@ -430,7 +434,7 @@ func TestKeeperWaitsForFinalize(t *testing.T) {
 	l.look(0, "named")
 	c.names(stanza(gateways(), c.ca))
 
-	c = newCluster(t, file("", "v1alpha1", "v1beta1", "v1"))
+	c = newCluster(t, file("", "v1beta1", "v1alpha1", "v1beta1", "v1"))
 	c.serve(gateways(), c.ca)
 	l = c.lead(gateways(), nil)
 	l.look(0, "early")
@@ -438,12 +442,12 @@ func TestKeeperWaitsForFinalize(t *testing.T) {
 	c.names(none)
 }
 
-// An older file that is applied changes nothing: the API server refuses its
-// "None" beside a webhook. The file replaces the definitions only when the
-// operator says so, which is how an upgrade is taken back; the file of the
-// release has the webhook named again.
+// A file of one version that is applied over one of two changes nothing: the
+// API server refuses its "None" beside a webhook. The file replaces the
+// definitions only when the operator says so, which is how an upgrade is taken
+// back; the file of the release has the webhook named again.
 func TestKeeperAfterAnOlderFile(t *testing.T) {
-	c := newCluster(t, twoVersions())
+	c := newCluster(t, olderStored())
 	c.serve(gateways(), c.ca)
 	l := c.lead(gateways(), nil)
 	l.look(0, "named")
@@ -458,19 +462,41 @@ func TestKeeperAfterAnOlderFile(t *testing.T) {
 	c.define("kubectl", kubeapi.Replace, oneVersion()...)
 	l.look(LookInterval, "single")
 	c.names(none)
-	c.define("kubectl", kubeapi.Replace, twoVersions()...)
+	c.define("kubectl", kubeapi.Replace, olderStored()...)
 	c.cart("")
 	l.look(LookInterval, "named")
 	c.names(stanza(gateways(), c.ca))
 	c.cart("")
-	// The file of the release leaves the webhook alone.
-	c.define("kubectl", kubeapi.ClientSide, twoVersions()...)
-	c.names(stanza(gateways(), c.ca))
-	before := c.versions()
-	l.look(LookInterval, "named")
-	if got := c.versions(); !maps.Equal(got, before) {
-		t.Errorf("versions = %v, then %v", before, got)
+}
+
+// The file of the next release, and that of this one again, changes the
+// version that is stored and leaves the webhook alone. The leader shows it, and
+// has nothing to write.
+func TestKeeperOfAnotherStoredVersion(t *testing.T) {
+	c := newCluster(t, olderStored())
+	c.serve(gateways(), c.ca)
+	l := c.lead(gateways(), nil)
+	l.look(0, "named")
+	for _, tc := range []struct {
+		file []string
+		want string
+	}{{twoVersions(), "v1beta1"}, {olderStored(), "v1alpha1"}, {twoVersions(), "v1beta1"}} {
+		c.define("kubectl", kubeapi.ClientSide, tc.file...)
+		c.names(stanza(gateways(), c.ca))
+		c.cart("")
+		before := c.versions()
+		l.look(LookInterval, "named")
+		if got := l.state().Storage; got != tc.want {
+			t.Errorf("the leader shows the stored version %s, want %s", got, tc.want)
+		}
+		if got := c.versions(); !maps.Equal(got, before) {
+			t.Errorf("the leader wrote definitions that are right: %v, then %v", before, got)
+		}
+		if err := c.Apply("kubectl", "shop", `{"apiVersion":"ruralz.io/v1alpha1","kind":"Route","metadata":{"name":"stored-in-`+tc.want+`"},"spec":{}}`); err != nil {
+			t.Error(err)
+		}
 	}
+	c.cart("")
 }
 
 // Of two deployments in one cluster one is named, whoever came first, and
@@ -513,7 +539,7 @@ func TestKeeperOfTwoDeployments(t *testing.T) {
 	c.names(stanza(edge(), other))
 
 	// Somebody has the first one named again, and it fails again.
-	c.define("somebody", kubeapi.Forced, file(`,"conversion":`+stanza(gateways(), c.ca), "v1alpha1", "v1beta1")...)
+	c.define("somebody", kubeapi.Forced, file(`,"conversion":`+stanza(gateways(), c.ca), "v1beta1", "v1alpha1", "v1beta1")...)
 	b.look(LookInterval, "other")
 	c.stop(gateways())
 	b.look(LookInterval, "failing")
@@ -525,26 +551,81 @@ func TestKeeperOfTwoDeployments(t *testing.T) {
 		t.Errorf("replaced %d times, want 2", got)
 	}
 	b.term.replaced[routesDefinition] = 1000
-	c.define("somebody", kubeapi.Forced, file(`,"conversion":`+stanza(gateways(), c.ca), "v1alpha1", "v1beta1")...)
+	c.define("somebody", kubeapi.Forced, file(`,"conversion":`+stanza(gateways(), c.ca), "v1beta1", "v1alpha1", "v1beta1")...)
 	b.look(LookInterval, "failing")
 	b.look(MaxSilence<<MaxDoublings, "named")
 }
 
-// While the webhook of another deployment fails and the own one does too, the
-// definitions stay as they are.
-func TestKeeperReplacesOnlyByAWebhookThatAnswers(t *testing.T) {
+// A webhook that is gone keeps the API server from reading objects in all but
+// the version each is stored in. Where the leader has none to name in its place,
+// it takes that one out, and waits longer each time that it is back.
+func TestKeeperTakesOutAWebhookThatIsGone(t *testing.T) {
 	c := newCluster(t, twoVersions())
 	c.serve(gateways(), c.ca)
-	c.lead(gateways(), nil).look(0, "named")
+	a := c.lead(gateways(), nil)
+	a.look(0, "named")
 	c.stop(gateways())
-	b := c.lead(edge(), nil)
-	b.look(LookInterval, "failing")
-	b.look(MaxSilence, "failing")
-	b.says("the webhook of this deployment is named once it answers: edge-control-webhook.edge.svc:8093: connection refused")
-	c.names(stanza(gateways(), c.ca))
+	for name, tc := range map[string]struct {
+		service deployment.Service
+		back    time.Duration
+		says    string
+	}{
+		"no Service":            {deployment.Service{}, 0, "this deployment has no webhook that the API server can call: "},
+		"one that is not there": {edge(), 0, "the webhook of this deployment is named once it answers: edge-control-webhook.edge.svc:8093: connection refused"},
+		"one that is held back": {edge(), HoldBack, "the API server does not read objects through the webhook of this deployment, which is named again after "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// What the cluster finds wrong is a failure of this case.
+			defer func(whole *testing.T) { c.t = whole }(c.t)
+			c.t = t
+			b := c.lead(tc.service, c.connector("control", rights()...))
+			b.term.back = c.clock.Now().Add(tc.back)
+			for round := range 2 {
+				b.look(0, "failing")
+				b.look(MaxSilence<<round-time.Second, "failing")
+				b.says("ruralz-control-webhook.gateways.svc:8093: connection refused")
+				c.names(stanza(gateways(), c.ca))
+				c.cart("connection refused")
+				b.look(time.Second, "unnamed")
+				b.says(tc.says)
+				c.names(none)
+				c.cart("")
+				// The other deployment is back for a while.
+				c.serve(gateways(), c.ca)
+				a.look(LookInterval, "named")
+				b.look(0, "other")
+				c.stop(gateways())
+			}
+		})
+	}
+	// Its own webhook, with the certificates of a CA that is replaced, is no
+	// better than one of another deployment.
+	a.cas = []*pki.CA{newCA(t)}
+	a.look(0, "failing")
+	a.look(MaxSilence, "unnamed")
+	a.says("the webhook of this deployment is named once it answers: ")
+	c.names(none)
 	c.serve(edge(), c.ca)
-	b.look(RetryInterval, "named")
+	c.lead(edge(), nil).look(RetryInterval, "named")
 	c.names(stanza(edge(), c.ca))
+}
+
+// The API server cannot convert between versions that differ in more than their
+// apiVersion, so a webhook that is gone stays named until another one answers.
+func TestKeeperOfVersionsThatDiffer(t *testing.T) {
+	for name, s := range map[string]deployment.Service{"its own": gateways(), "another one's": edge()} {
+		t.Run(name, func(t *testing.T) {
+			c := newCluster(t, file("", "v1alpha1", "v1alpha1", "v2"))
+			c.define("kubectl", kubeapi.ClientSide, file(`,"conversion":`+stanza(gateways(), c.ca), "v1alpha1", "v1alpha1", "v2")...)
+			l := c.lead(s, nil)
+			l.serve = []string{"ruralz/v1alpha1", "ruralz/v2"}
+			l.k.o.Converters = withMoved(t)
+			for range 3 {
+				l.look(MaxSilence, "failing")
+			}
+			c.names(stanza(gateways(), c.ca))
+		})
+	}
 }
 
 // What keeps the leader from a definition stands in its state, and the other
@@ -559,7 +640,7 @@ func TestKeeperFailures(t *testing.T) {
 		return `{"strategy":"Webhook","webhook":{"clientConfig":{` + client + `},"conversionReviewVersions":["v1"]}}`
 	}
 	routes := func(conversion string) string {
-		all := file(`,"conversion":`+conversion, "v1alpha1", "v1beta1")
+		all := file(`,"conversion":`+conversion, "v1beta1", "v1alpha1", "v1beta1")
 		return all[slices.IndexFunc(all, func(s string) bool { return strings.Contains(s, `"kind":"Route"`) })]
 	}
 	const notOurs = "it names a webhook that is not of Ruralz Control"
@@ -738,8 +819,7 @@ func TestKeeperWithoutAService(t *testing.T) {
 
 // The webhook is named once it answers, never before, and no longer once it
 // has failed for MaxSilence: the versions differ in their apiVersion alone,
-// so that the API server converts without it. Versions that differ in more
-// keep it.
+// so that the API server converts without it.
 func TestKeeperOfASilentWebhook(t *testing.T) {
 	c := newCluster(t, twoVersions())
 	l := c.lead(gateways(), nil)
@@ -764,7 +844,7 @@ func TestKeeperOfASilentWebhook(t *testing.T) {
 	c.names(stanza(gateways(), c.ca))
 	c.cart("connection refused")
 	l.look(time.Second, "unnamed")
-	l.says("the webhook of this deployment fails, and is named again once it answers: ruralz-control-webhook.gateways.svc:8093: connection refused")
+	l.says("the webhook of this deployment is named once it answers: ruralz-control-webhook.gateways.svc:8093: connection refused")
 	c.names(none)
 	c.cart("")
 	l.look(RetryInterval, "unnamed")
@@ -782,7 +862,7 @@ func TestKeeperWhenTheAPIServerIsCutOff(t *testing.T) {
 	c.serve(gateways(), c.ca)
 	c.cutOff(true)
 	l := c.lead(gateways(), nil)
-	const why = "the API server does not read objects through the webhook of this deployment, which answers the leader: the API server does not read the Route objects of namespace shop in ruralz.io/v1beta1: conversion webhook for ruralz.io/v1alpha1, Kind=Route failed: "
+	const why = "the API server does not read objects through the webhook of this deployment, which answers the leader: the API server does not read the Route objects of namespace shop in ruralz.io/v1alpha1: conversion webhook for ruralz.io/v1beta1, Kind=Route failed: "
 	hold := HoldBack
 	for i := range MaxDoublings {
 		l.look(0, "failing")
@@ -828,6 +908,62 @@ func TestKeeperWhenTheAPIServerIsCutOff(t *testing.T) {
 	c.names(stanza(gateways(), c.ca))
 }
 
+// An object is stored in the version of the definition, or in the one before
+// where nobody wrote it since. Either way the leader learns that the API server
+// does not reach the webhook, and once that is named no longer the object is
+// read in both.
+func TestKeeperWhereverAnObjectIsStored(t *testing.T) {
+	for name, tc := range map[string]struct {
+		written, now []string
+		// needs is the version that takes the webhook.
+		needs string
+	}{
+		"in the version of the definition": {twoVersions(), twoVersions(), alpha},
+		"in the one before":                {olderStored(), twoVersions(), beta},
+		"in the one after":                 {twoVersions(), olderStored(), alpha},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newCluster(t, tc.written)
+			c.define("kubectl", kubeapi.ClientSide, tc.now...)
+			c.serve(gateways(), c.ca)
+			l := c.lead(gateways(), nil)
+			l.look(0, "named")
+			c.cart("")
+			c.cutOff(true)
+			c.cart("connection timed out")
+			l.look(LookInterval, "failing")
+			l.says("the API server does not read objects through the webhook of this deployment, which answers the leader: the API server does not read the Route objects of namespace shop in " + tc.needs + ": conversion webhook for ")
+			l.look(MaxUnread, "unnamed")
+			c.names(none)
+			c.cart("")
+		})
+	}
+}
+
+// What keeps the leader from reading an object in any version is no fault of
+// the webhook: an API server that fails, or a right that it lacks.
+func TestKeeperReadsThatSayNothing(t *testing.T) {
+	c := newCluster(t, twoVersions())
+	c.serve(gateways(), c.ca)
+	l := c.lead(gateways(), nil)
+	l.kinds = false
+	for name, status := range map[string]int{"a failure": http.StatusInternalServerError, "a cache that does not fill": http.StatusTooManyRequests, "no right": http.StatusForbidden} {
+		for range 3 {
+			c.Fail(2, "list", "routes", "", status)
+			l.look(MaxUnread, "named")
+		}
+		if !l.term.unread.IsZero() {
+			t.Errorf("%s in every version counts against the webhook", name)
+		}
+	}
+	c.Fail(1, "list", "routes", "", http.StatusForbidden)
+	l.look(MaxUnread, "named")
+	if !l.term.unread.IsZero() {
+		t.Error("an answer that has nothing to do with the version counts against the webhook")
+	}
+	c.names(stanza(gateways(), c.ca))
+}
+
 // Without an object the API server reads nothing through the webhook, which
 // says nothing against it, and an object the leader finds is one that it
 // reads.
@@ -841,7 +977,7 @@ func TestKeeperReadsAnyObject(t *testing.T) {
 	for range 4 {
 		l.look(LookInterval, "named")
 	}
-	if err := c.Apply("kubectl", "", `{"apiVersion":"ruralz.io/v1alpha1","kind":"Cluster","metadata":{"name":"west"},"spec":{}}`); err != nil {
+	if err := c.Apply("kubectl", "", `{"apiVersion":"ruralz.io/v1beta1","kind":"Cluster","metadata":{"name":"west"},"spec":{}}`); err != nil {
 		t.Fatal(err)
 	}
 	// 42 places at 16 a look.
@@ -883,7 +1019,7 @@ func TestKeeperCorrectsItsWebhook(t *testing.T) {
 			if conversion == none {
 				how = kubeapi.Replace
 			}
-			c.define("somebody", how, file(`,"conversion":`+conversion, "v1alpha1", "v1beta1")...)
+			c.define("somebody", how, file(`,"conversion":`+conversion, "v1beta1", "v1alpha1", "v1beta1")...)
 			c.names(conversion)
 			l.look(LookInterval, "named")
 			c.names(stanza(gateways(), c.ca))
@@ -1105,7 +1241,7 @@ func TestLeave(t *testing.T) {
 	l.look(0, "named")
 	other := c.lead(edge(), nil)
 	stored := func(name, conversion string) string {
-		all := file(`,"conversion":`+conversion, "v1alpha1", "v1beta1")
+		all := file(`,"conversion":`+conversion, "v1beta1", "v1alpha1", "v1beta1")
 		return all[slices.IndexFunc(all, func(s string) bool { return strings.Contains(s, `"name":"`+name+`"`) })]
 	}
 	const (
@@ -1192,8 +1328,8 @@ func TestLeaveOfNothing(t *testing.T) {
 // apiVersion: the webhook of a retired deployment then stays named until the
 // deployment in its place names its own.
 func TestLeaveOfVersionsThatDiffer(t *testing.T) {
-	c := newCluster(t, file("", "v1alpha1", "v2"))
-	c.define("kubectl", kubeapi.ClientSide, file(`,"conversion":`+stanza(gateways(), c.ca), "v1alpha1", "v2")...)
+	c := newCluster(t, file("", "v1alpha1", "v1alpha1", "v2"))
+	c.define("kubectl", kubeapi.ClientSide, file(`,"conversion":`+stanza(gateways(), c.ca), "v1alpha1", "v1alpha1", "v2")...)
 	l := c.lead(gateways(), nil)
 	o := l.k.o
 	o.Converters = withMoved(t)
@@ -1204,7 +1340,7 @@ func TestLeaveOfVersionsThatDiffer(t *testing.T) {
 	if out := l.log.String(); strings.Count(out, "level=WARN") != 1 || !strings.Contains(out, "this deployment is retired, and the API server cannot convert the objects without a webhook") {
 		t.Errorf("log:\n%s", out)
 	}
-	c.define("edge", kubeapi.ClientSide, file(`,"conversion":`+stanza(edge(), c.ca), "v1alpha1", "v2")...)
+	c.define("edge", kubeapi.ClientSide, file(`,"conversion":`+stanza(edge(), c.ca), "v1alpha1", "v1alpha1", "v2")...)
 	if waits := c.leaves(NewKeeper(o)); len(waits) != 0 {
 		t.Errorf("once another deployment is named Leave waits %v", waits)
 	}

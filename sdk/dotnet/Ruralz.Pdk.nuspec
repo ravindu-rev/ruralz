@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright 2027 Revington -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
+  <metadata>
+    <id>Ruralz.Pdk</id>
+    <version>$version$</version>
+    <authors>Revington</authors>
+    <description>Experimental Plugin development kit of Ruralz Plugin ABI v1 (ruralz.plugin.v1) for C#. It builds on Microsoft's experimental compiler NativeAOT-LLVM, which may change or end.</description>
+    <license type="expression">Apache-2.0</license>
+    <!-- nuget.org refuses a package whose licenseUrl is not the page of its expression. -->
+    <licenseUrl>https://licenses.nuget.org/Apache-2.0</licenseUrl>
+    <copyright>Copyright 2027 Revington</copyright>
+    <projectUrl>https://github.com/ravindu-rev/ruralz</projectUrl>
+    <repository type="git" url="https://github.com/ravindu-rev/ruralz" />
+    <readme>README.md</readme>
+    <tags>ruralz wasm plugin gateway</tags>
+    <!-- The compiler, whose build files and host programs every build of a Plugin uses. -->
+    <dependencies>
+      <group targetFramework="net10.0">
+        <dependency id="Microsoft.DotNet.ILCompiler.LLVM" version="[10.0.0-rc.1.26357.1]" include="All" />
+        <dependency id="runtime.linux-arm64.Microsoft.DotNet.ILCompiler.LLVM" version="[10.0.0-rc.1.26357.1]" include="All" />
+        <dependency id="runtime.linux-x64.Microsoft.DotNet.ILCompiler.LLVM" version="[10.0.0-rc.1.26357.1]" include="All" />
+        <dependency id="runtime.win-x64.Microsoft.DotNet.ILCompiler.LLVM" version="[10.0.0-rc.1.26357.1]" include="All" />
+      </group>
+    </dependencies>
+  </metadata>
+</package>

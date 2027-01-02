@@ -1,0 +1,43 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+  eventSources:
+    - name: orders
+      upstream: hooks
+      topics: [orders]
+      group: ruralz
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: events
+spec:
+  protocol: kafka
+  endpoints:
+    - address: "kafka.shop.svc:9092"
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: hooks
+spec:
+  protocol: http
+  endpoints:
+    - address: "hooks.shop.svc:8080"
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: hooks
+spec:
+  match:
+    topic: "{topic}"
+  eventSources: [orders]
+  upstreams:
+    - name: hooks

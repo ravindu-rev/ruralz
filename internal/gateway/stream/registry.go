@@ -4,11 +4,14 @@
 package stream
 
 import (
+	"log/slog"
 	"math/rand/v2"
 	"sync"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 )
 
 // Bounds of the retry hint a stream that goes away ends with (target): a
@@ -52,6 +55,7 @@ type Member interface {
 // follows for whatever is still open. A Registry is safe for concurrent use.
 type Registry struct {
 	clk clock.Clock
+	log *slog.Logger
 
 	mu  sync.Mutex
 	rnd *rand.Rand
@@ -73,10 +77,13 @@ func NewRegistry(clk clock.Clock, rnd rand.Source) *Registry {
 	if rnd == nil {
 		rnd = globalSource{}
 	}
-	r := &Registry{clk: clk, rnd: rand.New(rnd)} //nolint:gosec // G404: jitter needs no secrecy.
+	r := &Registry{clk: clk, log: slog.New(slog.DiscardHandler), rnd: rand.New(rnd)} //nolint:gosec // G404: jitter needs no secrecy.
 	r.list.next, r.list.prev = &r.list, &r.list
 	return r
 }
+
+// SetLogger has r log to log. It comes before any other call.
+func (r *Registry) SetLogger(log *slog.Logger) { r.log = log }
 
 // globalSource draws from the math/rand/v2 global generator.
 type globalSource struct{}
@@ -225,10 +232,14 @@ func (r *Registry) arm(t time.Time) {
 	})
 }
 
-// tell asks e's stream to go away and takes it out.
+// tell asks e's stream to go away and takes it out. One that panics over it is
+// left to the ending protocol, and the streams behind it hear all the same.
 func (r *Registry) tell(e *Entry, why Reason) {
 	m := e.member
 	r.unlink(e)
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		r.log.Error("stream goodbye panic recovered", faultlog.Attrs(f)...)
+	})
 	m.GoAway(why)
 }
 

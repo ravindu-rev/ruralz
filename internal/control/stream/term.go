@@ -50,6 +50,7 @@ type term struct {
 	id       string
 	began    time.Time
 	sources  *enrollLimits
+	relays   relays
 	capacity *capacity
 	table    *table
 	audits   *auditor
@@ -69,7 +70,7 @@ func newTerm(s *Service) (*term, error) {
 		return nil, err
 	}
 	t := &term{
-		s: s, id: id.String(), began: now, sources: newEnrollLimits(s.clk), table: newTable(s.clk),
+		s: s, id: id.String(), began: now, sources: newEnrollLimits(s.clk), relays: relays{of: map[controlstore.ServerID]*relaySource{}}, table: newTable(s.clk),
 		audits: newAuditor(), capacity: &capacity{store: s.o.Store, clk: s.clk, log: s.log},
 	}
 	return t, s.o.Store.View(func(v controlstore.View) { t.prepare(definedIn(v)) })
@@ -90,6 +91,7 @@ func (t *term) lead(ctx context.Context) {
 		}
 		now := t.s.clk.Now()
 		t.table.tick(now)
+		t.logDropped(ctx, now)
 		if now.Sub(audited) >= auditInterval {
 			audited = now
 			t.audit(ctx, now)
@@ -140,11 +142,13 @@ func (t *term) audit(ctx context.Context, now time.Time) {
 // sweep deletes the Enrollment tokens that expired, which count against no
 // quota any more, and the Nodes whose last certificate expired long ago,
 // revoked ones included, and forgets the statuses of Nodes without a
-// record.
+// record, and the relays that are off it.
 func (t *term) sweep(ctx context.Context, now time.Time) {
 	var ops []controlstore.Op
 	enrolled := map[string]bool{}
+	var onRecord []controlstore.ServerID
 	err := t.s.o.Store.View(func(v controlstore.View) {
+		onRecord = v.RelayIDs()
 		v.Records(fleet.BucketEnrollmentTokens, "", func(r controlstore.Record) bool {
 			var rec fleet.EnrollmentToken
 			if json.Unmarshal(r.Value, &rec) != nil || !now.Before(rec.Expires) && now.Sub(rec.IssuedAt) >= time.Hour {
@@ -171,6 +175,7 @@ func (t *term) sweep(ctx context.Context, now time.Time) {
 		return
 	}
 	t.table.keep(enrolled)
+	t.keepRelays(onRecord)
 	for len(ops) > 0 && ctx.Err() == nil {
 		n := min(sweepBatch, len(ops))
 		// A record that changed meanwhile rejects its batch, which the next
@@ -282,7 +287,7 @@ const (
 	maxAuditKeys = 16
 	// maxAuditNodes is how many Nodes an entry names.
 	maxAuditNodes = 5
-	// auditBatch bounds the audit entries of one Raft entry, which stays well
+	// auditBatch bounds the audit entries of one log entry, which stays well
 	// under controlstore.MaxEntryBytes whatever the number of Clusters.
 	auditBatch = 200
 )
@@ -451,13 +456,15 @@ func codeOf(err error) (code, detail string) {
 
 // coded returns the error a Node reads for a request the leader did not
 // answer: its own code, else RZ-CP-004, as the Node tries again either
-// way.
+// way. What the leader refuses here is the request of this replica and not the
+// Node's, so the Node reads no other code of such a refusal.
 func coded(err error) error {
 	if _, ok := errcode.CodeOf(err); ok {
 		return err
 	}
 	code, detail := codeOf(err)
-	if code == "" {
+	var refused *controlstore.StatusError
+	if code == "" || code != controlstream.CodeNoLeader && errors.As(err, &refused) {
 		code, detail = controlstream.CodeNoLeader, "the leader did not answer"
 	}
 	return errcode.Errorf(code, "%s", detail)

@@ -17,8 +17,11 @@ import (
 // "## Complete annotated example Bundle" and "## REST example Bundle", the
 // five-cell effective tables of those sections and of "### Worked
 // example", the text and json blocks of "### Diagnostics and source map"
-// and those of "### Diff semantics"; and in the AI gateway document, the
-// captioned blocks of "## MCP and A2A stance".
+// and those of "### Diff semantics"; the captioned blocks of the sections
+// that exampleSources lists for the other documents; and in the scalability
+// document, the text block of "### Divided Quota example Bundle", which is
+// the output of a diff, and the overlay of "### Regional versus global
+// quotas".
 
 // docSection returns the text below the heading line heading of the
 // document at rel (a repository path), such as "### Worked example", up to

@@ -80,6 +80,7 @@ func (r *reversed) Request(_ context.Context, o *snapshot.Outbound, upstream str
 	r.o, r.by, r.rule = o, by, rule
 	r.sent = &snapshot.Sent{
 		Method: req.Method, Path: req.Path, RawQuery: req.Query, Header: requestHeader(o.X.Header(), req), Body: body.NewMade(req.Body, false),
+		Idempotency: snapshot.IdempotentIf(m.Repeatable()),
 	}
 	return r.sent, nil
 }

@@ -621,6 +621,52 @@ func TestBuildLevels(t *testing.T) {
 	}
 }
 
+// TestBuildLevelOfAVariable builds a Bundle whose expression reads a variable of schema level 4 as
+// it builds one with a field of that level, in either apiVersion: not under a Control Store whose
+// release has no such variable, and then with the level in the metadata, which a Rollout holds its
+// Nodes against. The same Policy without the variable needs no level.
+func TestBuildLevelOfAVariable(t *testing.T) {
+	r := newRig(t, func(r *rig, o *Options) {
+		o.Store = controlstoretest.NewAt(r.clk, controlstore.Version{Major: 0, Minor: 5})
+	})
+	rule := func(version, rule string) map[string]string {
+		return shop(map[string]string{"here.yaml": versions.In(version, "apiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: here}\nspec: {type: authz.cel, config: {rule: '"+rule+"'}}\n")})
+	}
+	build := func(id string, files map[string]string) fleet.Build {
+		t.Helper()
+		b, err := r.Build(t.Context(), prod(), Change{Files: tree(t, files), Source: commit(id)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	const read = `region != "us-east-1"`
+	for version, want := range map[string]string{
+		v1alpha1.APIVersion: "variable region is at schema level 4, and this Bundle is rendered at level 3",
+		v1beta1.APIVersion:  "variable region is at schema level 1, and this Bundle is rendered at level 0",
+	} {
+		b := build("before "+version, rule(version, read))
+		if b.Code != "RZ-CFG-024" || b.Retry || !strings.Contains(string(b.Diagnostics), want) || !strings.Contains(string(b.Diagnostics), `"path":["spec","config","rule"]`) {
+			t.Errorf("a rule of %s that reads region before the upgrade is finalized = %+v, want RZ-CFG-024 at it with %q", version, b, want)
+		}
+	}
+	if b := build("none", rule(v1beta1.APIVersion, `source.ip != "192.0.2.1"`)); !b.Succeeded() || r.meta(t, b.Digest).Levels[v1alpha1.APIVersion] != 0 {
+		t.Errorf("a rule without it = %+v, want a Revision of level 0", b)
+	}
+	if err := r.store.Advance(); err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []string{v1alpha1.APIVersion, v1beta1.APIVersion} {
+		b := build("after "+version, rule(version, read))
+		if !b.Succeeded() {
+			t.Fatalf("the rule of %s once the upgrade is finalized = %+v", version, b)
+		}
+		if got := r.meta(t, b.Digest).Levels; !maps.Equal(got, map[string]uint32{v1alpha1.APIVersion: 4}) {
+			t.Errorf("the Revision of %s needs levels %v, want 4 of ruralz/v1alpha1", version, got)
+		}
+	}
+}
+
 // beta returns docs in ruralz/v1beta1.
 func beta(docs string) string { return versions.In(v1beta1.APIVersion, docs) }
 
@@ -735,6 +781,9 @@ func TestLevelsOf(t *testing.T) {
 		{Major: 0, Minor: 1}: 0,
 		{Major: 0, Minor: 2}: 1,
 		{Major: 0, Minor: 3}: 2,
+		{Major: 0, Minor: 4}: 3,
+		{Major: 0, Minor: 5}: 3,
+		{Major: 0, Minor: 6}: 4,
 	} {
 		if got := levelsOf(releases(), v, own); got[v1alpha1.APIVersion] != want {
 			t.Errorf("levelsOf(%s) = %v, want level %d", v, got, want)

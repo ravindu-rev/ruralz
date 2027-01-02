@@ -16,6 +16,7 @@ const (
 	envDataDir           = "RURALZ_DATA_DIR"
 	envAdminTokenFile    = "RURALZ_ADMIN_TOKEN_FILE"
 	envBindLoopback      = "RURALZ_BIND_LOOPBACK"
+	envTestMessages      = "RURALZ_TEST_MESSAGES"
 	envSecretRoot        = "RURALZ_SECRET_ROOT"
 	envFetchAllow        = "RURALZ_FETCH_ALLOW"
 	envAdminTLSDir       = "RURALZ_ADMIN_TLS_DIR"
@@ -40,21 +41,34 @@ func FetchAllow(lookupEnv func(string) (string, bool)) string {
 	return loopbackFetchAllow
 }
 
-// Environ returns the child's environment
+// Settings are what one child has in its environment beside the paths of its
+// Workspace (environment).
+type Settings struct {
+	// SecretRoot sets RURALZ_SECRET_ROOT to the private secret root of the
+	// Workspace, for a launch with secret overrides. Without it the CLI's own
+	// applies.
+	SecretRoot bool
+	// TrustPolicy is the RURALZ_TRUST_POLICY_FILE, "" for the CLI's own.
+	TrustPolicy string
+	// TestMessages sets RURALZ_TEST_MESSAGES=true, with which the child's event
+	// sources connect to no broker and take the messages that Admin.TestMessage
+	// gives them; Supervisor.Start starts none that would ignore it. Without it no
+	// child has the setting, whatever the CLI's environment says.
+	TestMessages bool
+}
+
+// environment returns the child's environment
 // (docs/reference/01-cli-and-api-surface.md "Local ruralzd launched by the
 // CLI", Environment): the CLI's environ, in os.Environ form, with
 // RURALZ_CONFIG, RURALZ_DATA_DIR, RURALZ_ADMIN_TOKEN_FILE and
-// RURALZ_BIND_LOOPBACK=true set from ws, RURALZ_SECRET_ROOT set to ws's
-// private secret root when secretRoot is set, RURALZ_TRUST_POLICY_FILE
-// set to trustPolicy when it is not empty, RURALZ_FETCH_ALLOW set to
+// RURALZ_BIND_LOOPBACK=true set from ws, what s says, RURALZ_FETCH_ALLOW set to
 // 127.0.0.0/8,::1 when environ leaves it unset or empty, and
 // RURALZ_ADMIN_TLS_DIR and RURALZ_ADMIN_METRICS_TOKEN_FILE removed.
 // Everything else passes through, RURALZ_LOG_LEVEL, RURALZ_REGION, without
 // which the child serves no AIModel with allowedRegions, RURALZ_SECRET_*,
-// RURALZ_STATE_STORE_URL and RURALZ_STATE_STORE_MAC_KEY_FILE included, and
-// without secretRoot the CLI's own RURALZ_SECRET_ROOT applies. An entry the
-// launcher sets replaces every entry of that name.
-func Environ(environ []string, ws *Workspace, secretRoot bool, trustPolicy string) []string {
+// RURALZ_STATE_STORE_URL and RURALZ_STATE_STORE_MAC_KEY_FILE included. An entry
+// the launcher sets replaces every entry of that name.
+func environment(environ []string, ws *Workspace, s Settings) []string {
 	set := []string{
 		envConfig + "=" + ws.Config(),
 		envDataDir + "=" + ws.DataDir(),
@@ -63,14 +77,17 @@ func Environ(environ []string, ws *Workspace, secretRoot bool, trustPolicy strin
 	}
 	drop := map[string]bool{
 		envConfig: true, envDataDir: true, envAdminTokenFile: true, envBindLoopback: true,
-		envAdminTLSDir: true, envAdminMetricsToken: true,
+		envTestMessages: true, envAdminTLSDir: true, envAdminMetricsToken: true,
 	}
-	if secretRoot {
+	if s.TestMessages {
+		set = append(set, envTestMessages+"=true")
+	}
+	if s.SecretRoot {
 		set = append(set, envSecretRoot+"="+ws.SecretRoot())
 		drop[envSecretRoot] = true
 	}
-	if trustPolicy != "" {
-		set = append(set, EnvTrustPolicyFile+"="+trustPolicy)
+	if s.TrustPolicy != "" {
+		set = append(set, EnvTrustPolicyFile+"="+s.TrustPolicy)
 		drop[EnvTrustPolicyFile] = true
 	}
 	if v, ok := lookup(environ, envFetchAllow); !ok || v == "" {

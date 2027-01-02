@@ -1,0 +1,23 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "consumers/partner-acme.yaml",
+    "line": 13,
+    "column": 14,
+    "resource": {
+      "kind": "Consumer",
+      "name": "partner-acme"
+    },
+    "path": [
+      "spec",
+      "quotas",
+      {
+        "name": "daily-requests"
+      },
+      "limit"
+    ],
+    "message": "integer 9007199254740992 is outside the I-JSON range -9007199254740991 to 9007199254740991",
+    "environment": "prod-us"
+  }
+]

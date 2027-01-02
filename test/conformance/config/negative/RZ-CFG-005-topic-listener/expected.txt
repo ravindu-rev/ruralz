@@ -1,0 +1,2 @@
+ruralz.yaml:42:24 error RZ-CFG-005 Route/messages spec.listeners[item=http]: listener "http" has protocol http, and a Route with match.topic takes messages, which come over mqtt and mqtts listeners (name the event sources of a broker in eventSources)
+ruralz.yaml:52:15 error RZ-CFG-005 Route/requests spec.listeners[item=devices]: listener "devices" has protocol mqtt, which takes the messages of devices, and this Route has no match.topic

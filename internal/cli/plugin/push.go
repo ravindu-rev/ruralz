@@ -18,10 +18,12 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/cli/ociclient"
+	"github.com/ravindu-rev/ruralz/internal/cli/plugin/csharp"
 	"github.com/ravindu-rev/ruralz/internal/cli/plugin/typescript"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	pluginv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/plugin/v1"
 	"github.com/ravindu-rev/ruralz/internal/signing"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // pushHelp is the paragraph of ruralz plugin push --help.
@@ -120,18 +122,26 @@ func (c *pushCommand) Run(ctx context.Context, sio command.IO, args []string) er
 	}
 	name := ref.String() + "@" + published.Manifest.String()
 	if c.output == "json" {
-		return command.WriteJSON(sio.Stdout, map[string]any{
+		out := map[string]any{
 			"reference": name, "digest": published.Manifest.String(), "signature": published.Signature.String(), "signer": published.Signer,
-		})
+		}
+		if p.Spec.RootID != "" {
+			out["rootId"] = p.Spec.RootID
+		}
+		return command.WriteJSON(sio.Stdout, out)
 	}
 	_, _ = fmt.Fprintln(sio.Stdout, name)
+	if p.Spec.RootID != "" {
+		// The standard output is the image alone, which scripts read.
+		_, _ = fmt.Fprintf(sio.Stderr, "ruralz plugin push: a Plugin with this image needs rootId %q\n", p.Spec.RootID)
+	}
 	return nil
 }
 
 // artifactConfig returns the module's ArtifactConfig in its JSON
 // encoding, its members in the message's order: the ABI, the Phases and
-// Capabilities the module states, the project's configSchema and the PDK
-// version, checked to decode as the message.
+// Capabilities the module states, the project's configSchema, the PDK
+// version and the root ID of a filter, checked to decode as the message.
 func artifactConfig(p *Project, b built, pdk string) ([]byte, error) {
 	phases := make([]string, len(b.info.Phases))
 	for i, v := range b.info.Phases {
@@ -147,7 +157,8 @@ func artifactConfig(p *Project, b built, pdk string) ([]byte, error) {
 		Capabilities []string       `json:"capabilities"`
 		ConfigSchema map[string]any `json:"configSchema,omitempty"`
 		PDKVersion   string         `json:"pdkVersion"`
-	}{ABI: string(p.Spec.ABI), Phases: phases, Capabilities: caps, ConfigSchema: p.Spec.ConfigSchema, PDKVersion: pdk})
+		RootID       string         `json:"rootId,omitempty"`
+	}{ABI: string(p.Spec.ABI), Phases: phases, Capabilities: caps, ConfigSchema: p.Spec.ConfigSchema, PDKVersion: pdk, RootID: p.Spec.RootID})
 	if err != nil {
 		return nil, err
 	}
@@ -159,8 +170,13 @@ func artifactConfig(p *Project, b built, pdk string) ([]byte, error) {
 
 // pdkVersion returns the PDK version the project builds with: the Go PDK
 // module's version its go.mod requires, the ruralz-pdk version its
-// Cargo.lock resolved, or the @ruralz/pdk version its packages hold.
+// Cargo.lock resolved, the @ruralz/pdk version its packages hold, or the
+// Ruralz.Pdk version its packages.lock.json resolved. A filter of the
+// proxy-wasm ABI builds with none.
 func pdkVersion(p *Project) (string, error) {
+	if p.Spec.ABI == v1alpha1.PluginABIProxyWasm {
+		return "", nil
+	}
 	switch p.Language {
 	case LanguageGo:
 		data, err := os.ReadFile(filepath.Join(p.Dir, "go.mod"))
@@ -223,6 +239,8 @@ func pdkVersion(p *Project) (string, error) {
 		return "", fmt.Errorf("%s resolves no %s", filepath.Join(p.Dir, "Cargo.lock"), rustPDKCrate)
 	case LanguageTypeScript:
 		return typescript.PDKVersion(p.Dir)
+	case LanguageCSharp:
+		return csharp.PDKVersion(p.Dir)
 	}
 	return "", fmt.Errorf("language %q", p.Language)
 }

@@ -6,11 +6,13 @@ package drain
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
 const sec = time.Second
@@ -598,6 +600,19 @@ func TestStartedClosesAtStart(t *testing.T) {
 	r.finished(t)
 }
 
+// panicked checks that one record tells of a panic in step, with the type of its value
+// and with place in its stack, and that no record has the value, which may hold a part of
+// a request or a secret.
+func (r *rig) panicked(t *testing.T, step, place, value string) {
+	t.Helper()
+	if n := r.logs.count("ERROR drain step panicked", "step="+step, "panic_type=string", place); n != 1 {
+		t.Errorf("%d records of a panic in the step %s with the stack of its place, want 1", n, step)
+	}
+	if n := r.logs.count(value); n != 0 {
+		t.Errorf("%d records have the value of the panic in the step %s", n, step)
+	}
+}
+
 // TestPartFailuresDoNotStopTheDrain checks that a part's error is logged
 // and the Drain goes on with exit 0, and that a panicking step is logged,
 // the next steps still run and the exit code is 1.
@@ -628,9 +643,7 @@ func TestPartFailuresDoNotStopTheDrain(t *testing.T) {
 		t.Errorf("%d lock failure records, want 1", n)
 	}
 	for step, value := range map[string]string{"admin": "admin shutdown broke", "state store": "the flush broke"} {
-		if n := r.logs.count("ERROR drain step panicked", "step="+step, value); n != 1 {
-			t.Errorf("%d panic records of the step %s, want 1", n, step)
-		}
+		r.panicked(t, step, "drain.TestPartFailuresDoNotStopTheDrain.", value)
 	}
 
 	ok := newRig(t, func(r *rig, _ *Config) { r.lock.err = errors.New("busy") })
@@ -675,7 +688,7 @@ func TestLateDrainKeepsTheJitterWindow(t *testing.T) {
 // long-lived streams are told to go away is logged, every wave and the
 // deadline still follow, and the exit code is 1.
 func TestGoAwayPanicDoesNotStopTheDrain(t *testing.T) {
-	r := newRig(t, func(_ *rig, c *Config) { c.GoAway = func(time.Duration) { panic("a stream broke") } })
+	r := newRig(t, func(_ *rig, c *Config) { c.GoAway = func(time.Duration) { goroutinetest.Panic() } })
 	r.run(t.Context())
 	r.d.Handover()
 	r.stepWaves(t, 0, Waves)
@@ -683,11 +696,139 @@ func TestGoAwayPanicDoesNotStopTheDrain(t *testing.T) {
 	if code := r.finished(t); code != setting.ExitRuntime {
 		t.Errorf("exit code = %d, want %d after a panicking hook", code, setting.ExitRuntime)
 	}
-	if n := r.logs.count("ERROR drain step panicked", "step=going away", "a stream broke"); n != 1 {
-		t.Errorf("%d panic records, want 1", n)
-	}
+	r.panicked(t, "going away", goroutinetest.Place, goroutinetest.Value)
 	if !r.ev.has("shard7@") || !r.ev.has("endall@20s") {
 		t.Errorf("events %q, want every wave and the deadline", r.ev.all())
+	}
+}
+
+// brokenSource is a rand.Source that panics.
+type brokenSource struct{}
+
+func (brokenSource) Uint64() uint64 { goroutinetest.Panic(); return 0 }
+
+// TestPanicBetweenTheStepsEndsTheDrain has the Drain panic while it plans: Run
+// returns, and so the Node goes on to its end, with exit code 1 and a record that
+// has the stack of the panic.
+func TestPanicBetweenTheStepsEndsTheDrain(t *testing.T) {
+	r := newRig(t, func(_ *rig, c *Config) { c.Rand = brokenSource{} })
+	r.run(t.Context())
+	r.d.Signal()
+	if code := r.finished(t); code != setting.ExitRuntime {
+		t.Errorf("exit code = %d, want %d after a panic of the Drain", code, setting.ExitRuntime)
+	}
+	r.panicked(t, "drain", goroutinetest.Place, goroutinetest.Value)
+	if code := r.d.Run(t.Context()); code != setting.ExitRuntime {
+		t.Errorf("a later Run = %d, want the code of the first, %d", code, setting.ExitRuntime)
+	}
+}
+
+// brokenLog panics at the record with the message at.
+type brokenLog struct {
+	*captureHandler
+	at string
+}
+
+func (h brokenLog) Handle(ctx context.Context, r slog.Record) error {
+	if r.Message == h.at {
+		goroutinetest.Panic()
+	}
+	return h.captureHandler.Handle(ctx, r)
+}
+
+// TestPanicAtTheDeadlineDoesNotStopTheDrain has the goroutine panic that ends the
+// work at the deadline, between two of its actions: the steps with the last writes
+// follow, and the exit code is 1.
+func TestPanicAtTheDeadlineDoesNotStopTheDrain(t *testing.T) {
+	r := newRig(t, func(r *rig, c *Config) { c.Logger = slog.New(brokenLog{r.logs, "drain deadline reached"}) })
+	r.run(t.Context())
+	r.d.Signal()
+	r.d.Signal()
+	if code := r.finished(t); code != setting.ExitRuntime {
+		t.Errorf("exit code = %d, want %d after a panic at the deadline", code, setting.ExitRuntime)
+	}
+	r.panicked(t, "end the work", goroutinetest.Place, goroutinetest.Value)
+	if !r.ev.has("step:telemetry@") {
+		t.Errorf("events %q, want the telemetry step after the panic", r.ev.all())
+	}
+}
+
+// TestEventSourcesDrain checks that the event sources hear of the Drain as it starts, with
+// its deadline, and that what is left of their messages ends where the deadline phase
+// begins, before anything else: in time, after a jump, in a Drain that goes straight there,
+// and where the context of Run ends.
+func TestEventSourcesDrain(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		drain func(t *testing.T, r *rig, cancel func())
+		until string
+		// before is what the Drain does before it tells them.
+		before []string
+		end    time.Duration
+	}{
+		{"a stop signal", func(t *testing.T, r *rig, _ func()) {
+			r.d.Signal()
+			r.stepWaves(t, 5*sec, Waves)
+			r.step(t, 25*sec)
+		}, "25s", []string{"readiness"}, 25 * sec},
+		{"a handover", func(t *testing.T, r *rig, _ func()) {
+			r.d.Handover()
+			r.stepWaves(t, 0, Waves)
+			r.step(t, 20*sec)
+		}, "20s", []string{"mute", "readiness"}, 20 * sec},
+		{"a failure", func(t *testing.T, r *rig, _ func()) {
+			r.d.Fail(errors.New("no"))
+			r.stepWaves(t, 5*sec, Waves)
+			r.step(t, 25*sec)
+		}, "25s", []string{"readiness"}, 25 * sec},
+		{"a jump", func(t *testing.T, r *rig, _ func()) {
+			r.d.Signal()
+			r.step(t, 2*sec)
+			r.d.Signal()
+		}, "25s", []string{"readiness"}, 2 * sec},
+		{"a Node that never was ready", func(_ *testing.T, r *rig, _ func()) {
+			r.ready.answered, r.lis.bound = false, false
+			r.d.Signal()
+		}, "0s", []string{"readiness"}, 0},
+		{"the end of Run's context", func(t *testing.T, r *rig, cancel func()) {
+			r.d.Signal()
+			r.step(t, 3*sec)
+			cancel()
+		}, "25s", []string{"readiness"}, 3 * sec},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, func(r *rig, c *Config) { c.Sources = &fakeSources{ev: r.ev} })
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			r.run(ctx)
+			tc.drain(t, r, cancel)
+			r.finished(t)
+			got := r.ev.all()
+			if start := eventsAt(0, append(tc.before, "sources until "+tc.until)...); !slices.Equal(got[:len(start)], start) {
+				t.Errorf("the Drain starts with %q, want %q", got, start)
+			}
+			end := slices.Index(got, eventsAt(tc.end, "sources end")[0])
+			if end < 0 || got[end+1] != eventsAt(tc.end, "stop")[0] || slices.ContainsFunc(got[:end], func(s string) bool { return s == eventsAt(tc.end, "endall")[0] }) {
+				t.Errorf("events %q, want the end of the messages where the deadline phase begins", got)
+			}
+		})
+	}
+}
+
+// TestEventSourcesPanicDoesNotStopTheDrain checks that a fault in the event sources leaves
+// the rest of the Drain as it is, and shows in the exit code.
+func TestEventSourcesPanicDoesNotStopTheDrain(t *testing.T) {
+	r := newRig(t, func(_ *rig, c *Config) { c.Sources = (*fakeSources)(nil) })
+	r.run(t.Context())
+	r.d.Signal()
+	r.d.Signal()
+	if code := r.finished(t); code != setting.ExitRuntime {
+		t.Errorf("exit code = %d, want %d", code, setting.ExitRuntime)
+	}
+	want := eventsAt(0, "readiness", "stopping", "source", "lock")
+	r.wantEvents(t, append(want, deadlineEvents(0)...))
+	if n := r.logs.count("ERROR drain step panicked", "step=event sources"); n != 2 {
+		t.Errorf("%d panic records, want 2", n)
 	}
 }
 

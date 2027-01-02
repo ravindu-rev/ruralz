@@ -8,11 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sync"
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -81,17 +81,17 @@ func (b *build) policyEngines(ctx context.Context) (diag.List, error) {
 		}
 	}
 	if b.c.d.PolicyArtifacts != nil && len(order) > 0 {
-		var wg sync.WaitGroup
+		fetches, fctx := goroutine.NewGroup(ctx)
 		sem := make(chan struct{}, max(1, b.c.workers))
 		for _, ref := range order {
 			f := refs[ref]
-			wg.Go(func() {
+			fetches.Go(func() {
 				sem <- struct{}{}
 				defer func() { <-sem }()
-				f.layers, f.err = b.c.d.PolicyArtifacts.Fetch(ctx, ref)
+				f.layers, f.err = b.c.d.PolicyArtifacts.Fetch(fctx, ref)
 			})
 		}
-		wg.Wait()
+		fetches.Wait()
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

@@ -9,7 +9,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"runtime/debug"
 	"strconv"
 	"sync"
 
@@ -19,6 +18,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	gql "github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/graphql/planner"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -132,30 +132,12 @@ func coded(err error) error {
 	}
 }
 
-// rethrow, deferred around the work of the planner, raises a panic of it again with
-// the stack that it had (faultOf).
+// rethrow, deferred around the work of the planner, raises a panic of it again as a
+// fault with the stack that it had: the engine of the planner runs in goroutines of its
+// own, and the planner brings their panics as any value that has a method Fault.
 func rethrow() {
-	if v := recover(); v != nil {
-		panic(faultOf(v))
-	}
-}
-
-// faultOf returns v, what recover has returned to the function that calls it, as the
-// fault that is raised again on the goroutine of the client's request. One that comes
-// from another goroutine keeps the stack that it had there: the engine of the planner
-// runs in goroutines of its own, and the planner brings their panics as any value that
-// has a method Fault.
-func faultOf(v any) snapshot.Fault {
-	switch p := v.(type) {
-	case snapshot.Fault:
-		return p
-	case interface {
-		Fault() (value any, stack []byte)
-	}:
-		value, stack := p.Fault()
-		return snapshot.Fault{Value: value, Stack: stack}
-	default:
-		return snapshot.Fault{Value: v, Stack: debug.Stack()}
+	if f := goroutine.Recovered(recover()); f != nil {
+		f.Raise()
 	}
 }
 

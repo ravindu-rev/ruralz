@@ -12,10 +12,11 @@ import "github.com/ravindu-rev/ruralz/internal/milestone"
 // kind, Policy type, path and value order.
 func plannedFeatures() []Feature {
 	return []Feature{
-		{Kind: "Route", Path: "spec.match.topic", Planned: milestone.Item{Milestone: 4}},
-		{Kind: "Upstream", Path: "spec.messaging", Planned: milestone.Item{Milestone: 4}},
-		{Kind: "Upstream", Path: "spec.protocol", Value: "kafka", Planned: milestone.Item{Milestone: 4}},
-		{Kind: "Upstream", Path: "spec.protocol", Value: "mqtt", Planned: milestone.Item{Milestone: 4}},
-		{Kind: "Upstream", Path: "spec.protocol", Value: "nats", Planned: milestone.Item{Milestone: 4}},
+		{Kind: "Gateway", Path: "spec.eventSources", Planned: milestone.Item{Milestone: 4, Track: "event-ingress"}},
+		{Kind: "Gateway", Path: "spec.listeners[].mqtt", Planned: milestone.Item{Milestone: 4, Track: "event-ingress"}},
+		{Kind: "Gateway", Path: "spec.listeners[].protocol", Value: "mqtt", Planned: milestone.Item{Milestone: 4, Track: "event-ingress"}},
+		{Kind: "Gateway", Path: "spec.listeners[].protocol", Value: "mqtts", Planned: milestone.Item{Milestone: 4, Track: "event-ingress"}},
+		{Kind: "Route", Path: "spec.eventSources", Planned: milestone.Item{Milestone: 4, Track: "event-ingress"}},
+		{Kind: "Route", Path: "spec.match.topic", Planned: milestone.Item{Milestone: 4, Track: "event-ingress"}},
 	}
 }

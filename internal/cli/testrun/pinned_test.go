@@ -6,6 +6,7 @@ package testrun
 import (
 	"bytes"
 	"fmt"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -211,14 +212,19 @@ func TestCallsTakeThePinnedSets(t *testing.T) {
 // it, and that a Bundle without one that a case needs runs no case.
 func TestListenersOfABundle(t *testing.T) {
 	const (
-		plainCase  = "{name: a, request: {method: GET, path: /x}, expect: {status: 200}}"
-		secureCase = "{name: b, tls: {}, request: {method: GET, path: /x}, expect: {status: 200}}"
+		plainCase    = "{name: a, request: {method: GET, path: /x}, expect: {status: 200}}"
+		secureCase   = "{name: b, tls: {}, request: {method: GET, path: /x}, expect: {status: 200}}"
+		device       = "{name: c, protocol: mqtt, request: {topic: a}}"
+		secureDevice = "{name: d, protocol: mqtt, tls: {}, request: {topic: a}}"
+		messageCase  = "{name: e, protocol: message, request: {topic: a}}"
 	)
 	at := func(protocol v1alpha1.ListenerProtocol, port int) launch.Listener {
 		return launch.Listener{Port: launch.Port{Name: "l", Port: 1, TestPort: port}, Protocol: string(protocol)}
 	}
 	httpAt := func(port int) launch.Listener { return at(v1alpha1.ListenerProtocolHTTP, port) }
 	httpsAt := func(port int) launch.Listener { return at(v1alpha1.ListenerProtocolHTTPS, port) }
+	mqttAt := func(port int) launch.Listener { return at(v1alpha1.ListenerProtocolMQTT, port) }
+	mqttsAt := func(port int) launch.Listener { return at(v1alpha1.ListenerProtocolMQTTS, port) }
 	preview, released := milestone.Preview().Serves, func(milestone.Item) bool { return false }
 	for _, tc := range []struct {
 		name          string
@@ -226,23 +232,51 @@ func TestListenersOfABundle(t *testing.T) {
 		listeners     []launch.Listener
 		serves        func(milestone.Item) bool
 		plain, secure string
-		want          string
+		// want is the error, and mqtt and mqtts are where the devices connect.
+		want        string
+		mqtt, mqtts string
 	}{
-		{"cases without tls", []string{plainCase}, []launch.Listener{httpsAt(1), httpAt(2), httpAt(3)}, preview, "http://127.0.0.1:2", "", ""},
-		{"cases with tls", []string{secureCase}, []launch.Listener{httpAt(2), httpsAt(3), httpsAt(4)}, preview, "", "https://127.0.0.1:3", ""},
-		{"both", []string{plainCase, secureCase}, []launch.Listener{httpAt(2), httpsAt(3)}, preview, "http://127.0.0.1:2", "https://127.0.0.1:3", ""},
-		{"no http listener", []string{secureCase, plainCase}, []launch.Listener{httpsAt(3)}, preview, "", "", "the Bundle has no http listener to send the cases without tls to"},
+		{"cases without tls", []string{plainCase}, []launch.Listener{httpsAt(1), httpAt(2), httpAt(3)}, preview, "http://127.0.0.1:2", "", "", "", ""},
+		{"cases with tls", []string{secureCase}, []launch.Listener{httpAt(2), httpsAt(3), httpsAt(4)}, preview, "", "https://127.0.0.1:3", "", "", ""},
+		{"both", []string{plainCase, secureCase}, []launch.Listener{httpAt(2), httpsAt(3)}, preview, "http://127.0.0.1:2", "https://127.0.0.1:3", "", "", ""},
+		{
+			"listeners for devices first",
+			[]string{plainCase, secureCase},
+			[]launch.Listener{mqttAt(1), mqttsAt(2), httpAt(3), httpsAt(4)},
+			preview, "http://127.0.0.1:3", "https://127.0.0.1:4",
+			"", "", "",
+		},
+		{
+			"listeners for devices alone",
+			[]string{plainCase},
+			[]launch.Listener{mqttAt(1), mqttsAt(2)},
+			preview, "", "",
+			"the Bundle has no http listener to send the cases without tls to", "", "",
+		},
+		{"devices without tls", []string{device}, []launch.Listener{httpAt(1), mqttsAt(2), mqttAt(3), mqttAt(4)}, preview, "", "", "", "mqtt://127.0.0.1:3", ""},
+		{"devices with tls", []string{secureDevice}, []launch.Listener{httpsAt(1), mqttAt(2), mqttsAt(3), mqttsAt(4)}, preview, "", "", "", "", "mqtts://127.0.0.1:3"},
+		{
+			"cases of every kind",
+			[]string{plainCase, device, secureDevice, secureCase, messageCase},
+			[]launch.Listener{mqttAt(1), httpAt(2), httpsAt(3), mqttsAt(4)},
+			preview, "http://127.0.0.1:2", "https://127.0.0.1:3",
+			"", "mqtt://127.0.0.1:1", "mqtts://127.0.0.1:4",
+		},
+		{"messages of an event source, which need none", []string{messageCase}, nil, preview, "", "", "", "", ""},
+		{"no mqtt listener", []string{device}, []launch.Listener{httpAt(1), mqttsAt(2)}, preview, "", "", "the Bundle has no mqtt listener to send the mqtt cases without tls to", "", ""},
+		{"no mqtts listener", []string{secureDevice}, []launch.Listener{httpsAt(1), mqttAt(2)}, preview, "", "", "the Bundle has no mqtts listener to send the mqtt cases with tls to", "", ""},
+		{"no http listener", []string{secureCase, plainCase}, []launch.Listener{httpsAt(3)}, preview, "", "", "the Bundle has no http listener to send the cases without tls to", "", ""},
 		{
 			"no http listener for a build without tls",
 			[]string{plainCase},
 			[]launch.Listener{httpsAt(3)},
 			released, "", "",
-			"the Bundle has no http listener to send the cases to; cases over TLS are Planned (M3: AI gateway)",
+			"the Bundle has no http listener to send the cases to; cases over TLS are Planned (M3: AI gateway)", "", "",
 		},
-		{"no https listener", []string{plainCase, secureCase}, []launch.Listener{httpAt(2)}, preview, "", "", "the Bundle has no https listener to send the cases with tls to"},
+		{"no https listener", []string{plainCase, secureCase}, []launch.Listener{httpAt(2)}, preview, "", "", "the Bundle has no https listener to send the cases with tls to", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			plain, secure, err := listenersFor(load(t, t.TempDir(), caseFileOf(strings.Join(tc.cases, "\n  - "))), tc.listeners, tc.serves)
+			at, err := listenersFor(load(t, t.TempDir(), caseFileOf(strings.Join(tc.cases, "\n  - "))), tc.listeners, tc.serves)
 			if tc.want != "" {
 				if err == nil || err.Error() != tc.want {
 					t.Errorf("listenersFor failed with %v, want %q", err, tc.want)
@@ -252,14 +286,13 @@ func TestListenersOfABundle(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var got [2]string
-			if plain != nil {
-				got[0] = plain.String()
+			var got [4]string
+			for i, u := range []*url.URL{at.plain, at.secure, at.mqtt, at.mqtts} {
+				if u != nil {
+					got[i] = u.String()
+				}
 			}
-			if secure != nil {
-				got[1] = secure.String()
-			}
-			if want := [2]string{tc.plain, tc.secure}; got != want {
+			if want := [4]string{tc.plain, tc.secure, tc.mqtt, tc.mqtts}; got != want {
 				t.Errorf("the cases go to %q, want %q", got, want)
 			}
 		})
@@ -304,13 +337,17 @@ func TestSetsThatCasesNeed(t *testing.T) {
 }
 
 // TestCasesThatATargetCannotTake checks that --target refuses, before any case
-// runs and with exit 2, each case with tls when it is no https URL and each
-// case with messages that nothing describes.
+// runs and with exit 2, each case with tls when it is no URL of TLS, each case
+// with messages that nothing describes, each that speaks another protocol than
+// the URL, and each message of an event source.
 func TestCasesThatATargetCannotTake(t *testing.T) {
 	const (
-		secure      = "{name: a, tls: {}, request: {method: GET, path: /x}, expect: {status: 200}}"
-		undescribed = "{name: b, protocol: grpc, request: {path: /a.B/C, messages: [{}]}}"
-		plain       = "{name: c, request: {method: GET, path: /x}, expect: {status: 200}}"
+		device       = "{name: d, protocol: mqtt, request: {topic: a}}"
+		secureDevice = "{name: e, tls: {}, protocol: mqtt, request: {topic: a}}"
+		message      = "{name: f, protocol: message, request: {topic: a}}"
+		secure       = "{name: a, tls: {}, request: {method: GET, path: /x}, expect: {status: 200}}"
+		undescribed  = "{name: b, protocol: grpc, request: {path: /a.B/C, messages: [{}]}}"
+		plain        = "{name: c, request: {method: GET, path: /x}, expect: {status: 200}}"
 	)
 	for _, tc := range []struct {
 		name, scheme string
@@ -323,6 +360,31 @@ func TestCasesThatATargetCannotTake(t *testing.T) {
 			"both", "http",
 			[]string{undescribed, plain, secure},
 			[]string{"4:40: messages need descriptors with --target", "6:20: tls needs an https --target"},
+		},
+		{
+			"devices to a web target", "https",
+			[]string{device, plain, secureDevice},
+			[]string{"4:25: protocol mqtt needs an mqtt or mqtts --target", "6:34: protocol mqtt needs an mqtt or mqtts --target"},
+		},
+		{
+			"requests to a target for devices", "mqtts",
+			[]string{secureDevice, plain, undescribed, secure},
+			[]string{
+				"5:5: protocol http needs an http or https --target",
+				"6:25: protocol grpc needs an http or https --target",
+				"7:5: protocol http needs an http or https --target",
+			},
+		},
+		{"tls to an mqtt target", "mqtt", []string{device, secureDevice}, []string{"5:20: tls needs an mqtts --target"}},
+		{
+			"a message of an event source", "http",
+			[]string{plain, message},
+			[]string{"5:25: protocol message needs --bundle: no --target has an event source that takes its message"},
+		},
+		{
+			"a message of an event source to a target for devices", "mqtt",
+			[]string{device, message},
+			[]string{"5:25: protocol message needs --bundle: no --target has an event source that takes its message"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

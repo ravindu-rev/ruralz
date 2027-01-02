@@ -218,7 +218,7 @@ function Details({ entry: { seq, index, at, sealed, entry } }: { entry: AuditEnt
     <Facts
       facts={[
         { name: "Sequence number", value: seq },
-        { name: "Raft index", value: index },
+        { name: "Log index", value: index },
         { name: "Committed", value: <UTCTime value={at} /> },
         { name: "Recorded", value: <UTCTime value={entry.time} /> },
         { name: "Chain", value: sealed ? "Sealed in a segment" : "Not sealed yet" },

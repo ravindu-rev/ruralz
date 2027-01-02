@@ -226,16 +226,16 @@ func (d *decoder) chatMessage(m jsonval.Pos) {
 
 // content reads a field that is a string or a list of parts.
 func (d *decoder) content(v jsonval.Pos, part func(jsonval.Pos)) {
-	d.inRow(func() { d.contentList(v, part) })
+	d.inRow(func() { d.contentList(v, KindText, "text", part) })
 }
 
 // contentList is content for a field inside of a part, whose texts go on in those of the
-// parts beside that.
-func (d *decoder) contentList(v jsonval.Pos, part func(jsonval.Pos)) {
+// parts beside that. A string there is of the kind k and the type typ.
+func (d *decoder) contentList(v jsonval.Pos, k Kind, typ string, part func(jsonval.Pos)) {
 	switch d.x.Kind(v) {
 	case jsonval.KindInvalid, jsonval.KindNull:
 	case jsonval.KindString:
-		d.piece(KindText, "text", v)
+		d.piece(k, typ, v)
 	case jsonval.KindArrayStart:
 		for _, p := range d.elements(v) {
 			if d.object(p) {
@@ -279,7 +279,7 @@ func (d *decoder) chatPart(p jsonval.Pos) {
 		}
 		d.file(typ, p)
 	case "thinking":
-		d.contentList(d.get(p, typ), func(t jsonval.Pos) {
+		d.contentList(d.get(p, typ), KindReasoning, typ, func(t jsonval.Pos) {
 			switch inner := d.typeOf(t); inner {
 			case "text":
 				d.piece(KindReasoning, typ, d.get(t, "text"))

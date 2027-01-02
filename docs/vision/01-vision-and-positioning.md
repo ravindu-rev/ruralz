@@ -56,10 +56,10 @@ Ruralz is an open-source API gateway where every feature, including the control 
 
 | # | Differentiator | In Ruralz | Owning document | Milestone |
 |---|---|---|---|---|
-| 1 | WASM plugin system | Sandboxed Plugins on Plugin ABI v1, pulled from OCI by digest and Sigstore-signed ([ADR-0017](../adr/0017-artifact-signing.md)), in any Phase including `onChunk` | [WASM plugin system](../architecture/05-wasm-plugin-system.md) | M2; proxy-wasm adapter Planned (M4) ([ADR-0005](../adr/0005-plugin-abi-v1.md)) |
+| 1 | WASM plugin system | Sandboxed Plugins on Plugin ABI v1, pulled from OCI by digest and Sigstore-signed ([ADR-0017](../adr/0017-artifact-signing.md)), in any Phase including `onChunk` | [WASM plugin system](../architecture/05-wasm-plugin-system.md) | M2; proxy-wasm adapter M4: Traffic and Plugins ([ADR-0005](../adr/0005-plugin-abi-v1.md)) |
 | 2 | AI/LLM gateway | `AIProvider` and `AIModel`, an OpenAI-compatible façade plus native passthrough ([ADR-0014](../adr/0014-ai-api-surface.md)), Token Budgets and Semantic Cache in the State Store | [AI/LLM gateway](../architecture/06-ai-llm-gateway.md) | M3: AI gateway |
 | 3 | built-in control plane + GitOps | Ruralz Control builds and signs Revisions from Git and runs Rollouts over the Control Stream; Ruralz Console, RBAC, audit log, Drift | [Control plane and GitOps](../architecture/04-control-plane-and-gitops.md) | M2 |
-| 4 | multi-protocol native | HTTP/1.1 to HTTP/3, gRPC, GraphQL federation, WebSocket, SSE, Kafka, NATS and MQTT through per-protocol Phase mappings (P7) | [Multi-protocol](../architecture/07-multi-protocol.md) | SSE, gRPC, GraphQL, WebSocket and HTTP/3 M3; Kafka, NATS, MQTT Planned (M4) |
+| 4 | multi-protocol native | HTTP/1.1 to HTTP/3, gRPC, GraphQL federation, WebSocket, SSE, Kafka, NATS and MQTT through per-protocol Phase mappings (P7) | [Multi-protocol](../architecture/07-multi-protocol.md) | SSE, gRPC, GraphQL, WebSocket and HTTP/3 M3; publishing to Kafka, NATS and MQTT M4: Event publishing; ingress Planned (M4: Event ingress) |
 
 ### What is free
 
@@ -76,7 +76,7 @@ Everything is free. The groups below show the breadth; the [Feature Catalog](../
 | AI/LLM gateway | `AIProvider`, `AIModel`, Provider Fallback, Token Budget (`ai.token-budget`), Semantic Cache, cost attribution | M3: AI gateway |
 | Streaming protocols | SSE, gRPC, GraphQL federation, WebSocket, HTTP/3 | SSE, gRPC, GraphQL, WebSocket and HTTP/3 M3 |
 | MCP Server | Tools generated from existing Routes by an `ai.mcp` Policy | M3: AI gateway |
-| Event protocols | Kafka, NATS and MQTT Upstreams and topic ingress | Planned (M4) |
+| Event protocols | Kafka, NATS and MQTT Upstreams; topic ingress and MQTT listeners | M4: Event publishing; ingress Planned (M4: Event ingress) |
 | Enterprise hardening | FIPS build, Ruralz Console SSO/SAML, monetization hooks | Planned (M5) |
 
 ### Open-source model
@@ -124,7 +124,7 @@ These principles bind every Ruralz document; [System Overview](../architecture/0
 | P4 | Nodes are disposable | Nodes hold no durable state beyond their enrollment identity, Last-Known-Good configuration and disposable Plugin caches, and join or leave a Cluster without coordinating with other Nodes. Enrollment is one-time and off the request path (file mode, including OCI pulls, needs none), and per-Node Rate Limit ceilings come from the Policy or a Node count Ruralz Control publishes, never from peers. |
 | P5 | Git is the source of truth | A declarative Bundle renders into one immutable, content-addressed Revision per Environment, loaded from a directory or OCI digest in file mode or delivered as a Rollout with ACK/NACK in Control mode. When Ruralz Control manages a Cluster, anything that differs from its Environment's primary source, Git or a bound namespace, is reported as Drift. |
 | P6 | Custom code is sandboxed | Plugins run in a WASM sandbox with deny-by-default Capabilities and declared limits (`memoryBytes`, `timeout`; further limits are owned by [WASM plugin system](../architecture/05-wasm-plugin-system.md)); within them, a faulty Plugin fails its own Filter, not the Node. A Node-wide cap on aggregate Plugin memory, Gateway `spec.limits.maxPluginMemoryBytes` ([pack section 8.11](../_meta/foundation-pack.md#811-node-durable-state)), refuses new instances when reached and never crashes the Node. |
-| P7 | Protocols are native | Every protocol maps onto the same `Route`, `Policy` and Filter Chain model through a documented Phase mapping: a session maps to the request Phases, each message to `onChunk`, and inapplicable Phases are skipped and listed in [Multi-protocol](../architecture/07-multi-protocol.md). No protocol is a separate product or edition. |
+| P7 | Protocols are native | Every protocol maps onto the same `Route`, `Policy` and Filter Chain model through a documented Phase mapping: a session maps to the request Phases, each message to `onChunk`, and inapplicable Phases are skipped and listed in [Multi-protocol](../architecture/07-multi-protocol.md). A message of a broker or a device is a request of its own ([ADR-0020](../adr/0020-per-message-routing.md)). No protocol is a separate product or edition. |
 | P8 | AI traffic is API traffic | LLM providers are Upstreams behind `AIProvider` and `AIModel`, governed by the same Policies, Consumers and State Store as other traffic. A Token Budget atomically reserves estimated prompt tokens plus an output cap (the smaller of the client's `max_tokens` and `AIModel` `limits.maxOutputTokens`, which a Token-Budgeted `AIModel` MUST set, written into the upstream request's output-token limit), admits only when the remaining budget covers the full reservation, and settles with authoritative provider-reported usage ([ADR-0014](../adr/0014-ai-api-surface.md), [pack section 8.9](../_meta/foundation-pack.md#89-token-budgets-adr-0014)). |
 | P9 | Fail static, degrade by declaration | Nodes keep serving their active Revision when Ruralz Control is unavailable and boot Last-Known-Good after a restart. Each Policy type with a remote dependency has a documented default `failureMode`, overridable only where the [Configuration model](../architecture/02-configuration-model.md#policy) registry allows: authentication and authorization always fail closed, and Rate Limits fail open by default ([ADR-0008](../adr/0008-rate-limiting-local-bucket-and-gcra.md)). |
 | P10 | Measured, not claimed | Every performance figure is either a tagged target or a reproducible benchmark published from this repository. OpenTelemetry signals and a metric for every degraded state are part of every build. |
@@ -163,7 +163,7 @@ Within `M0` to `M5`, Ruralz deliberately does not attempt the following:
 2. **No full API management suite.** A developer portal, API catalog and billing engine are Not planned because they are separate products; monetization hooks (Planned (M5)) and `ruralz bundle export openapi` let portals integrate.
 3. **No Go `plugin` or shared-object loading, and no Lua.** Custom logic is a WASM Plugin or inline CEL ([ADR-0019](../adr/0019-expressions-authorization-comprehension-stop.md)), avoiding toolchain coupling between custom code and the Ruralz Gateway build.
 4. **No LLM application platform.** Ruralz governs AI traffic; it hosts no models, retrieval pipelines or evaluations.
-5. **No durable event storage.** Kafka, NATS and MQTT Routes (Planned (M4)) mediate and govern traffic; they do not replace a broker.
+5. **No durable event storage.** Kafka, NATS and MQTT Routes mediate and govern traffic; they do not replace a broker.
 6. **No curated WAF rule sets.** Ruralz bundles no OWASP rule set; WAF engines integrate as Plugins.
 7. **No Kubernetes Gateway API conformance**, deferred by [ADR-0016](../adr/0016-kubernetes-helm-and-crds.md); Kubernetes installs use the Helm chart and the CRDs mirroring the kinds.
 8. **No feature or edition tiers.** Every public build, including the FIPS build (Planned (M5)), has the same features (P1), and no capability is limited by Node count.
@@ -183,7 +183,7 @@ Every metric is measured from public data or CI.
 | SM-12 | Supply-chain posture | Signed images, SBOM and OpenSSF Scorecard of each release ([Release artifacts](../engineering/04-release-versioning-and-compatibility.md#release-artifacts)) | 100% of releases signed from M1 (target); Scorecard 8.0 or higher from M2 (hypothesis) | M1 and M2 |
 | SM-13 | Unpatched Plugin sandbox escapes | Security advisories log | 0 older than 30 days (target) | M2 |
 | SM-14 | External contributors with merged DCO-signed commits | Git history, excluding Revington employees | 50 or more (hypothesis) | M3 |
-| SM-15 | Production adopters who publicly reference Ruralz | Public adopters file with verified entries | 25 or more (hypothesis) | Planned (M4) |
+| SM-15 | Production adopters who publicly reference Ruralz | Entries of the [adopters file](../../ADOPTERS.md): each is added by the adopter's own pull request, and a maintainer opens its link before the merge | 25 or more (hypothesis) | Planned (M4) |
 
 SM-10's 2% estimate error assumes calibrated estimates (hypothesis). Anthropic publishes no tokenizer, and Claude Opus 4.7 and later produce about 30% more tokens for the same text ([source](https://platform.claude.com/docs/en/build-with-claude/token-counting)), so an `AIProvider` carries the ratios that `ruralz ai calibrate` measures per provider and model ([AI/LLM gateway](../architecture/06-ai-llm-gateway.md#authoritative-usage-and-estimates)). A stream reporting no usage is charged its full reservation and emits a degraded-state metric (P10). SM-14 and SM-15 are re-baselined after `M1` (OQ-vision-and-positioning-7).
 

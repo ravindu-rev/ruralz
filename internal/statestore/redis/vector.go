@@ -240,10 +240,7 @@ func (d *Driver) SetSemantic(uses []statestore.SemanticUse) {
 			return // Close closes the vector client
 		}
 		d.semantic.Store(nil)
-		go func() {
-			defer d.goEnd()
-			_ = v.Close(context.Background())
-		}()
+		d.goRun(func() { _ = v.Close(context.Background()) })
 	}
 }
 
@@ -252,7 +249,7 @@ func (d *Driver) SetSemantic(uses []statestore.SemanticUse) {
 func (d *Driver) openVectors(uses *semanticUses) *Driver {
 	v := &Driver{
 		parent: d, cfg: d.cfg, topo: d.topo, ep: d.ep, clk: d.clk, log: d.log, metrics: d.metrics, mac: d.mac, lim: d.lim,
-		opts: d.opts, gate: d.gate, sha: d.sha, probe: d.probe, tlsc: d.tlsc, zone: d.zone, nodes: d.nodes,
+		opts: d.opts, gate: d.gate, sha: d.sha, probe: d.probe, tlsc: d.tlsc, zone: d.zone, nodes: d.nodes, fault: d.fault,
 	}
 	v.lim.PipelinedPerShard = 1
 	v.zones.Store(d.zones.Load())
@@ -323,8 +320,7 @@ func (d *Driver) tend(ctx context.Context, c rueidis.Client, sh *shard) {
 	if v.passes.Add(1) > 1 || !d.goStart() {
 		return
 	}
-	go func() {
-		defer d.goEnd()
+	d.goRun(func() {
 		for {
 			asked := v.passes.Load()
 			d.tendShard(ctx, c, sh)
@@ -332,7 +328,7 @@ func (d *Driver) tend(ctx context.Context, c rueidis.Client, sh *shard) {
 				return
 			}
 		}
-	}()
+	})
 }
 
 // tendShard learns what sh's server is when no connection told, or when the
@@ -444,10 +440,7 @@ func (d *Driver) closeLane(sh *shard, ln *lane) {
 		closeNow()
 		return
 	}
-	go func() {
-		defer d.goEnd()
-		closeNow()
-	}()
+	d.goRun(closeNow)
 }
 
 // putLane gives back a lane of sh after a lookup, or closes it when ok is

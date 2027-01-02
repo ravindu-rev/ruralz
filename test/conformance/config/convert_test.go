@@ -57,11 +57,11 @@ func TestGoldenConversion(t *testing.T) {
 	}
 	for _, x := range exampleBundles(t, s) {
 		t.Run(examplesDir+"/"+x, func(t *testing.T) {
-			e := newest(entries, x)
+			e := newest(entries, exampleEntry(x))
 			if e == nil {
 				t.Fatalf("examples/%s has no golden entry", x)
 			}
-			checkMigration(t, s, e, map[string]string{corpus.BundleDir: s.path(examplesDir + "/" + x)}, s.path(examplesDir+"/"+controlDir+"/"+environmentsName))
+			checkMigration(t, s, e, map[string]string{corpus.BundleDir: s.path(examplesDir + "/" + x)}, s.exampleEnvironments(x))
 		})
 	}
 }

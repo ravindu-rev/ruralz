@@ -34,7 +34,7 @@ var ErrInvalid = errors.New("the API server finds it invalid")
 // Resource is a kind of custom objects, as its CustomResourceDefinition
 // names it.
 type Resource struct {
-	Group, Version string
+	Group string
 	// Kind is the kind and Plural its name in the API server's paths.
 	Kind, Plural string
 }
@@ -151,25 +151,32 @@ type ObjectObserver interface {
 // Objects follows custom objects and writes their conditions, for CRD
 // sources (package documentation "Custom objects").
 type Objects struct {
-	c      *Client
-	client dynamic.Interface
-	pages  chan struct{}
+	c        *Client
+	client   dynamic.Interface
+	versions *versions
+	pages    chan struct{}
 }
 
-// Objects returns the custom objects the client's service account may
-// read.
-func (c *Client) Objects() (*Objects, error) {
+// Objects returns the custom objects of a group that the client's service
+// account may read. versions are those that the caller reads, such as v1beta1,
+// in any order. An Object does not tell which of them it was read in, so they
+// are to be alike but for their names.
+func (c *Client) Objects(group string, versions ...string) (*Objects, error) {
 	client, err := dynamic.NewForConfig(c.cfg)
 	if err != nil {
 		return nil, fmt.Errorf("kube: %w", err)
 	}
-	return &Objects{c: c, client: client, pages: make(chan struct{}, maxPages)}, nil
+	v, err := c.versions(group, versions)
+	if err != nil {
+		return nil, err
+	}
+	return &Objects{c: c, client: client, versions: v, pages: make(chan struct{}, maxPages)}, nil
 }
 
-// of returns the client of res in namespace, or of cluster-scoped objects
-// with "".
-func (o *Objects) of(res Resource, namespace string) dynamic.ResourceInterface {
-	client := o.client.Resource(schema.GroupVersionResource{Group: res.Group, Version: res.Version, Resource: res.Plural})
+// of returns the client of res in a version and a namespace, or of
+// cluster-scoped objects with "".
+func (o *Objects) of(res Resource, version, namespace string) dynamic.ResourceInterface {
+	client := o.client.Resource(schema.GroupVersionResource{Group: res.Group, Version: version, Resource: res.Plural})
 	if namespace == "" {
 		return client
 	}
@@ -180,28 +187,11 @@ func (o *Objects) of(res Resource, namespace string) dynamic.ResourceInterface {
 // cluster-scoped res with "", until ctx ends. It lists their latest state
 // first, never the API server's watch cache, which may be behind what
 // another replica saw. backoff returns how long to wait after the n-th
-// failure in a row.
+// failure in a row, which is one in every version.
 func (o *Objects) Follow(ctx context.Context, res Resource, namespace string, limit ObjectLimit, backoff func(failures int) time.Duration, ob ObjectObserver) {
-	client := o.of(res, namespace)
-	what := res.in(namespace)
+	r := &reader{o: o, res: res, namespace: namespace}
 	col := &collection[Object]{
-		id:   what,
-		gate: o.pages,
-		list: func(ctx context.Context, lo metav1.ListOptions) ([]Object, metav1.ListInterface, error) {
-			l, err := client.List(ctx, lo)
-			if err != nil {
-				return nil, nil, err
-			}
-			items := make([]Object, len(l.Items))
-			for i := range l.Items {
-				items[i] = objectOf(&l.Items[i])
-				// The page's tree is many times its text: what is kept of an
-				// object holds none of it.
-				l.Items[i].Object = nil
-			}
-			return items, l, nil
-		},
-		watch: client.Watch,
+		id: res.in(namespace), gate: o.pages, begin: r.begin, list: r.list, watch: r.watch,
 		decode: func(obj runtime.Object) (Object, bool) {
 			u, ok := obj.(*unstructured.Unstructured)
 			if !ok {
@@ -209,13 +199,7 @@ func (o *Objects) Follow(ctx context.Context, res Resource, namespace string, li
 			}
 			return objectOf(u), true
 		},
-		failure: func(err error) error {
-			if apierrors.IsNotFound(err) {
-				return fmt.Errorf("the API server does not serve %s: no CustomResourceDefinition of %s is installed", what, res)
-			}
-			return describe("read", what, "list and watch on "+res.String(), err)
-		},
-		enough: limit.passed,
+		failure: r.failure, custom: true, enough: limit.passed,
 	}
 	col.follow(ctx, o.c, Start{}, false, backoff, objectObserver{ob})
 }
@@ -225,7 +209,8 @@ func (o *Objects) Follow(ctx context.Context, res Resource, namespace string, li
 // apply: it takes these conditions over from any other field manager and
 // leaves those of other types alone. It is ErrChanged unless the object is
 // still the one of obj.Version, so no condition lands on an object it is
-// not about.
+// not about. It writes in the version that the objects are stored in, whichever
+// one obj was read in: the conditions are the same in each.
 func (o *Objects) WriteConditions(ctx context.Context, res Resource, namespace string, obj Object, conditions []Condition) (Object, error) {
 	what := res.Kind + " " + obj.Name
 	if namespace != "" {
@@ -247,13 +232,14 @@ func (o *Objects) WriteConditions(ctx context.Context, res Resource, namespace s
 	if namespace != "" {
 		meta["namespace"] = namespace
 	}
+	version := o.versions.writes(res.Plural)
 	apply := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": res.Group + "/" + res.Version, "kind": res.Kind, "metadata": meta,
+		"apiVersion": res.Group + "/" + version, "kind": res.Kind, "metadata": meta,
 		"status": map[string]any{"conditions": list},
 	}}
 	rctx, cancel := o.c.withTimeout(ctx)
 	defer cancel()
-	answer, err := o.of(res, namespace).ApplyStatus(rctx, obj.Name, apply, metav1.ApplyOptions{FieldManager: o.c.cfg.UserAgent, Force: true})
+	answer, err := o.of(res, version, namespace).ApplyStatus(rctx, obj.Name, apply, metav1.ApplyOptions{FieldManager: o.c.cfg.UserAgent, Force: true})
 	switch {
 	case err == nil:
 		return objectOf(answer), nil
@@ -262,7 +248,7 @@ func (o *Objects) WriteConditions(ctx context.Context, res Resource, namespace s
 	case apierrors.IsInvalid(err):
 		return Object{}, fmt.Errorf("the status of %s: %w", what, ErrInvalid)
 	default:
-		return Object{}, describe("write", "the status of "+what, "patch on "+res.Plural+"/status."+res.Group, cause(rctx, err))
+		return Object{}, objectsFailure("write", "the status of "+what, "patch on "+res.Plural+"/status."+res.Group, cause(rctx, err))
 	}
 }
 

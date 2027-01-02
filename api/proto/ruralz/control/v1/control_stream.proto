@@ -40,9 +40,10 @@ service ControlStream {
 
 // Signed carries one signed object: a Revision record, an assignment, a
 // promotion, an anchor set, a root link, a retirement record, a revocation
-// entry, a high-water mark or a Node's answer to a RevocationUpdate. A
-// receiver verifies payload's bytes before it parses them, so a field a
-// newer leader adds never breaks an older Node's verification.
+// entry, a high-water mark, a Node's answer to a RevocationUpdate or the
+// proof of its RenewRequest. A receiver verifies payload's bytes before it
+// parses them, so a field a newer leader adds never breaks an older Node's
+// verification.
 message Signed {
   // The RFC 8785 canonical JSON of the object's signed content.
   bytes payload = 1;
@@ -314,8 +315,9 @@ message Ack {
   uint64 assignment_seq = 4;
 
   // For a RevocationUpdate, the Node's signature with its enrollment key
-  // over the update's nonce and its high-water mark's sequence, so no relay
-  // or replica can forge the answer; unset otherwise.
+  // over the update's nonce and its high-water mark's sequence. A regional
+  // Ruralz Control shows it to the leader, so it cannot answer for the Node;
+  // unset otherwise.
   Signed signature = 5;
 }
 
@@ -488,6 +490,14 @@ message RevocationUpdate {
 message RenewRequest {
   // The PKCS #10 certificate request, DER, for the Node's next key pair.
   bytes csr = 1;
+
+  // The Node's signature, with the key of the certificate that its stream
+  // presented, over the digest of csr and the time of asking: the CSR proves
+  // its own key alone, and whoever passes the request on has the certificate.
+  // The leader refuses a proof that does not verify with RZ-CP-004, and a
+  // request without one that came through a regional Ruralz Control. A ruralzd
+  // before release 0.6.0 leaves it unset.
+  Signed proof = 2;
 }
 
 // RenewResponse answers a RenewRequest with the renewed certificate, or

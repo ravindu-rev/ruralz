@@ -4,15 +4,20 @@
 package pipeline
 
 import (
+	"maps"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/expr"
 )
 
-// CodeNewer is RZ-CFG-024: a field above the schema level a run renders
-// at.
+// CodeNewer is RZ-CFG-024: a field, an enum value or a variable of an
+// expression above the schema level a run renders at, or unknown to this
+// release in canonical content.
 const CodeNewer = "RZ-CFG-024"
 
 // Levels returns the schema level of every apiVersion this binary serves:
@@ -36,9 +41,10 @@ func levelOf(levels map[string]int, idx *schemaidx.Index) int {
 	return idx.Level()
 }
 
-// newerFields reports, as RZ-CFG-024, every field r sets that is above the
-// level the run renders its apiVersion at: a release of that level does not
-// know the field, whatever its value. A Revision has the levels of the hub
+// newerFields reports, as RZ-CFG-024, every field r sets, and every enum
+// value it sets a field to, that is above the level the run renders its
+// apiVersion at: a release of that level does not know the field, whatever
+// its value, or the value. A Revision has the levels of the hub
 // (docs/architecture/02-configuration-model.md "Version skew"), so a field
 // of a resource in another apiVersion is held against the hub's too, at the
 // level it has there.
@@ -101,9 +107,12 @@ func (w *newerWalk) value(n *tree.Node, s *schemaidx.Node) {
 				}
 			}
 			w.path = append(w.path, diag.Field(m.Key))
-			if c.Since() > w.level {
-				w.report(m, c.Since())
-			} else {
+			switch {
+			case c.Since() > w.level:
+				w.report("field", m.KeyPos, c.Since())
+			case w.newer(m.Value, c):
+				w.report("value", m.Value.Pos, c.ValueSince(m.Value.Text))
+			default:
 				w.value(m.Value, c)
 			}
 			w.path = w.path[:len(w.path)-1]
@@ -115,25 +124,93 @@ func (w *newerWalk) value(n *tree.Node, s *schemaidx.Node) {
 		}
 		for i, item := range n.Items {
 			w.path = append(w.path, schemaidx.ItemElem(s, item, i))
-			w.value(item, c)
+			if w.newer(item, c) {
+				w.report("value", item.Pos, c.ValueSince(item.Text))
+			} else {
+				w.value(item, c)
+			}
 			w.path = w.path[:len(w.path)-1]
 		}
 	default:
 	}
 }
 
-// report records member m, a field of schema level since.
-func (w *newerWalk) report(m *tree.Member, since int) {
+// newer reports whether n, a value of schema s, is an enum value above the
+// level.
+func (w *newerWalk) newer(n *tree.Node, s *schemaidx.Node) bool {
+	return n != nil && n.Kind == tree.KindString && s.ValueSince(n.Text) > w.level
+}
+
+// report records what stands at pos, a field or a value of schema level
+// since.
+func (w *newerWalk) report(what string, pos tree.Pos, since int) {
 	if len(w.ds) >= w.max {
 		return
 	}
-	at, of := strconv.Itoa(since), ""
-	if w.form != "" {
-		at, of = at+" of "+w.form+", the form of every Revision", " of it"
-	}
 	w.ds = append(w.ds, diag.Diagnostic{
-		Code: CodeNewer, Severity: diag.SeverityError, Location: w.files.Location(m.KeyPos),
+		Code: CodeNewer, Severity: diag.SeverityError, Location: w.files.Location(pos),
 		Resource: w.r.ID.ResourceID(), Path: append(diag.Path(nil), w.path...),
-		Message: "field is at schema level " + at + ", and this Bundle is rendered at level " + strconv.Itoa(w.level) + of,
+		Message: newerMessage(what, since, w.level, w.form),
 	})
+}
+
+// newerMessage says that what, of schema level since, is above level, the one a
+// run renders at; form is the hub's apiVersion for a level of the hub that
+// judges a resource written in another, "" else.
+func newerMessage(what string, since, level int, form string) string {
+	at, of := strconv.Itoa(since), ""
+	if form != "" {
+		at, of = at+" of "+form+", the form of every Revision", " of it"
+	}
+	return what + " is at schema level " + at + ", and this Bundle is rendered at level " + strconv.Itoa(level) + of
+}
+
+// variables raises the level of out to that of every variable that the
+// expression f reads at one of sites, in the hub's field set, and reports as
+// RZ-CFG-024 each that is above the level the run renders at, as newerFields
+// does for a field: a release of that level does not have the variable there
+// (docs/architecture/02-configuration-model.md "Version skew").
+func (j *celStage) variables(w *worker, out *celResult, f field, sites []expr.Site) {
+	// The text of an expression holds the name of every variable it reads.
+	names := slices.DeleteFunc(slices.Sorted(maps.Keys(f.since)), func(name string) bool { return !strings.Contains(f.node.Text, name) })
+	if len(names) == 0 {
+		return
+	}
+	var read expr.Var
+	for _, s := range sites {
+		// An expression that does not compile at a site is a finding of check.
+		if refs, err := j.sites.References(s, f.node.Text); err == nil {
+			read |= refs.Vars
+		}
+		w.yield()
+	}
+	reads := read.Names()
+	for _, name := range names {
+		if !slices.Contains(reads, name) {
+			continue // A local of a macro, a member or a text of this name.
+		}
+		out.level = max(out.level, f.since[name])
+		if msg, newer := j.newerVariable(f, name); newer {
+			out.ds = append(out.ds, diag.Diagnostic{
+				Code: CodeNewer, Severity: diag.SeverityError, Location: f.loc, Resource: f.r.ResourceID(), Path: f.path, Message: msg,
+			})
+		}
+	}
+}
+
+// newerVariable returns what to say of the variable name of the expression f
+// when it is above the level the run renders at: the one of the apiVersion that
+// the resource was written in first, then the hub's.
+func (j *celStage) newerVariable(f field, name string) (string, bool) {
+	hubLevel, form := levelOf(j.levels, j.p.hub), ""
+	if idx, ok := j.p.schemas.Index(f.r.Source.APIVersion); ok && idx != j.p.hub {
+		form = j.p.hub.APIVersion()
+		if info, ok := idx.Lookup(string(f.r.Kind), f.r.Tree, f.path); ok {
+			if since, level := info.Node.VariableSince(name), levelOf(j.levels, idx); since > level {
+				return newerMessage("variable "+name, since, level, ""), true
+			}
+		}
+	}
+	since := f.since[name]
+	return newerMessage("variable "+name, since, hubLevel, form), since > hubLevel
 }

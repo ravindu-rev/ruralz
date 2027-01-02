@@ -1,0 +1,31 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 46,
+    "column": 19,
+    "resource": {
+      "kind": "Route",
+      "name": "orders"
+    },
+    "path": [
+      "spec",
+      "composition",
+      "steps",
+      {
+        "name": "event"
+      },
+      "upstream"
+    ],
+    "message": "step \"event\" calls Upstream \"events\" of protocol nats, and a step calls an http or ai Upstream",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 10,
+        "column": 1,
+        "message": "declared in"
+      }
+    ]
+  }
+]

@@ -90,11 +90,11 @@ func newForwarder(legs []upstreamLeg, weights []uint32, src rand.Source) *Forwar
 
 // Forward runs the request's leg (snapshot.Forwarder): one entry picked by
 // weight, then, while its leg is refused before any attempt (503
-// RZ-UP-005, RZ-UP-006 or RZ-UP-008), another picked by weight among the
-// entries not tried, each entry at most once; when none is left, the last
-// refusal answers. It returns what the last leg returned: a response, the
-// Upstream's or a leg Filter's, or a leg error carrying its RZ code
-// (*upstream.LegError).
+// RZ-UP-005, RZ-UP-006, RZ-UP-008 or RZ-UP-012), another picked by weight
+// among the entries not tried, each entry at most once; when none is left,
+// the last refusal answers. It returns what the last leg returned: a
+// response, the Upstream's or a leg Filter's, or a leg error carrying its
+// RZ code (*upstream.LegError).
 func (f *Forwarder) Forward(ctx context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
 	return f.ForwardTo(ctx, o, upstream.Target{})
 }
@@ -122,9 +122,11 @@ func (f *Forwarder) ForwardTo(ctx context.Context, o *snapshot.Outbound, t upstr
 // refused reports whether err ends a leg refused before any attempt was
 // sent: an upstream.LegError without attempts whose cause is an open
 // breaker (503 RZ-UP-005), a full bulkhead and pending queue (503
-// RZ-UP-006) or an empty Endpoint set (503 RZ-UP-008). A refused retry
-// attempt is not one: its leg sent an attempt and ends with that attempt's
-// outcome, and the Route deadline (RZ-RT-007) is no refusal either.
+// RZ-UP-006), an empty Endpoint set (503 RZ-UP-008) or a message broker with
+// as many messages as may wait for its confirmation (503 RZ-UP-012). A
+// refused retry attempt is not one: its leg sent an attempt and ends with
+// that attempt's outcome, and the Route deadline (RZ-RT-007) is no refusal
+// either.
 func refused(err error) bool {
 	le := legError(err)
 	if le == nil || le.Attempts > 0 {
@@ -132,7 +134,8 @@ func refused(err error) bool {
 	}
 	return errors.Is(le.Err, resilience.ErrBreakerOpen) ||
 		errors.Is(le.Err, resilience.ErrBulkheadFull) ||
-		errors.Is(le.Err, resilience.ErrNoEndpoint)
+		errors.Is(le.Err, resilience.ErrNoEndpoint) ||
+		errors.Is(le.Err, resilience.ErrUnconfirmed)
 }
 
 // legError returns the *upstream.LegError in err's chain, or nil.

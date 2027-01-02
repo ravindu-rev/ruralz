@@ -59,7 +59,7 @@ func closeUnder(t *testing.T, sig syscall.Signal) {
 	if n == nil {
 		t.Fatalf("the Node refused to start with %d\n%s", code, logs)
 	}
-	n.onClose(func() {
+	n.onClose("signal", func() {
 		if err := syscall.Kill(os.Getpid(), sig); err != nil {
 			t.Error(err)
 		}

@@ -34,11 +34,12 @@
 #             SLSA provenance of the chart, those of the images and the
 #             chart pushed to the registry as OCI referrers.
 #   PDKs      make release RELEASE_PART=pdk: the packages of the Go PDK, of
-#             the ruralz-pdk crate and of the @ruralz/pdk npm package with
-#             the engine it builds, audited, and the answers of crates.io and
-#             npm that they can take the crate and the package. It publishes
-#             nothing: release.yml pushes the Go PDK's tag and publishes the
-#             crate and the npm package.
+#             the ruralz-pdk crate, of the @ruralz/pdk npm package with the
+#             engine it builds and of the Ruralz.Pdk NuGet package, audited,
+#             and the answers of crates.io, npm and nuget.org that they can
+#             take the crate and the packages. It publishes nothing:
+#             release.yml pushes the Go PDK's tag and publishes the crate, the
+#             npm package and the NuGet package.
 # The image, chart and package jobs hold id-token: write for keyless signing,
 # the image and chart jobs add packages: write to push; the attest jobs hold
 # id-token: write and attestations: write, those of the images and the chart
@@ -354,6 +355,9 @@ jobs:
       artifact: release-pdk-${{ inputs.version }}
     env:
       VERSION: ${{ inputs.version }}
+      # The user of nuget.org who made the trusted publishing policy, without
+      # whom a release of the C# PDK stops here.
+      NUGET_USER: ${{ vars.NUGET_USER }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -364,7 +368,7 @@ jobs:
       - name: Install the pinned Rust toolchain
         working-directory: sdk/rust
         run: rustup toolchain install
-      - name: The three packages, audited, and whether crates.io and npm can take theirs
+      - name: The four packages, audited, and whether crates.io, npm and nuget.org can take theirs
         run: make release RELEASE_PART=pdk
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

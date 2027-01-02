@@ -39,10 +39,19 @@ func newPDKRepo(t *testing.T) pdkRepo {
 	r.write("sdk/Cargo.toml", "[workspace]\nmembers = [\"typescript/engine\"]\n")
 	r.write("sdk/Cargo.lock", "version = 4\n")
 	r.write("sdk/typescript/test/pdk.test.mjs", "\n")
+	r.csharpPDK("1.0.0", false)
+	r.write("sdk/dotnet/Directory.Build.targets", "<Project />\n")
+	r.write("sdk/dotnet/Ruralz.Pdk.nuspec", "<package />\n")
+	r.write("sdk/dotnet/README.md", "# Ruralz.Pdk\n")
+	r.write("sdk/dotnet/build/pdk.c", "\n")
+	r.write("sdk/dotnet/global.json", "{}\n")
+	r.write("sdk/dotnet/nuget.config", "<configuration />\n")
+	r.write("sdk/dotnet/src/Ruralz.Pdk/Host.cs", "\n")
+	r.write("sdk/dotnet/test/HostTests.cs", "\n")
 	for _, name := range pdkLegalFiles() {
-		r.write("sdk/go/"+name, name+"\n")
-		r.write("sdk/rust/"+name, name+"\n")
-		r.write("sdk/typescript/"+name, name+"\n")
+		for _, dir := range []string{"sdk/go/", "sdk/rust/", "sdk/typescript/", "sdk/dotnet/"} {
+			r.write(dir+name, name+"\n")
+		}
 	}
 	r.commitAll("feat(sdk): add the PDKs")
 	return r
@@ -70,6 +79,12 @@ func (r pdkRepo) rustPDK(version string) {
 func (r pdkRepo) typeScriptPDK(version string, private bool) {
 	r.t.Helper()
 	r.write(typeScriptPDKManifest, fmt.Sprintf("{\n  \"name\": \"@ruralz/pdk\",\n  \"version\": %q,\n  \"private\": %t\n}\n", version, private))
+}
+
+// csharpPDK writes the properties of the C# PDK's projects.
+func (r pdkRepo) csharpPDK(version string, private bool) {
+	r.t.Helper()
+	r.write(csharpPDKProperties, fmt.Sprintf("<Project>\n  <PropertyGroup>\n    <Version>%s</Version>\n    <IsPackable>%t</IsPackable>\n  </PropertyGroup>\n</Project>\n", version, !private))
 }
 
 // commitAll commits the working tree and returns the commit.
@@ -104,18 +119,30 @@ func (r pdkRepo) want(name, ref, goTag string, rustDue bool, texts ...string) {
 	}
 }
 
-// wantTypeScript checks the decision for HEAD about the TypeScript PDK:
-// whether it is due, and its line of the explanation.
-func (r pdkRepo) wantTypeScript(name string, due bool, line string) {
+// wantLine checks the decision for HEAD about one PDK, which decision
+// selects: whether it is due, and its line of the explanation, the n-th.
+func (r pdkRepo) wantLine(name string, n int, decision func(pdkNextResult) pdkDecision, due bool, line string) {
 	r.t.Helper()
 	got, err := r.plan("HEAD")
 	if err != nil {
 		r.t.Errorf("%s: %v", name, err)
 		return
 	}
-	if lines := strings.Split(got.String(), "\n"); got.TypeScript.Due != due || len(lines) != 3 || lines[2] != line {
-		r.t.Errorf("%s: due %t, want %t and %q\n%s", name, got.TypeScript.Due, due, line, got)
+	if lines := strings.Split(got.String(), "\n"); decision(got).Due != due || len(lines) != 4 || lines[n] != line {
+		r.t.Errorf("%s: due %t, want %t and %q\n%s", name, decision(got).Due, due, line, got)
 	}
+}
+
+// wantTypeScript is wantLine of the TypeScript PDK.
+func (r pdkRepo) wantTypeScript(name string, due bool, line string) {
+	r.t.Helper()
+	r.wantLine(name, 2, func(d pdkNextResult) pdkDecision { return d.TypeScript }, due, line)
+}
+
+// wantCSharp is wantLine of the C# PDK.
+func (r pdkRepo) wantCSharp(name string, due bool, line string) {
+	r.t.Helper()
+	r.wantLine(name, 3, func(d pdkNextResult) pdkDecision { return d.CSharp }, due, line)
 }
 
 // refused checks that the decision for ref is the findings want, each by a
@@ -136,8 +163,9 @@ func (r pdkRepo) refused(name, ref string, want ...string) {
 }
 
 // TestPDKVersions: each PDK's version has one source, the constant Version
-// of sdk/go/pdk/version.go, the package version of sdk/rust/Cargo.toml and
-// that of sdk/typescript/package.json.
+// of sdk/go/pdk/version.go, the package version of sdk/rust/Cargo.toml, that
+// of sdk/typescript/package.json and the property Version of
+// sdk/dotnet/Directory.Build.props.
 func TestPDKVersions(t *testing.T) {
 	for name, c := range map[string]struct {
 		read       func([]byte) (string, error)
@@ -158,6 +186,13 @@ func TestPDKVersions(t *testing.T) {
 		"TypeScript of another package": {typeScriptPDKVersion, `{"name": "pdk", "version": "1.2.3"}`, ""},
 		"TypeScript without a version":  {typeScriptPDKVersion, `{"name": "@ruralz/pdk"}`, ""},
 		"no TypeScript":                 {typeScriptPDKVersion, "version = 1", ""},
+
+		"C#":                         {csharpPDKVersion, "<!-- <Version>9.9.9</Version> -->\n<Project>\n<PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>\n<PropertyGroup><Version>1.2.3</Version></PropertyGroup></Project>", "1.2.3"},
+		"C# without a version":       {csharpPDKVersion, "<Project><PropertyGroup><LangVersion>14.0</LangVersion></PropertyGroup></Project>", ""},
+		"C# with an empty version":   {csharpPDKVersion, "<Project><PropertyGroup><Version /></PropertyGroup></Project>", ""},
+		"C# with two versions":       {csharpPDKVersion, "<Project><PropertyGroup><Version>1.2.3</Version></PropertyGroup><PropertyGroup><Version>1.2.4</Version></PropertyGroup></Project>", ""},
+		"C# with a version of a tag": {csharpPDKVersion, "<Project><ItemGroup><Version>1.2.3</Version></ItemGroup></Project>", ""},
+		"no C#":                      {csharpPDKVersion, "version = 1", ""},
 	} {
 		got, err := c.read([]byte(c.text))
 		if got != c.want || (err == nil) != (c.want != "") {
@@ -387,6 +422,55 @@ func TestPrivatePDKDecision(t *testing.T) {
 	r.wantTypeScript("a public package after a private one", true, "TypeScript PDK 1.0.0: the previous release v0.2.0 published none")
 }
 
+// TestCSharpPDKDecision: the previous release published the package version
+// of its commit, so whatever goes into the package needs a higher version to
+// change; the tests and the sources of packages are free to. No release
+// publishes a private one.
+func TestCSharpPDKDecision(t *testing.T) {
+	const private = "C# PDK 1.0.0: sdk/dotnet/Directory.Build.props is private, so no release publishes it"
+	r := pdkRepo{newRepo(t)}
+	r.commit("feat: add the gateway")
+	r.git("tag", "v0.1.0")
+	r.wantCSharp("a commit without the PDK", false, "C# PDK: "+short(r.git("rev-parse", "HEAD"))+" holds none")
+	r = newPDKRepo(t)
+	r.csharpPDK("1.0.0", true)
+	r.commitAll("chore(sdk): keep the package")
+	r.wantCSharp("a private package", false, private)
+	r.git("tag", "v0.2.0")
+	r.write("sdk/dotnet/src/Ruralz.Pdk/Host.cs", "// more\n")
+	r.commitAll("feat(sdk): add a call")
+	r.wantCSharp("a changed private package", false, private)
+	r.csharpPDK("1.0.0", false)
+	r.commitAll("feat(sdk): publish the package")
+	r.wantCSharp("a public package after a private one", true, "C# PDK 1.0.0: the previous release v0.2.0 published none")
+	r.git("tag", "v0.3.0")
+	r.write("sdk/dotnet/test/HostTests.cs", "// more\n")
+	r.write("sdk/dotnet/nuget.config", "<configuration></configuration>\n")
+	r.commitAll("test(sdk): cover the calls")
+	r.wantCSharp("a changed test and source of packages", false, "C# PDK 1.0.0: the previous release v0.3.0 published it")
+
+	base := r.git("rev-parse", "HEAD")
+	for _, name := range []string{
+		"Directory.Build.targets", "global.json", "Ruralz.Pdk.nuspec", "README.md", "build/Ruralz.Pdk.targets", "build/pdk.c",
+		"src/Ruralz.Pdk/Key.cs", "src/Ruralz.Pdk.Generators/Phases.cs", "LICENSE", "NOTICE", "THIRD_PARTY_LICENSES",
+	} {
+		name = "sdk/dotnet/" + name
+		r.write(name, "changed\n")
+		at := r.commitAll("feat(sdk): change the PDK")
+		r.refused(name, "HEAD", "the previous release v0.3.0 published another Ruralz.Pdk 1.0.0 than "+short(at)+" holds ("+name+"): raise version in sdk/dotnet/Directory.Build.props")
+		r.csharpPDK("1.0.1", false)
+		r.commitAll("fix(sdk): raise the version")
+		r.wantCSharp(name+" with a new version", true, "C# PDK 1.0.1: the previous release v0.3.0 published 1.0.0")
+		r.git("reset", "--quiet", "--hard", base)
+	}
+	r.csharpPDK("0.9.0", false)
+	r.commitAll("fix(sdk): lower the version")
+	r.refused("a version below the published one", "HEAD", "sdk/dotnet/Directory.Build.props: version 0.9.0 is below the 1.0.0 of the previous release v0.3.0: a PDK's version only rises")
+	r.csharpPDK("1.1.0-beta.1", false)
+	r.commitAll("fix(sdk): try a pre-release")
+	r.refused("no X.Y.Z", "HEAD", `sdk/dotnet/Directory.Build.props: version "1.1.0-beta.1" is not X.Y.Z`)
+}
+
 // TestPDKFindingsOfAll: one run reports what each PDK refuses.
 func TestPDKFindingsOfAll(t *testing.T) {
 	r := newPDKRepo(t)
@@ -395,9 +479,11 @@ func TestPDKFindingsOfAll(t *testing.T) {
 	r.write("sdk/go/pdk/kv.go", "package pdk\n")
 	r.write("sdk/rust/src/kv.rs", "\n")
 	r.write("sdk/typescript/src/kv.ts", "\n")
+	r.write("sdk/dotnet/src/Ruralz.Pdk/Kv.cs", "\n")
 	r.commitAll("feat(sdk): add the key-value calls")
 	r.refused("all changed", "HEAD", "raise Version in sdk/go/pdk/version.go", "raise version in sdk/rust/Cargo.toml",
-		"(sdk/rust/src/kv.rs, sdk/typescript/src/kv.ts): raise version in sdk/typescript/package.json")
+		"(sdk/rust/src/kv.rs, sdk/typescript/src/kv.ts): raise version in sdk/typescript/package.json",
+		"(sdk/dotnet/src/Ruralz.Pdk/Kv.cs): raise version in sdk/dotnet/Directory.Build.props")
 }
 
 // TestRustPDKFilesArePackaged holds the files whose change needs a new
@@ -457,6 +543,45 @@ func TestTypeScriptPDKFilesArePackaged(t *testing.T) {
 	}
 }
 
+// TestCSharpPDKFilesArePackaged holds the files whose change needs a new
+// package version to what the package is made of: each file that it keeps, its
+// nuspec, and what compiles its assemblies, the sources of each project below
+// src, both settings files and the pin of the .NET SDK. None but those goes
+// into a project.
+func TestCSharpPDKFilesArePackaged(t *testing.T) {
+	files := csharpPDK().Files
+	within := func(name string) bool {
+		return slices.ContainsFunc(files, func(f string) bool { return name == f || strings.HasPrefix(name, f+"/") })
+	}
+	need := []string{"Directory.Build.props", "Directory.Build.targets", "global.json", nugetNuspec}
+	need = append(need, nugetKept()...)
+	for _, project := range []string{csharpPDKPackage, csharpPDKPackage + ".Generators"} {
+		dir := path.Join("src", project)
+		text := readRepo(t, path.Join(csharpPDKDir, dir, project+".csproj"))
+		sources := regexp.MustCompile(`<Compile Include="([^"]+)" />`).FindAllStringSubmatch(text, -1)
+		if len(sources) == 0 {
+			t.Errorf("%s names no source", project)
+		}
+		for _, m := range sources {
+			need = append(need, path.Join(dir, m[1]))
+		}
+	}
+	for _, name := range need {
+		name = path.Join(csharpPDKDir, name)
+		if !within(name) {
+			t.Errorf("a change to %s needs no new version", name)
+		}
+		if _, err := os.Stat(filepath.Join(repoRoot(), filepath.FromSlash(name))); err != nil {
+			t.Error(err)
+		}
+	}
+	for _, name := range files {
+		if _, err := os.Stat(filepath.Join(repoRoot(), filepath.FromSlash(name))); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
 // TestPDKNextErrors: a history that hides tags, a commit that is none and
 // a PDK without a readable version are errors, never a decision.
 func TestPDKNextErrors(t *testing.T) {
@@ -487,6 +612,12 @@ func TestPDKNextErrors(t *testing.T) {
 	if _, err := r.plan("HEAD"); err == nil || !strings.Contains(err.Error(), "sdk/typescript/package.json: package.json: ") {
 		t.Errorf("no JSON: err %v", err)
 	}
+	r.typeScriptPDK("1.0.0", false)
+	r.write(csharpPDKProperties, "<Project />")
+	r.commitAll("fix(sdk): drop the properties")
+	if _, err := r.plan("HEAD"); err == nil || !strings.Contains(err.Error(), "sdk/dotnet/Directory.Build.props declares the versions [], not one") {
+		t.Errorf("no C# version: err %v", err)
+	}
 
 	r = newPDKRepo(t)
 	r.commit("docs: a second commit")
@@ -508,7 +639,7 @@ func TestPDKNextCommand(t *testing.T) {
 		return code, stdout.String(), stderr.String()
 	}
 	explained := "releasekit: Go PDK 1.0.0: sdk/go/v1.0.0 is due\nreleasekit: Rust PDK 1.0.0: no earlier release published it\n" +
-		"releasekit: TypeScript PDK 1.0.0: no earlier release published it\n"
+		"releasekit: TypeScript PDK 1.0.0: no earlier release published it\nreleasekit: C# PDK 1.0.0: no earlier release published it\n"
 	if code, stdout, stderr := pdkNext(); code != 0 || stdout != explained+"go-tag=sdk/go/v1.0.0\n" {
 		t.Errorf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
@@ -551,6 +682,7 @@ func TestPDKNotes(t *testing.T) {
 	r.goPDK("1.2.0", goPDKModule)
 	r.rustPDK("1.1.0")
 	r.typeScriptPDK("1.0.0", true)
+	r.csharpPDK("0.1.0", true)
 	r.commitAll("feat(sdk): add the PDKs")
 	want := "\nPlugin PDKs, which `ruralz plugin init` of this release pins: Go `github.com/ravindu-rev/ruralz/sdk/go` v1.2.0 and Rust `ruralz-pdk` 1.1.0.\n"
 	if got := notes("HEAD"); !strings.Contains(got, want) {
@@ -562,12 +694,18 @@ func TestPDKNotes(t *testing.T) {
 	if got := notes("HEAD"); !strings.Contains(got, want) {
 		t.Errorf("notes lack %q:\n%s", want, got)
 	}
+	r.csharpPDK("0.1.0", false)
+	r.commitAll("feat(sdk): publish the C# PDK")
+	want = " v1.2.0, Rust `ruralz-pdk` 1.1.0, TypeScript `@ruralz/pdk` 1.0.0 and C# `Ruralz.Pdk` 0.1.0.\n"
+	if got := notes("HEAD"); !strings.Contains(got, want) {
+		t.Errorf("notes lack %q:\n%s", want, got)
+	}
 }
 
 // TestRepositoryPDKs: the PDKs of this repository declare versions the
 // pipeline can publish, the Go PDK under the module path of its major.
 func TestRepositoryPDKs(t *testing.T) {
-	for _, p := range []pdk{goPDK(), rustPDK(), typeScriptPDK()} {
+	for _, p := range []pdk{goPDK(), rustPDK(), typeScriptPDK(), csharpPDK()} {
 		declared, err := p.declared([]byte(readRepo(t, p.VersionFile)))
 		if err != nil {
 			t.Fatal(err)

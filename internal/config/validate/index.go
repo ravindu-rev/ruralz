@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ravindu-rev/ruralz/internal/brokermsg"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
@@ -141,10 +142,18 @@ type bundleIndex struct {
 	gateway *hub.Resource
 	gw      *v1alpha1.Gateway
 	// listeners are the Gateway's listener names in list order, and
-	// listenerSet their positions.
-	listeners     []string
-	listenerSet   map[string]int
-	listenerNames *nameSet
+	// listenerSet their positions. requestListeners are those of them that
+	// take HTTP requests, and no devices.
+	listeners        []string
+	requestListeners []string
+	listenerSet      map[string]int
+	listenerNames    *nameSet
+	// topicsOnly is set where the Gateway has event sources and no spec.listeners:
+	// its Nodes read topics and take no connection of a client.
+	topicsOnly bool
+	// messages is where messages come from: the event sources, and the listeners
+	// of devices.
+	messages messageIndex
 	// adminPort, maxSteps and maxResponse are the Gateway's admin.port,
 	// limits.maxCompositionSteps and limits.maxResponseBodyBytes, or
 	// their schema defaults.
@@ -163,6 +172,11 @@ type bundleIndex struct {
 	// spec.policies attach it, sorted and distinct: the destination of an
 	// auth.upstream-sigv4 sessionToken.
 	upstreamsOf map[string][]string
+	// publishers maps an Upstream of a message broker to the first Route, in
+	// canonical order, that publishes to it: whose upstreams name it.
+	publishers map[string]*hub.Resource
+	// named are the names in the eventSources of Routes.
+	named map[string]struct{}
 	// mcpRoutes maps an ai.mcp Policy to the Routes that attach it, the MCP
 	// Servers of its tools, in canonical order.
 	mcpRoutes map[string][]*hub.Resource
@@ -191,6 +205,8 @@ func (v *Validator) index(ctx context.Context, b *hub.Bundle, files *tree.FileTa
 		names:       map[v1alpha1.Kind]*nameSet{},
 		quotas:      map[string]map[v1alpha1.QuotaUnit]quotaDecl{},
 		upstreamsOf: map[string][]string{},
+		publishers:  map[string]*hub.Resource{},
+		named:       map[string]struct{}{},
 		mcpRoutes:   map[string][]*hub.Resource{},
 		forwards:    map[string]*forwarding{},
 		fixed:       map[string]*fixedRequest{},
@@ -254,7 +270,7 @@ func (v *Validator) index(ctx context.Context, b *hub.Bundle, files *tree.FileTa
 				}
 			}
 		case v1alpha1.KindRoute:
-			// Every Policy comes before the Routes in canonical order.
+			// Every Upstream and Policy comes before the Routes in canonical order.
 			rt, ok := hub.Object[v1alpha1.Route](r)
 			if !ok || rt == nil {
 				continue
@@ -265,6 +281,20 @@ func (v *Validator) index(ctx context.Context, b *hub.Bundle, files *tree.FileTa
 					if _, mcp := p.Config.(*v1alpha1.AIMCPConfig); mcp {
 						ix.mcpRoutes[ref.Name] = append(ix.mcpRoutes[ref.Name], r)
 					}
+				}
+			}
+			for _, name := range rt.Spec.EventSources {
+				w.charge(1)
+				ix.named[name] = struct{}{}
+			}
+			for _, e := range rt.Spec.Upstreams {
+				w.charge(1)
+				up, ok := ix.byKind[v1alpha1.KindUpstream][e.Name]
+				if !ok || ix.publishers[e.Name] != nil {
+					continue
+				}
+				if u, ok := hub.Object[v1alpha1.Upstream](up); ok && u != nil && brokermsg.IsBroker(u.Spec.Protocol) {
+					ix.publishers[e.Name] = r
 				}
 			}
 		default:
@@ -294,14 +324,19 @@ func (v *Validator) index(ctx context.Context, b *hub.Bundle, files *tree.FileTa
 		if _, dup := ix.listenerSet[li.Name]; !dup {
 			ix.listenerSet[li.Name] = i
 			ix.listeners = append(ix.listeners, li.Name)
+			if !hub.TakesDevices(li.Protocol) {
+				ix.requestListeners = append(ix.requestListeners, li.Name)
+			}
 		}
 	}
 	ix.listenerNames = newNameSet(ix.listeners)
+	ix.messages = indexMessages(ix, w)
 	if len(ix.mcpRoutes) > 0 {
 		ix.hostGates = hostGates(ix.gw.Spec.Listeners, w)
 	}
 	f := l.newFinder(ix.gateway, w)
 	spec := ix.gw.Spec
+	ix.topicsOnly = len(spec.EventSources) > 0 && f.node(specPath(diag.Field("listeners"))) == nil
 	if a := spec.Admin; a != nil && a.Port != nil {
 		ix.adminPort = gatewaySetting(f, int64(*a.Port), "admin", "port")
 	}

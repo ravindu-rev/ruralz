@@ -549,3 +549,100 @@ func TestOnlineMissedCalls(t *testing.T) {
 		})
 	}
 }
+
+// TestStageKUnansweredPhases covers the warning RZ-CFG-064: a Policy that runs in
+// onResponse or onChunk beside other Phases does nothing there on a Route with
+// match.topic, since nobody gets the answer to a message. Each PolicyRef is one
+// warning, that of the Gateway with the first Route that inherits it, and the Bundle is
+// valid. A Policy without another Phase, or that no message can run, is an error
+// of stage I and has no warning beside it.
+func TestStageKUnansweredPhases(t *testing.T) {
+	const (
+		both     = "  config:\n    request: {set: [{name: x-from, value: ruralz}]}\n    response: {set: [{name: x-from, value: ruralz}]}\n"
+		request  = "  config:\n    request: {set: [{name: x-from, value: ruralz}]}\n"
+		response = "  config:\n    response: {set: [{name: x-from, value: ruralz}]}\n"
+		signIn   = "  config: {issuers: [{issuer: \"https://id.shop\", jwksUrl: \"https://id.shop/jwks\", audiences: [shop]}]}\n"
+	)
+	plugin := func(name, phases string) string {
+		return "apiVersion: ruralz/v1beta1\nkind: Plugin\nmetadata: {name: " + name + "}\nspec: {image: \"oci://registry.shop/" + name + ":1@sha256:" + strings.Repeat("0", 64) + "\", abi: ruralz.plugin.v1, phases: [" + phases + "]}\n"
+	}
+	attached := func(policies ...string) string {
+		return "  policies: [{name: " + strings.Join(policies, "}, {name: ") + "}]\n"
+	}
+	// The Policies of a Route start on line 8 of its document, one after the other.
+	message := func(name, source, more string) string {
+		return "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: " + name + "}\nspec:\n  match: {topic: " + name + "}\n  " + source + "\n  upstreams: [{name: web}]\n" + more
+	}
+	const events, devices = "eventSources: [orders]", "listeners: [devices]"
+	warning := func(at, resource, policy, phases, rest string) string {
+		return at + " warning RZ-CFG-064 " + resource + " spec.policies[name=" + policy + `]: Policy "` + policy + `" (` + phases +
+			" on a Route with match.topic, since nobody gets the answer to a message" + rest
+	}
+	const exclude = " (name it in spec.excludePolicies of such a Route that needs nothing else of it)"
+	for _, tc := range []struct {
+		name, gateway string
+		routes        []string
+		want          []string
+		errors        bool
+	}{
+		{
+			name: "its own Policies", routes: []string{message("a", events, attached("both", "request", "after")), message("b", devices, attached("log", "both"))},
+			want: []string{
+				warning("r.yaml:8:14", "Route/a", "both", "headers) does nothing in onResponse", ""),
+				warning("r.yaml:8:45", "Route/a", "after", "plugin) does nothing in onResponse and onChunk", ""),
+				warning("r.yaml:17:14", "Route/b", "log", "plugin) does nothing in onChunk", ""),
+				warning("r.yaml:17:27", "Route/b", "both", "headers) does nothing in onResponse", ""),
+			},
+		},
+		{
+			name: "a Policy of the Gateway once, at the first Route that has it", gateway: attached("request", "both"),
+			routes: []string{message("a", events, "  excludePolicies: [{name: both}]\n"), message("c", events, ""), message("b", devices, ""), routeDoc("http", "web", "")},
+			want:   []string{warning("ruralz.yaml:14:31", "Gateway/edge", "both", "headers) does nothing in onResponse", exclude+` (run by Route "b" in r.yaml:17:1)`)},
+		},
+		{
+			name: "one that a Route replaces by its own", gateway: attached("both"),
+			routes: []string{message("a", events, attached("both"))},
+			want:   []string{warning("r.yaml:8:14", "Route/a", "both", "headers) does nothing in onResponse", "")},
+		},
+		{name: "on requests over HTTP alone", gateway: attached("both"), routes: []string{routeDoc("http", "web", attached("after")), message("a", events, "  excludePolicies: [{name: both}]\n")}},
+		{
+			name: "an error alone", gateway: attached("browsers"), errors: true,
+			routes: []string{message("a", events, attached("response", "token"))},
+			want: []string{
+				`r.yaml:5:3 error RZ-CFG-064 Route/a spec.excludePolicies[name=browsers]: Gateway Policy "browsers" (cors) answers browsers, and no message comes from one (name "browsers" in spec.excludePolicies) (attached at ruralz.yaml:14:14)`,
+				`r.yaml:8:14 error RZ-CFG-064 Route/a spec.policies[name=response]: Policy "response" (headers) runs for responses alone, and nobody gets the answer to a message`,
+				`r.yaml:8:32 error RZ-CFG-064 Route/a spec.policies[name=token]: Policy "token" (plugin) needs the credential of a client, which no message of an event source has`,
+			},
+		},
+		{
+			name: "one Route refuses what another has without the Phase", gateway: attached("token"), errors: true,
+			routes: []string{message("a", events, ""), message("b", events, attached("both"))},
+			want: []string{
+				`r.yaml:5:3 error RZ-CFG-064 Route/a spec.excludePolicies[name=token]: Gateway Policy "token" (plugin) needs the credential of a client, which no message of an event source has (name "token" in spec.excludePolicies) (attached at ruralz.yaml:14:14)`,
+				`r.yaml:13:3 error RZ-CFG-064 Route/b spec.excludePolicies[name=token]: Gateway Policy "token" (plugin) needs the credential of a client, which no message of an event source has (name "token" in spec.excludePolicies) (attached at ruralz.yaml:14:14)`,
+				warning("r.yaml:16:14", "Route/b", "both", "headers) does nothing in onResponse", ""),
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := run(t, newPipeline(t, Options{}), bundle(map[string]string{
+				"ruralz.yaml": "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  listeners:\n    - {name: http, protocol: http, port: 8080}\n" +
+					"    - {name: devices, protocol: mqtt, port: 1883, mqtt: {authentication: jwt}}\n  eventSources:\n" +
+					"    - name: orders\n      upstream: broker\n      topics: [a, b, c]\n      group: shop\n" + tc.gateway,
+				"u.yaml": docs(upstreamDoc("web"), "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: broker}\nspec: {protocol: kafka, endpoints: [{address: \"kafka:9092\"}]}\n"),
+				"p.yaml": docs(
+					policyDoc("both", "headers", both), policyDoc("request", "headers", request), policyDoc("response", "headers", response),
+					policyDoc("browsers", "cors", "  config: {allowOrigins: [\"https://shop\"]}\n"), policyDoc("jwt", "auth.jwt", signIn),
+					policyDoc("after", "plugin", "  plugin: after\n  filterClass: custom\n  config: {}\n"), policyDoc("log", "plugin", "  plugin: log\n  filterClass: custom\n  config: {}\n"),
+					policyDoc("token", "plugin", "  plugin: after\n  filterClass: auth\n  slot: auth\n  config: {}\n"),
+					plugin("after", "onRequestHeaders, onResponse, onChunk"), plugin("log", "onChunk, onLog"),
+				),
+				"r.yaml": docs(tc.routes...),
+			}), Request{})
+			wantTexts(t, "run", res.Diagnostics, tc.want...)
+			if res.HasErrors() != tc.errors || (res.Validated == nil) != tc.errors {
+				t.Errorf("errors %v with a Revision %v, want errors %v", res.HasErrors(), res.Validated != nil, tc.errors)
+			}
+		})
+	}
+}

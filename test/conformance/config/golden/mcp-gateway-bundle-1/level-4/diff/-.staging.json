@@ -1,0 +1,23 @@
+{
+  "format": "ruralz.diff.v1",
+  "from": {
+    "revision": "rev-e12ace0fb039",
+    "digest": "sha256:e12ace0fb0397c712c3c152736221f960098afb421cbbdd8efc3afe164b10f92"
+  },
+  "to": {
+    "revision": "rev-e12ace0fb039",
+    "bundle": "./mcp-gateway-bundle",
+    "digest": "sha256:e12ace0fb0397c712c3c152736221f960098afb421cbbdd8efc3afe164b10f92"
+  },
+  "environment": "staging",
+  "resources": [],
+  "effective": [],
+  "summary": {
+    "changed": 0,
+    "added": 0,
+    "removed": 0,
+    "modified": 0,
+    "routeChainsChanged": 0,
+    "impact": []
+  }
+}

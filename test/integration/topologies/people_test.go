@@ -257,11 +257,11 @@ func (d *deployment) invite(t *testing.T, c call, name string, grants ...access.
 }
 
 // revokes has the security-admin revoke an API key in the Clusters.
-func (d *deployment) revokes(t *testing.T, key, reason string, clusters ...string) {
+func (d *deployment) revokes(t *testing.T, key string, clusters ...string) {
 	t.Helper()
 	for _, c := range clusters {
 		d.do(t, call{method: http.MethodPost, path: "/api/v1/revocations", as: d.security, stepUp: true, want: http.StatusCreated, in: map[string]any{
-			"cluster": c, "item": map[string]string{"type": "api-key", "hash": keyHash(key)}, "reason": reason,
+			"cluster": c, "item": map[string]string{"type": "api-key", "hash": keyHash(key)}, "reason": "a till was stolen",
 		}}, nil)
 	}
 }

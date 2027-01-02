@@ -214,7 +214,7 @@ func TestSecretLeaks(t *testing.T) {
 	})
 	t.Run("admin surfaces hold references only", func(t *testing.T) {
 		values := map[string]string{"API key": apiKey, "client secret": oauthSecret, "operator token": n.OperatorToken(), "metrics token": n.MetricsToken()}
-		for _, p := range []string{"/config/dump", "/debug/snapshots", "/debug/upstreams", "/metrics", "/readyz"} {
+		for _, p := range []string{"/config/dump", "/debug/snapshots", "/debug/upstreams", "/debug/event-sources", "/metrics", "/readyz"} {
 			resp, err := n.Admin(t.Context(), p)
 			if err != nil || resp.Status != http.StatusOK {
 				t.Fatalf("GET %s = %v, %v", p, resp.Status, err)

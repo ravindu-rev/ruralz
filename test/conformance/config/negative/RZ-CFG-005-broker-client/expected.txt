@@ -1,0 +1,5 @@
+ruralz.yaml:19:15 error RZ-CFG-005 Upstream/events spec.endpoints[address=kafka-0.shop.svc:9092].weight: weight has no use with protocol kafka, whose client connects to the brokers and balances over them itself
+ruralz.yaml:22:5 error RZ-CFG-005 Upstream/events spec.loadBalancing: loadBalancing has no use with protocol kafka, whose client connects to the brokers and balances over them itself
+ruralz.yaml:24:5 error RZ-CFG-005 Upstream/events spec.healthCheck: healthCheck has no use with protocol kafka, whose client watches its connections itself
+ruralz.yaml:26:21 error RZ-CFG-005 Upstream/events spec.circuitBreaker.maxConnections: circuitBreaker.maxConnections has no use with protocol kafka, whose client connects to the brokers and balances over them itself
+ruralz.yaml:27:25 error RZ-CFG-005 Upstream/events spec.circuitBreaker.maxPendingRequests: circuitBreaker.maxPendingRequests has no use with protocol kafka, whose client connects to the brokers and balances over them itself

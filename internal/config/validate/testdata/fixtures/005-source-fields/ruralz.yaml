@@ -1,0 +1,34 @@
+apiVersion: ruralz/v1beta1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+    - name: https
+      protocol: https
+      port: 8443
+      hostnames: ["api.shop.example", "*.shop.example"]
+      tls:
+        certificates:
+          - name: api-shop
+            certificate: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.crt}}
+            privateKey: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.key}}
+  stateStore:
+    driver: redis
+    url: {secretRef: {provider: env, name: RURALZ_STATE_STORE_URL}}
+  policies:
+    - name: jwt
+  eventSources:
+    - {name: kafka-all, upstream: k, topics: [a1], group: "any group/at all", start: earliest, maxFetchBytes: 1, maxInFlight: 1}
+    - {name: kafka-others, upstream: k, topics: [a2], group: g, stream: S, maxInFlight: 2}
+    - {name: kafka-nothing, upstream: k, topics: [a3], group: g, maxFetchBytes: 0}
+    - {name: nats-all, upstream: n, topics: [a1], group: ruralz-g_1, stream: ORDERS, start: earliest, maxFetchBytes: 16Mi, maxInFlight: 1000}
+    - {name: nats-others, upstream: n, topics: [a2], group: g2, stream: ORDERS, maxFetchBytes: 1Mi}
+    - {name: nats-no-stream, upstream: n, topics: [a3], group: g3}
+    - {name: nats-names, upstream: n, topics: [a4], group: ruralz.orders, stream: ORDERS.EU}
+    - {name: mqtt-all, upstream: m, topics: [a1], group: "a group", start: latest, maxFetchBytes: 16Mi, maxInFlight: 7}
+    - {name: mqtt-others, upstream: m, topics: [a2], group: g, stream: S, start: earliest, maxFetchBytes: 1Ki}
+    - {name: mqtt-names, upstream: m, topics: [a3], group: ruralz/orders}

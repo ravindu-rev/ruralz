@@ -22,7 +22,7 @@ type counterH struct {
 // Add implements emit.Counter.
 func (h *counterH) Add(s emit.Stripe, n uint64) { h.p.Load().word(s).Add(n) }
 
-// gaugeH is an emit.Gauge.
+// gaugeH is an emit.Gauge, and of an optional family an emit.OptionalGauge.
 type gaugeH struct {
 	p atomic.Pointer[slot]
 	i int
@@ -33,6 +33,9 @@ func (h *gaugeH) Add(s emit.Stripe, d int64) { h.p.Load().word(s).Add(u64(d)) }
 
 // Set implements emit.Gauge.
 func (h *gaugeH) Set(v int64) { h.p.Load().set(v) }
+
+// Clear implements emit.OptionalGauge.
+func (h *gaugeH) Clear() { h.p.Load().set(unset) }
 
 // histH is an emit.Histogram.
 type histH struct {
@@ -59,8 +62,8 @@ func (h *statusH) Inc(s emit.Stripe, status int) {
 }
 
 // attemptsTarget is the attempts layout of one Upstream: the five status
-// classes of error="none" (striped when hot) and the four errors connect,
-// timeout, reset and tls with status_class="5xx" (unsharded).
+// classes of error="none" (striped when hot) and the errors connect, timeout,
+// reset, tls and refused with status_class="5xx" (unsharded).
 type attemptsTarget struct {
 	none slot
 	errs slot
@@ -275,6 +278,8 @@ func noopListenerMetrics() *emit.ListenerMetrics {
 		ResponseBody:    noopHist{},
 		Active:          noopGauge{},
 		TLSHandshake:    noopHist{},
+		Devices:         emit.NoopDevices(),
+		Source:          *emit.NoopEventSource(),
 	}
 	for p := range m.OpenConns {
 		m.OpenConns[p] = noopGauge{}
@@ -370,6 +375,11 @@ func noopUpstreamMetrics() *emit.UpstreamMetrics {
 		RetryBudgetExhausted: noopCounter{},
 		HealthyEndpoints:     noopGauge{},
 		ProbesSkipped:        noopCounter{},
+		Unconfirmed:          noopGauge{},
+		Credential:           emit.NoopCredential(),
+	}
+	for i := range m.Hedges {
+		m.Hedges[i] = noopCounter{}
 	}
 	for i := range m.BreakerState {
 		m.BreakerState[i] = noopGauge{}

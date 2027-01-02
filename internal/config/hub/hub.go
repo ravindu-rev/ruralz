@@ -246,7 +246,7 @@ func (e Entry) FirstPhase() phase.Phase {
 	return p
 }
 
-// RemovalReason says why a Gateway Policy left a Route's chain.
+// RemovalReason says why a Policy left a Route's chain.
 type RemovalReason uint8
 
 // Removal reasons.
@@ -258,9 +258,12 @@ const (
 	// NotServed is a Policy of a type that reads one protocol, on a Route
 	// that does not serve it: it never joined the chain.
 	NotServed
+	// SignedIn is the Policy by which the devices of a Route with match.topic
+	// sign in when they connect, so that no message runs it once more.
+	SignedIn
 )
 
-// Removed is a Gateway Policy absent from a Route's chain.
+// Removed is a Policy absent from a Route's chain.
 type Removed struct {
 	// Policy is the removed Policy.
 	Policy string
@@ -273,6 +276,9 @@ type Removed struct {
 	Protocol v1alpha1.UpstreamProtocol
 	// Reason says why.
 	Reason RemovalReason
+	// Own is set for a Policy that the Route itself attaches, which only one
+	// SignedIn can be; any other is the Gateway's.
+	Own bool
 }
 
 // Leg is the upstream-leg chain of one Upstream a Route reaches.
@@ -295,8 +301,9 @@ type Chain struct {
 	Client [phase.Count][]Entry
 	// Legs are the upstream legs in first-appearance order.
 	Legs []Leg
-	// Removed lists the Gateway Policies that left the chain or never
-	// joined it: replaced, then excluded, then not served.
+	// Removed lists the Policies that left the chain or never joined it: the
+	// Gateway's, replaced, then excluded, then not served, then signed in, and
+	// last the Route's own signed in one.
 	Removed []Removed
 }
 
@@ -330,9 +337,11 @@ type SecretUse struct {
 	// else the remote origin "https://host:port" (an OAuth2 clientSecret
 	// or subjectToken: its tokenUrl; an AIProvider's apiKey or sigv4
 	// sessionToken: its base URL), DestinationUpstreamPrefix and the
-	// Upstreams an auth.upstream-sigv4 sessionToken is sent to, or
-	// "state-store" (stateStore.url, self-describing). One Ref used with
-	// two destinations is RZ-CFG-041 at stage H.
+	// Upstreams an auth.upstream-sigv4 sessionToken is sent to,
+	// DestinationBrokersPrefix and the brokers a password or a token of
+	// messaging.credentials is sent to, or "state-store" (stateStore.url,
+	// self-describing). One Ref used with two destinations is RZ-CFG-041
+	// at stage H.
 	Destination string
 }
 
@@ -343,6 +352,12 @@ const DestinationLocal = "local"
 // auth.upstream-sigv4 sessionToken: "upstream:" and the names of the
 // Upstreams the Policy signs for, sorted and joined by commas.
 const DestinationUpstreamPrefix = "upstream:"
+
+// DestinationBrokersPrefix starts the destination of what signs a Node in to
+// brokers, a password or a token of messaging.credentials: "brokers:" and the
+// addresses of the Endpoints of its Upstream, sorted and joined by commas, so
+// that the Upstreams of one broker cluster can share a secret.
+const DestinationBrokersPrefix = "brokers:"
 
 // DestinationStateStore is the destination of stateStore.url and
 // stateStore.cache.url: the State Store the URL itself names, which the
@@ -356,8 +371,9 @@ const DestinationStateStore = "state-store"
 // start when unknown). It never resolves secrets, compiles CEL (stage J
 // does) or opens a connection. The checks of auth.upstream-sigv4 and
 // auth.upstream-oauth2 also run on an AIProvider with credentials.sigv4 or
-// credentials.oauth2, which share their fields, and report at paths under
-// spec.credentials there.
+// credentials.oauth2 and on an Upstream with messaging.credentials.sigv4 or
+// messaging.credentials.oauth2, which share their fields, and report at paths
+// under spec.credentials and spec.messaging.credentials there.
 type PolicyCheck func(r *Resource, loc func(diag.Path) diag.Location, add func(diag.Diagnostic))
 
 // ConfigSchemas compiles the JSON Schema documents that stage H reads beside
@@ -428,8 +444,8 @@ type Validated struct {
 	// Revision is the canonical content and its digest.
 	Revision revision.Revision
 	// Level is the lowest schema level of the hub's apiVersion that serves
-	// every field the content writes: a Node that serves less refuses it
-	// (RZ-CFG-024).
+	// every field and value the content writes and every variable that its
+	// expressions read: a Node that serves less refuses it (RZ-CFG-024).
 	Level int
 	// Secrets lists every secretRef use.
 	Secrets []SecretUse

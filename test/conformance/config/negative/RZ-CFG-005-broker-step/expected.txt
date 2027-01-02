@@ -1,0 +1,1 @@
+ruralz.yaml:46:19 error RZ-CFG-005 Route/orders spec.composition.steps[name=event].upstream: step "event" calls Upstream "events" of protocol nats, and a step calls an http or ai Upstream (declared in ruralz.yaml:10:1)

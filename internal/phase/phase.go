@@ -75,8 +75,10 @@ func (p Phase) IsResponse() bool {
 	return p == OnUpstreamResponseHeaders || p == OnUpstreamResponseBody || p == OnResponse || p == OnChunk
 }
 
-// CanShortCircuit reports whether a Filter may respond in the Phase:
-// onRequestHeaders, onRequestBody, onRoute and onUpstreamRequest.
+// CanShortCircuit reports whether a Filter that responds in the Phase does so in
+// the place of the Upstream: onRequestHeaders, onRequestBody, onRoute and
+// onUpstreamRequest. In a response Phase it does in the place of the response
+// (docs/architecture/03-data-plane.md "Short-circuit").
 func (p Phase) CanShortCircuit() bool { return p <= OnUpstreamRequest }
 
 // ClientLeg reports whether the Phase runs on the client leg (Gateway and

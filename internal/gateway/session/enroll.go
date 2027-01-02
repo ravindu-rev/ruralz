@@ -56,10 +56,11 @@ func (s *Session) wanted() bool {
 // Node keeps serving, and keeps dialing with the identity it has. Failed
 // attempts wait by the redial backoff, and a SIGHUP cuts the wait short;
 // the Enroller itself keeps a refused token from being offered over and
-// over.
+// over. The attempts of a Node without an identity, which opens no stream,
+// find the address that serves it.
 func (s *Session) enrollments(ctx context.Context) {
 	b := controlstream.Backoff{Rand: s.cfg.Rand}
-	last := ""
+	var last [maxAddresses]string
 	for ctx.Err() == nil && !s.stopping() {
 		var fire <-chan time.Time
 		stop := func() bool { return false }
@@ -67,15 +68,20 @@ func (s *Session) enrollments(ctx context.Context) {
 			err := s.enrollOnce(ctx)
 			if err == nil {
 				b.Reset()
-				last = ""
+				last = [maxAddresses]string{}
 				s.enrolled()
 				continue
 			}
 			if ctx.Err() != nil {
 				return
 			}
-			last = s.notEnrolled(ctx, err, last)
-			t := s.clk.NewTimer(b.Next())
+			at := s.cfg.Addresses.current()
+			last[at] = s.notEnrolled(ctx, at, err, last[at])
+			wait := b.Next()
+			if s.cfg.Store.Current() == nil {
+				wait = s.cfg.Addresses.wait(wait)
+			}
+			t := s.clk.NewTimer(wait)
 			fire, stop = t.C(), t.Stop
 		}
 		select {
@@ -101,9 +107,10 @@ func (s *Session) enrollOnce(ctx context.Context) error {
 	return err
 }
 
-// notEnrolled logs why an attempt failed, a reason other than the last
-// one's at WARN and the same again at DEBUG, and returns it.
-func (s *Session) notEnrolled(ctx context.Context, err error, last string) string {
+// notEnrolled logs why an attempt at the address in the place at failed, a
+// reason other than last, the one before it there, at WARN and the same again
+// at DEBUG, and returns it.
+func (s *Session) notEnrolled(ctx context.Context, at int, err error, last string) string {
 	why, level := err.Error(), slog.LevelWarn
 	switch {
 	case why == last:
@@ -111,7 +118,8 @@ func (s *Session) notEnrolled(ctx context.Context, err error, last string) strin
 	case errors.Is(err, enrollment.ErrNoCredential), errors.Is(err, enrollment.ErrTokenSpent):
 		level = slog.LevelError // only the operator ends it
 	}
-	s.log.Log(ctx, level, "the Node could not enroll with Ruralz Control; it tries again", catalog.KeyReason, why)
+	s.log.Log(ctx, level, "the Node could not enroll with Ruralz Control; it tries again",
+		catalog.KeyAddress, s.cfg.Addresses.list[at].HostPort, catalog.KeyReason, why)
 	return why
 }
 

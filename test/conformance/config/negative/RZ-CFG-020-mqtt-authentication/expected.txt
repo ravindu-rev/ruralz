@@ -1,0 +1,1 @@
+ruralz.yaml:11:25 error RZ-CFG-020 Gateway/edge spec.listeners[name=devices].mqtt.authentication: Policy "cors-shop" of type cors signs no connection in (name a Policy of type auth.jwt, auth.api-key, auth.basic or auth.mtls) (type set in ruralz.yaml:18:9)

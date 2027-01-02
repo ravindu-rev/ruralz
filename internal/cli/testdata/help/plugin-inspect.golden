@@ -6,8 +6,12 @@ Reads the Plugin artifact REFERENCE, by tag or digest, and prints its
 digest, ABI, the Phases and Capabilities its module states, its PDK version
 and configSchema, and each signature: keyless with its issuer and subject,
 or by key with the key's ID, and whether it verifies under the plugins policy
-of the trust policy file. A module whose Phases or Capabilities differ from
-its ArtifactConfig's is named on standard error.
+of the trust policy file. A module whose ABI, Phases or Capabilities differ
+from its ArtifactConfig's is named on standard error.
+
+For a filter of the proxy-wasm ABI these are the version of the ABI, the root ID
+of its project, the Phases that it has a callback for, the Capabilities that
+its imports could use and the functions it imports that a Node does not serve.
 
 Arguments:
   REFERENCE  The Plugin artifact, by tag or digest

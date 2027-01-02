@@ -1,0 +1,1 @@
+ruralz.yaml:25:35 error RZ-CFG-005 Gateway/edge spec.eventSources[name=from-http].upstream: event source "from-http" reads from Upstream "hooks", which has protocol http and is no message broker (name an Upstream of protocol kafka, nats or mqtt) (protocol set in extra.yaml:4:18)

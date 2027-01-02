@@ -18,6 +18,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest"
@@ -104,6 +105,8 @@ type talks struct {
 	// quiet has the Node leave a silent client alone, for a test in which a long time
 	// passes at once.
 	quiet bool
+	// clock, when set, makes the clock of the sessions from that of the Node.
+	clock func(clock.Clock) clock.Clock
 }
 
 // open returns the Node with the Bundle b. Its services open the connection of each
@@ -121,7 +124,7 @@ func (b talks) open(t *testing.T) *served {
 		}
 		return answer(s)
 	}, func(o *kitOptions) {
-		o.start, o.env = beyondDeadlines(), b.env
+		o.start, o.env, o.sessions = beyondDeadlines(), b.env, b.clock
 		if b.units > 0 {
 			o.units = b.units
 		}
@@ -678,7 +681,11 @@ func (n *notes) noting(who string) func(context.Context, phase.Phase, filter.Exc
 		case phase.OnUpstreamRequest:
 			text += " " + x.Leg().Request.Method + " " + x.Leg().Request.Header.Get("Upgrade")
 		case phase.OnUpstreamResponseHeaders:
-			text += " " + strconv.Itoa(x.Leg().Response.StatusCode)
+			if r := x.Leg().Response; r != nil {
+				text += " " + strconv.Itoa(r.StatusCode)
+			} else {
+				text += " " + x.Leg().ErrorKind
+			}
 		case phase.OnResponse:
 			text += " " + strconv.Itoa(x.Message().Status())
 		case phase.OnChunk:
@@ -754,11 +761,14 @@ func ofMe(x filter.Exchange) bool {
 	return strings.Contains(string(b), "me")
 }
 
-// partner returns the resources of a Consumer with the API key key, which may have so many
-// requests in a day: its own, the Policy keys that knows it, and the Policy calls that
-// counts them.
-func partner(key string, requests int) []string {
-	sum := sha256.Sum256([]byte(key))
+// partnerKey is the API key of partner.
+const partnerKey = "the key of a partner"
+
+// partner returns the resources of a Consumer with the API key partnerKey, which may have
+// so many requests in a day: its own, the Policy keys that knows it, and the Policy calls
+// that counts them.
+func partner(requests int) []string {
+	sum := sha256.Sum256([]byte(partnerKey))
 	return []string{
 		resource("Consumer", "partner", "  credentials:\n    apiKeys:\n      - name: primary\n        hash: \"sha256:"+hex.EncodeToString(sum[:])+"\"\n"+
 			"  quotas:\n    - {name: calls, unit: requests, limit: "+strconv.Itoa(requests)+", window: 24h}\n"),
@@ -772,7 +782,6 @@ func partner(key string, requests int) []string {
 // its id, no service gets the operation, the others and the session go on, and the id is
 // free for another one.
 func TestSessionOperationDenied(t *testing.T) {
-	const key = "the key of a partner"
 	plugin := func(at phase.Phase, res *filter.Response) talks {
 		return talks{
 			route: attached("own"), docs: []string{pluginPolicy("own", at.String(), "")},
@@ -793,7 +802,7 @@ func TestSessionOperationDenied(t *testing.T) {
 		last bool
 	}{
 		{name: "a rate limit", talks: talks{route: attached("rare"), docs: []string{policy("rare", v1alpha1.PolicyTypeRateLimit, `{limits: [{requests: 2, window: 1h, burst: 2}], localOnly: true}`, "")}}, errors: errorOf("RZ-RL-001", "Too Many Requests"), policy: "rare", last: true},
-		{name: "a quota", talks: talks{route: attached("keys", "calls"), docs: partner(key, 2)}, errors: errorOf("RZ-RL-003", "Too Many Requests"), policy: "calls", last: true},
+		{name: "a quota", talks: talks{route: attached("keys", "calls"), docs: partner(2)}, errors: errorOf("RZ-RL-003", "Too Many Requests"), policy: "calls", last: true},
 		{name: "a limit of operations", talks: talks{route: attached("flat"), docs: []string{operationRules("flat", `{maxAliases: 0}`, "")}}, payload: operation("{a:me{id}}", ""), errors: errorAt("the operation has 1 alias, over the limit of 0", 1), policy: "flat"},
 		{name: "a limit of operations without a Policy", payload: operation(nested(13), ""), errors: errorAt("the operation nests its fields 13 levels deep, over the limit of 12", 31)},
 		{name: "a document that does not parse", payload: operation("{me{", ""), errors: errorAt("expected a selection, found the end of the document", 5)},
@@ -807,7 +816,7 @@ func TestSessionOperationDenied(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			n := tt.open(t)
-			g := n.meet("X-Api-Key", key)
+			g := n.meet("X-Api-Key", partnerKey)
 			g.tells(begins("w", watch))
 			s := n.socket()
 			s.takes(t)

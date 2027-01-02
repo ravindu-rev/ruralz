@@ -22,6 +22,8 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/redact"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/accesslog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
@@ -41,6 +43,9 @@ var ErrClosed = errors.New("telemetry: runtime shut down")
 type Options struct {
 	// Service is the binary.
 	Service Service
+	// Relay is set for a ruralz-control that is a regional relay and no replica,
+	// which has other metric families.
+	Relay bool
 	// NodeID is the service.instance.id and the node_id of every log line
 	// (the ULID of internal/nodedir).
 	NodeID string
@@ -90,6 +95,8 @@ type Runtime struct {
 	// closes when it returns.
 	stopWorker context.CancelFunc
 	workerDone chan struct{}
+	// running takes the faults of the workers, which go on in Run.
+	running goroutine.Group
 
 	mu     sync.Mutex
 	id     Identity
@@ -98,7 +105,7 @@ type Runtime struct {
 	closed bool
 	// retiring tracks the retirements of replaced pipelines; cancels holds
 	// their cancel functions by number, so Shutdown can cut them short.
-	retiring   sync.WaitGroup
+	retiring   goroutine.Group
 	cancels    map[uint64]context.CancelFunc
 	nextCancel uint64
 }
@@ -157,11 +164,34 @@ func New(o Options) (*Runtime, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	r.stopWorker = cancel
-	go func() {
+	goroutine.Go(func() {
 		defer close(r.workerDone)
-		_ = r.sink.Run(ctx)
-	}()
+		r.writeLogs(ctx)
+	}, r.running.Fail)
 	return r, nil
+}
+
+// writeLogs is the stdout worker until ctx ends. A panic of it goes on in Run as
+// that of any worker does, but it writes on, since the log is where the process
+// says why it stops: after ctx ended, once more.
+func (r *Runtime) writeLogs(ctx context.Context) {
+	for last := false; !last; {
+		last = ctx.Err() != nil
+		err := goroutine.Try(func() error { return r.sink.Run(ctx) })
+		f, ok := errors.AsType[goroutine.Fault](err)
+		if !ok {
+			return
+		}
+		r.running.Fail(f)
+	}
+}
+
+// Run watches the workers until ctx ends and returns nil. A panic of one that
+// fails more than one export goes on in Run. The workers end with Shutdown, not
+// with ctx.
+func (r *Runtime) Run(ctx context.Context) error {
+	r.running.Watch(ctx)
+	return nil
 }
 
 // build creates the registry and what feeds it.
@@ -177,7 +207,7 @@ func (r *Runtime) build(o Options) error {
 	var families []catalog.Family
 	var leaderOnly []string
 	if o.Service == ServiceControl {
-		families = append(catalog.ProcessFamilies(), catalog.ControlFamilies()...)
+		families = append(catalog.ProcessFamilies(), catalog.ControlFamiliesOf(o.Relay)...)
 		leaderOnly = catalog.ControlLeaderFamilies()
 	}
 	var err error
@@ -206,6 +236,7 @@ func (r *Runtime) build(o Options) error {
 		Resource:      r.res,
 		Counters:      counters,
 		OnExport:      func(_ int, err error) { r.health.record(signalSpans, err) },
+		Fault:         r.running.Fail,
 		ExportTimeout: exportTimeout,
 	})
 	if err != nil {
@@ -420,15 +451,16 @@ func (r *Runtime) Apply(ctx context.Context, s Settings) error {
 	return nil
 }
 
-// retire shuts a replaced pipeline and its span exporter down within ctx.
+// retire shuts a replaced pipeline and its span exporter down within ctx. A
+// panic of either is an error of the retirement.
 func (r *Runtime) retire(ctx context.Context, p *pipeline, spans sdktrace.SpanExporter) {
 	var errs []error
 	if spans != nil {
-		errs = append(errs, spans.Shutdown(ctx))
+		errs = append(errs, goroutine.Try(func() error { return spans.Shutdown(ctx) }))
 	}
 	errs = append(errs, p.shutdown(ctx))
 	if err := errors.Join(errs...); err != nil {
-		r.log.WarnContext(ctx, "retiring the previous OTLP pipeline", slog.Any("error", err))
+		r.log.WarnContext(ctx, "retiring the previous OTLP pipeline", append([]any{catalog.KeyError, err}, faultlog.Of(err)...)...)
 	}
 }
 
@@ -445,8 +477,8 @@ func (r *Runtime) cancelRetirements() {
 // exit bound of a Drain: the stdout worker writes what is queued and hands
 // it to OTLP, the tracer exports its spans, the pipeline makes its final
 // metric export and flushes its logs, and every goroutine ends. Records
-// still queued when ctx ends are dropped and counted. Later calls return
-// nil.
+// still queued when ctx ends are dropped and counted. A panic of one step is
+// its error, and the next ones follow. Later calls return nil.
 func (r *Runtime) Shutdown(ctx context.Context) error {
 	r.mu.Lock()
 	if r.closed {
@@ -468,7 +500,7 @@ func (r *Runtime) Shutdown(ctx context.Context) error {
 	}
 	r.sink.Close()
 	r.access.Close()
-	errs = append(errs, r.tracer.Shutdown(ctx))
+	errs = append(errs, goroutine.Try(func() error { return r.tracer.Shutdown(ctx) }))
 	if pipe != nil {
 		errs = append(errs, pipe.shutdown(ctx))
 	}

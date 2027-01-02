@@ -33,18 +33,21 @@
 // many units left (statestore.Quota), batched with the request's other
 // consumptive calls. An admission forgets the key's cached denial; a
 // denial reserves nothing and is cached with the units left for at most
-// 60 s, never past the window's end (target), so a refund applies within
-// 60 s. A failed, timed-out or unattempted call, or an open breaker,
-// applies failureMode: open admits unmetered, closed answers 503 with the
-// call's RZ-STS code.
+// 60 s, never past the window's end by the State Store's clock (target), so
+// a refund applies within 60 s. A quota with a limit of 0 takes the same
+// path: no window of it has a unit, so each request is such a denial. A
+// failed, timed-out or unattempted call, or an open breaker, applies
+// failureMode: open admits unmetered, closed answers 503 with the call's
+// RZ-STS code.
 //
 // # Refunds
 //
 // In onLog the charging Policy returns its reservation when the request
 // ends refunded (filter.Final.Refunds): a later Filter rejected it, or no
 // attempt reached an Upstream and the request did not end served, as for
-// a Node rejection before any attempt or an Upstream every attempt failed
-// to connect to or to finish TLS with; a cache hit is charged. The refund
+// a Node rejection before any attempt, an Upstream every attempt failed
+// to connect to or to finish TLS with, or a message broker that never took
+// the message; a cache hit is charged. The refund
 // goes to the post-commit queue's settle class with the Policy's
 // stateStoreTimeout; a dropped refund only over-charges.
 //

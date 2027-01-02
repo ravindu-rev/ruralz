@@ -174,3 +174,34 @@ func TestReload(t *testing.T) {
 		t.Errorf("the Verifier keeps %d issuers, want the one in force", len(v.issuers))
 	}
 }
+
+// TestAdmits: one entry in force has to have the Cluster, the issuer and the service
+// account that a regional relay says a token proved to it.
+func TestAdmits(t *testing.T) {
+	const issuer, second = "https://oidc.example", "https://oidc.other.example"
+	entries := []config.ServiceAccount{
+		{Cluster: "prod-eu", Issuer: issuer, Audience: "ruralz", Subjects: []string{"edge/ruralzd", "edge/second"}},
+		{Cluster: "prod-us", Issuer: second, Audience: "ruralz", Subjects: []string{"edge/other"}},
+	}
+	v := New(Options{Entries: func() []config.ServiceAccount { return entries }})
+	for name, tt := range map[string]struct {
+		cluster, issuer, account string
+		want                     bool
+	}{
+		"an entry's account":                {"prod-eu", issuer, "edge/ruralzd", true},
+		"another of its accounts":           {"prod-eu", issuer, "edge/second", true},
+		"the account of another entry":      {"prod-eu", issuer, "edge/other", false},
+		"the Cluster of another entry":      {"prod-us", issuer, "edge/ruralzd", false},
+		"the issuer of another entry":       {"prod-eu", second, "edge/ruralzd", false},
+		"a Cluster without an entry":        {"staging", issuer, "edge/ruralzd", false},
+		"a service account that none names": {"prod-eu", issuer, "edge/default", false},
+	} {
+		if got := v.Admits(Admission{Cluster: tt.cluster, Issuer: tt.issuer, ServiceAccount: tt.account, Pod: "ruralzd-0"}); got != tt.want {
+			t.Errorf("%s: Admits = %t, want %t", name, got, tt.want)
+		}
+	}
+	entries = entries[1:]
+	if v.Admits(Admission{Cluster: "prod-eu", Issuer: issuer, ServiceAccount: "edge/ruralzd"}) {
+		t.Error("an entry that a reload removed still admits")
+	}
+}

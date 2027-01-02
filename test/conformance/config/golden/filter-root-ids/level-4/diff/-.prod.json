@@ -1,0 +1,84 @@
+{
+  "format": "ruralz.diff.v1",
+  "from": {
+    "revision": "rev-0763eb665921",
+    "digest": "sha256:0763eb665921414e8bc7b7ff60226b6a0295c9fc92ae7fca55e1834e603889bc"
+  },
+  "to": {
+    "revision": "rev-a2035d42dd3c",
+    "bundle": "./filter-root-ids",
+    "digest": "sha256:a2035d42dd3c4a2fe6c25ee59883b7d427322ecdb1ce3d8cadce423de78fba49"
+  },
+  "environment": "prod",
+  "resources": [
+    {
+      "kind": "Plugin",
+      "name": "add-header",
+      "change": "modified",
+      "source": "ruralz.yaml",
+      "impact": [
+        "plugin"
+      ],
+      "ops": [
+        {
+          "op": "replace",
+          "path": [
+            "spec",
+            "rootId"
+          ],
+          "from": "add_header",
+          "to": "add_header_v2"
+        }
+      ]
+    },
+    {
+      "kind": "Plugin",
+      "name": "deny-path",
+      "change": "modified",
+      "source": "ruralz.yaml",
+      "impact": [
+        "plugin"
+      ],
+      "ops": [
+        {
+          "op": "remove",
+          "path": [
+            "spec",
+            "rootId"
+          ],
+          "from": "deny path/größe"
+        }
+      ]
+    },
+    {
+      "kind": "Plugin",
+      "name": "log-only",
+      "change": "modified",
+      "source": "ruralz.yaml",
+      "impact": [
+        "plugin"
+      ],
+      "ops": [
+        {
+          "op": "add",
+          "path": [
+            "spec",
+            "rootId"
+          ],
+          "to": "log"
+        }
+      ]
+    }
+  ],
+  "effective": [],
+  "summary": {
+    "changed": 3,
+    "added": 0,
+    "removed": 0,
+    "modified": 3,
+    "routeChainsChanged": 0,
+    "impact": [
+      "plugin"
+    ]
+  }
+}

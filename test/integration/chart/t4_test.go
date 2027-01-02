@@ -49,7 +49,7 @@ func t4(t *testing.T, v variant, bins binaries.Set) {
 	// The names are those of testdata/values/crd.yaml.
 	const control, nodes, bound, environment, cell = release + "-control", release + "-nodes", "shop-prod", "prod", "prod-eu-west"
 	version := newestVersion()
-	if err := k.define(definitions(t, servedVersions()...)...); err != nil {
+	if err := k.define(documents(t, crdsFile)...); err != nil {
 		t.Fatal(err)
 	}
 	root := newTrustRoot(t)
@@ -112,7 +112,7 @@ func t4(t *testing.T, v variant, bins binaries.Set) {
 	apply("", greeting("hello"), object("Cluster", cell, map[string]any{
 		"environment": environment, "region": "eu-west-1", "rollout": map[string]any{"strategy": "all-at-once", "autoRollback": true},
 	}))
-	upstream := startUpstream(t)
+	upstream := k.upstream()
 	// The controller of EndpointSlices writes one for the pods of a Service.
 	apply(bound, fmt.Sprintf(`{"apiVersion":"discovery.k8s.io/v1","kind":"EndpointSlice","metadata":{"name":"orders-1","labels":{"kubernetes.io/service-name":"orders"}},
 		"addressType":"IPv4","ports":[{"name":"http","port":%d,"protocol":"TCP"}],"endpoints":[{"addresses":[%q],"conditions":{"ready":true}}]}`, upstream.Port(), upstream.Addr()))

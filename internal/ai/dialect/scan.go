@@ -438,7 +438,7 @@ func (s *Scanner) name() {
 // apiName reports whether name can be one that an API gives a member. Any
 // other becomes a * in a path, where a dot in it could look like two names.
 func apiName(name []byte) bool {
-	return len(name) > 0 && len(bytes.Trim(name, alphanumeric+"_")) == 0
+	return len(name) > 0 && len(bytes.Trim(name, alphanumeric+"_-")) == 0
 }
 
 // member puts the comma and the name in front of the next value into the
@@ -531,6 +531,7 @@ const (
 	messagesEssentials  = "usage error stop_reason"
 	geminiEssentials    = "usageMetadata error promptFeedback.blockReason candidates[].finishReason"
 	converseEssentials  = "usage stopReason"
+	invokeEssentials    = messagesEssentials + " " + guardrailAction
 	ollamaEssentials    = "error done done_reason prompt_eval_count prompt_eval_cached_count eval_count"
 )
 
@@ -551,6 +552,11 @@ func (s *Scanner) essential() bool {
 		paths = converseEssentials
 	case APIOllama:
 		paths = ollamaEssentials
+	case APIInvoke:
+		paths = invokeEssentials
+	default:
+		// The error of its end says that the Node cannot read it.
+		return false
 	}
 	own := string(s.path)
 	for path := range strings.SplitSeq(paths, " ") {
@@ -566,7 +572,8 @@ func (s *Scanner) essential() bool {
 
 // skipped reports whether the value at hand says nothing about the outcome
 // and can be so long that the digest would have no room for what does: what
-// the answer repeats of its request, and its log probabilities.
+// the answer repeats of its request, its log probabilities, and the trace of a
+// guardrail, which quotes the prompt and the answer.
 func (s *Scanner) skipped() bool {
 	switch path := string(s.path); s.format.API {
 	case APIChat:
@@ -575,6 +582,10 @@ func (s *Scanner) skipped() bool {
 		return has(responsesEchoes, path)
 	case APIGemini:
 		return path == "candidates[].logprobsResult"
+	case APIConverse:
+		return path == "trace"
+	case APIInvoke:
+		return path == guardrailTrace
 	case APIOllama:
 		return path == "logprobs"
 	default:
@@ -592,7 +603,7 @@ func (s *Scanner) stored() (ok, repeated bool) {
 	switch path := string(s.path); s.format.API {
 	case APIChat:
 		return path == "choices[].message.audio.id", false
-	case APIMessages:
+	case APIMessages, APIInvoke:
 		return path == "id" || path == "container.id", false
 	case APIResponses:
 		switch path {

@@ -1,0 +1,1 @@
+{"type":"message","role":"assistant","content":[{"type":"text","text":"Sorry, the shop cannot help with that."}],"amazon-bedrock-trace":{"guardrail":{"input":{"gr1abc2def3g":{"topicPolicy":{"topics":[{"name":"amber alarms","type":"DENY","action":"BLOCKED"}]}}}}},"amazon-bedrock-guardrailAction":"INTERVENED"}

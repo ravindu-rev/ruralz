@@ -35,7 +35,7 @@ func Moderates(d v1alpha1.AIDialect) bool {
 // Betas reports whether a request of the dialect d may name beta features, of
 // which an AIProvider's allowedBetas lists those a client may ask for: openai and
 // anthropic in the header fields OpenAI-Beta and anthropic-beta, and bedrock in
-// the anthropic_beta of a Converse body
+// the anthropic_beta of a Converse or InvokeModel body
 // (docs/architecture/06-ai-llm-gateway.md "Native passthrough").
 func Betas(d v1alpha1.AIDialect) bool {
 	switch d {

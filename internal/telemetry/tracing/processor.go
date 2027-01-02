@@ -14,6 +14,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
@@ -51,8 +52,12 @@ type ProcessorOptions struct {
 	// OnExport, when set, is called on the worker after every export
 	// attempt through an exporter with the batch length and the result,
 	// so the Runtime can raise and clear telemetry_export_failing and log
-	// failures at most once per interval. It must not block.
+	// failures at most once per interval. It must not block. A panic of the
+	// exporter is such a failure (goroutine.Try).
 	OnExport func(spans int, err error)
+	// Fault hears of any other panic of the worker, which ends it. Nil raises
+	// the fault again there.
+	Fault func(goroutine.Fault)
 }
 
 // Processor is the Ruralz sdktrace.SpanProcessor (not
@@ -77,6 +82,8 @@ type Processor struct {
 
 	// texts are those of the spans that are ending.
 	texts texts
+	// waiting counts the spans that have ended and wait for the end of their attempt.
+	waiting atomic.Int64
 
 	batchSize int
 	interval  time.Duration
@@ -131,7 +138,11 @@ func NewProcessor(o ProcessorOptions) *Processor {
 	p.timer = c.NewTimer(p.interval)
 	ctx, cancel := context.WithCancel(context.Background())
 	p.cancel = cancel
-	go p.run(ctx)
+	fault := o.Fault
+	if fault == nil {
+		fault = goroutine.Fault.Raise
+	}
+	goroutine.Go(func() { p.run(ctx) }, fault)
 	return p
 }
 
@@ -192,6 +203,28 @@ func (p *Processor) OnEnd(s sdktrace.ReadOnlySpan) {
 	}
 }
 
+// hold takes a place for an ended span that waits for the end of its attempt, and reports
+// whether there was one: as many spans may wait as the queue holds.
+func (p *Processor) hold() bool {
+	if p.waiting.Add(1) > int64(cap(p.queue)) {
+		p.waiting.Add(-1)
+		return false
+	}
+	return true
+}
+
+// unhold gives the places of n spans back.
+func (p *Processor) unhold(n int) { p.waiting.Add(-int64(n)) }
+
+// lose counts n spans that found no place, as OnEnd does with those that find the queue
+// full.
+func (p *Processor) lose(n uint64) {
+	if n > 0 {
+		p.spans.Add(0, n)
+		p.dropFull.Add(0, n)
+	}
+}
+
 // enter announces an OnEnd that may enqueue and reports true, or reports
 // false once the Processor is shut down. The check after the increment
 // makes Shutdown, which sets closed before it waits for inflight to reach
@@ -226,8 +259,21 @@ func (p *Processor) ForceFlush(ctx context.Context) error {
 	select {
 	case err := <-req.done:
 		return err
+	case <-p.done:
+		return answerOf(req)
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+}
+
+// answerOf returns the answer of a worker that has ended to req: ErrClosed when
+// a panic ended it before the answer.
+func answerOf(req flushRequest) error {
+	select {
+	case err := <-req.done:
+		return err
+	default:
+		return ErrClosed
 	}
 }
 
@@ -258,7 +304,7 @@ func (p *Processor) shutdown(ctx context.Context) error {
 	var err error
 	select {
 	case <-p.done:
-		err = <-req.done
+		err = answerOf(req)
 	case <-ctx.Done():
 		// Abort an export still running past ctx; the worker's final
 		// drain then sees ctx done, counts what is left and exits.

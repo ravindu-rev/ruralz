@@ -1,0 +1,28 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 22,
+    "column": 13,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "messaging",
+      "stream"
+    ],
+    "message": "messaging.stream names the stream that has to store a message, and with acks none nobody tells whether it did",
+    "hint": "remove stream, or use acks all",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 21,
+        "column": 11,
+        "message": "acks set in"
+      }
+    ]
+  }
+]

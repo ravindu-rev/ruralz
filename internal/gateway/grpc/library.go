@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/url"
 	"runtime"
-	"runtime/debug"
 	"sync"
 
 	"connectrpc.com/connect"
@@ -22,7 +21,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/grpc/protocol"
-	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 )
 
 // Library is what the Servers of a Node share: connect-go, which writes the
@@ -74,12 +74,10 @@ func NewLibrary(log *slog.Logger, budget *body.Budget) *Library {
 	}
 }
 
-// logPanic records v, a panic that the goroutine of a stream recovered: its type,
+// logPanic records f, a panic that the goroutine of a stream recovered: its type,
 // never its text, which may hold what is in a message, and the stack.
-func (l *Library) logPanic(ctx context.Context, v any) {
-	l.log.LogAttrs(ctx, slog.LevelError, "stream pump panic recovered",
-		slog.String(catalog.KeyPanicType, fmt.Sprintf("%T", v)),
-		slog.String(catalog.KeyStack, string(debug.Stack())))
+func (l *Library) logPanic(ctx context.Context, f goroutine.Fault) {
+	l.log.ErrorContext(ctx, "stream pump panic recovered", faultlog.Attrs(f)...)
 }
 
 // answer is what connect-go serves in the place of a method. stream sends the

@@ -1,0 +1,17 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 6,
+    "column": 3,
+    "resource": {
+      "kind": "Gateway",
+      "name": "edge"
+    },
+    "path": [
+      "spec"
+    ],
+    "message": "at least one of listeners, eventSources is required"
+  }
+]

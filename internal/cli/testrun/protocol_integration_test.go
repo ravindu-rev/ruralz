@@ -22,10 +22,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
 )
 
-// servesRelease has the command serve what the ruralzd that the tests build
-// serves.
-func servesRelease(item milestone.Item) bool { return milestone.Released().Serves(item) }
-
 // protocolGateway is a Gateway with an http and an https listener, whose
 // certificate --secret-overrides gives, and with a State Store of its own.
 const protocolGateway = `apiVersion: ruralz/v1beta1

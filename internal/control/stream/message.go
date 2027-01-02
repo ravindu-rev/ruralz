@@ -5,7 +5,6 @@ package stream
 
 import (
 	"bytes"
-	"crypto/ecdsa"
 	"fmt"
 	"maps"
 	"slices"
@@ -102,10 +101,11 @@ type beatMsg struct {
 	servedCut         bool
 }
 
-// renewMsg is a RenewRequest and the key its request signs.
+// renewMsg is a RenewRequest. proof is the Node's signature over its certificate
+// request, nil of a Node before release 0.6.0.
 type renewMsg struct {
-	csr []byte
-	key *ecdsa.PublicKey
+	csr   []byte
+	proof *signed.Envelope
 }
 
 // digestOf reads a digest, zero for the empty text of a Node without one.
@@ -149,9 +149,49 @@ func levelsOf(m map[string]uint32) (map[string]uint32, error) {
 	return m, nil
 }
 
+// versionOf returns a Node's binary version, empty for a text that is none, which
+// counts as the first ruralz.control.v1 release.
+func versionOf(v string) string {
+	if len(v) > maxVersionText || clean(v, maxVersionText) != v {
+		return ""
+	}
+	if _, err := controlstore.ParseVersion(v); err != nil {
+		return ""
+	}
+	return v
+}
+
+// checkCounters checks the counters that a Node keeps, by rolloutId.
+func checkCounters[T any](m map[string]T) error {
+	if len(m) > maxCounted {
+		return malformed("rollout_counters of %d Rollouts", len(m))
+	}
+	for id := range m {
+		if id == "" || len(id) > maxRolloutID || clean(id, maxRolloutID) != id {
+			return malformed("rollout_counters names a Rollout of %d bytes", len(id))
+		}
+	}
+	return nil
+}
+
+// servedOf returns the revoked keys that a Node still sees served, as many as
+// maxServedText holds; cut is true when there were more.
+func servedOf(keys []fleet.ServedKey) (kept []fleet.ServedKey, cut bool, err error) {
+	text := 0
+	for i, k := range keys {
+		if text += len(k.Issuer) + len(k.KeyID); text > maxServedText {
+			return slices.Clone(keys[:i]), true, nil
+		}
+		if k.Issuer == "" || strings.ToValidUTF8(k.Issuer+k.KeyID, "") != k.Issuer+k.KeyID {
+			return nil, false, malformed("revoked_keys_served names a key without an issuer")
+		}
+	}
+	return keys, false, nil
+}
+
 // readHello reads a Hello.
 func readHello(m *controlv1.Hello) (helloMsg, error) {
-	h := helloMsg{revocation: m.GetRevocationSeq()}
+	h := helloMsg{revocation: m.GetRevocationSeq(), version: versionOf(m.GetBinaryVersion())}
 	var err error
 	if h.active, err = digestOf("active_digest", m.GetActiveDigest()); err != nil {
 		return helloMsg{}, err
@@ -161,11 +201,6 @@ func readHello(m *controlv1.Hello) (helloMsg, error) {
 	}
 	if h.levels, err = levelsOf(m.GetSchemaLevels()); err != nil {
 		return helloMsg{}, err
-	}
-	if v := m.GetBinaryVersion(); len(v) <= maxVersionText && clean(v, maxVersionText) == v {
-		if _, err := controlstore.ParseVersion(v); err == nil {
-			h.version = v
-		}
 	}
 	// The nonce of the last message only shows which one the Node got: what
 	// it runs is what its digest and sequences say.
@@ -204,17 +239,31 @@ func readAck(m *controlv1.Ack) (ackMsg, error) {
 	if a.ref.Epoch, err = controlstream.Nanos(m.GetStoreEpoch()); err != nil {
 		return ackMsg{}, err
 	}
-	if m.GetSignature() != nil {
-		env, err := controlstream.Envelope(m.GetSignature())
-		if err != nil {
-			return ackMsg{}, err
-		}
-		if len(env.Payload) > controlstream.MaxNackDetail || len(env.Signature) > controlstream.MaxNackDetail {
-			return ackMsg{}, malformed("an acknowledgment's signed object of %d bytes", len(env.Payload)+len(env.Signature))
-		}
-		a.signature = &env
+	if a.signature, err = bySelf(m.GetSignature()); err != nil {
+		return ackMsg{}, err
 	}
 	return a, nil
+}
+
+// bySelf reads an object that the Node signed, nil for none.
+func bySelf(m *controlv1.Signed) (*signed.Envelope, error) {
+	if m == nil {
+		return nil, nil //nolint:nilnil // a message may lack it, which is no error.
+	}
+	env, err := controlstream.Envelope(m)
+	if err != nil {
+		return nil, err
+	}
+	if !small(env) {
+		return nil, malformed("an object of %d bytes that the Node signed", len(env.Payload)+len(env.Signature))
+	}
+	return &env, nil
+}
+
+// small reports whether an object that a Node signed is no larger than what one
+// signs.
+func small(env signed.Envelope) bool {
+	return len(env.Payload) <= controlstream.MaxNackDetail && len(env.Signature) <= controlstream.MaxNackDetail
 }
 
 // readNack reads a Nack. One without a nonce reports a failed re-hash and
@@ -259,29 +308,21 @@ func readHeartbeat(m *controlv1.Heartbeat) (beatMsg, error) {
 	if b.levels, err = levelsOf(m.GetSchemaLevels()); err != nil {
 		return beatMsg{}, err
 	}
-	if n := len(m.GetRolloutCounters()); n > maxCounted {
-		return beatMsg{}, malformed("rollout_counters of %d Rollouts", n)
+	if err = checkCounters(m.GetRolloutCounters()); err != nil {
+		return beatMsg{}, err
 	}
 	for id, c := range m.GetRolloutCounters() {
-		if id == "" || len(id) > maxRolloutID || clean(id, maxRolloutID) != id {
-			return beatMsg{}, malformed("rollout_counters names a Rollout of %d bytes", len(id))
-		}
 		if b.counters == nil {
 			b.counters = map[string]fleet.Counters{}
 		}
 		b.counters[id] = fleet.Counters{Requests: c.GetRequests(), ServerErrors: c.GetServerErrors(), Rejections: c.GetRejections()}
 	}
-	text := 0
+	var served []fleet.ServedKey
 	for _, k := range m.GetRevokedKeysServed() {
-		served := fleet.ServedKey{Issuer: k.GetIssuer(), KeyID: k.GetKid()}
-		if text += len(served.Issuer) + len(served.KeyID); text > maxServedText {
-			b.servedCut = true
-			break
-		}
-		if served.Issuer == "" || strings.ToValidUTF8(served.Issuer+served.KeyID, "") != served.Issuer+served.KeyID {
-			return beatMsg{}, malformed("revoked_keys_served names a key without an issuer")
-		}
-		b.served = append(b.served, served)
+		served = append(served, fleet.ServedKey{Issuer: k.GetIssuer(), KeyID: k.GetKid()})
+	}
+	if b.served, b.servedCut, err = servedOf(served); err != nil {
+		return beatMsg{}, err
 	}
 	return b, nil
 }
@@ -291,11 +332,14 @@ func readRenew(m *controlv1.RenewRequest) (renewMsg, error) {
 	if n := len(m.GetCsr()); n > controlstream.MaxEnrollBytes {
 		return renewMsg{}, malformed("a csr of %d bytes", n)
 	}
-	key, err := nodecert.CheckRequest(m.GetCsr())
-	if err != nil {
+	if _, err := nodecert.CheckRequest(m.GetCsr()); err != nil {
 		return renewMsg{}, malformed("%s", err)
 	}
-	return renewMsg{csr: m.GetCsr(), key: key}, nil
+	proof, err := bySelf(m.GetProof())
+	if err != nil {
+		return renewMsg{}, err
+	}
+	return renewMsg{csr: m.GetCsr(), proof: proof}, nil
 }
 
 // maxAnswers bounds the ACKs and NACKs that wait for the session: a Node

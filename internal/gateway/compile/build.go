@@ -12,6 +12,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/brokermsg"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/registry"
@@ -41,7 +42,8 @@ func compareKeys(a, b attachKey) int {
 }
 
 // attachment is one Policy at one attachment environment that some
-// Route's effective chain runs, and what the compile built for it.
+// Route's effective chain runs, or that signs the devices of a listener in,
+// and what the compile built for it.
 type attachment struct {
 	key attachKey
 	res *hub.Resource
@@ -81,6 +83,9 @@ type attachment struct {
 	metrics       *emit.PolicyMetrics
 	// failed is the field and error of a refused build; nil when built.
 	failed *refusal
+	// late is set when the build had not ended by the time the context of the
+	// compile did.
+	late bool
 }
 
 // refusal is one compile error at a field of a resource: a finding when
@@ -103,11 +108,13 @@ type build struct {
 	opened resources
 
 	// collect fills these. uses are the Revision's CEL expressions that can
-	// run, by the resource that holds them.
-	atts      []*attachment
-	byKey     map[attachKey]*attachment
-	upstreams []string
-	uses      map[diag.ResourceID][]hub.CELUse
+	// run, by the resource that holds them, read the Upstreams that an event
+	// source reads, and readOnly those that nothing publishes to.
+	atts           []*attachment
+	byKey          map[attachKey]*attachment
+	upstreams      []string
+	read, readOnly map[string]bool
+	uses           map[diag.ResourceID][]hub.CELUse
 	// transcodings holds an entry for each Route that makes gRPC calls of its HTTP
 	// requests, by its name, and operations one for each with a fixed GraphQL operation.
 	transcodings map[string]*transcoding
@@ -145,6 +152,10 @@ type build struct {
 	// (compileModels).
 	ai *modelSet
 
+	// bodyReaders are the broker Upstreams whose messages take a text from the body of
+	// the request, by name (upstreamConfigs).
+	bodyReaders map[string]bool
+
 	// compile fills these.
 	set           *upstream.Set
 	sharers       sharers
@@ -152,6 +163,8 @@ type build struct {
 	routers       map[string]snapshot.Router
 	legChains     map[string]*snapshot.LegChain
 	listeners     []*snapshot.Listener
+	eventSources  map[string]*snapshot.EventSource
+	digests       map[string]snapshot.Digest
 	gateway       snapshot.Gateway
 	upstreamConns int
 	warnings      []Warning
@@ -189,15 +202,21 @@ func (c *Compiler) newBuild(in Input) (*build, error) {
 // collect finds what some Route reaches: the attachment of each Policy an
 // effective chain runs, client and upstream legs alike, the indexes of its
 // Semantic Cache, and the Upstreams the Routes name in upstreams, a
-// composition step, a subgraph of their supergraph or a mirror. It indexes the
-// CEL expressions of the Revision by their resource, the Routes that transcode and those
-// with a fixed GraphQL operation.
+// composition step, a subgraph of their supergraph or a mirror, with those of the event
+// sources. The Policies that sign the devices of a listener in are reached too. It
+// indexes the CEL expressions of the Revision by their resource, the Routes that
+// transcode and those with a fixed GraphQL operation.
 func (b *build) collect() {
 	b.byKey = map[attachKey]*attachment{}
 	b.uses = map[diag.ResourceID][]hub.CELUse{}
 	b.transcodings, b.operations = map[string]*transcoding{}, map[string]*operation{}
 	for _, u := range b.v.CEL {
 		b.uses[u.Resource] = append(b.uses[u.Resource], u)
+	}
+	for i := range b.gw.Spec.Listeners {
+		if e, ok := b.signInEntry(&b.gw.Spec.Listeners[i]); ok {
+			b.attach(e)
+		}
 	}
 	ups := map[string]bool{}
 	for _, rt := range b.b.Routes() {
@@ -243,6 +262,7 @@ func (b *build) collect() {
 			}
 		}
 	}
+	b.sourceUpstreams(ups)
 	for _, name := range slices.Sorted(maps.Keys(ups)) {
 		if _, ok := b.b.Upstream(name); ok {
 			b.upstreams = append(b.upstreams, name)
@@ -331,8 +351,11 @@ func readsResponseBody(r expr.Refs) bool { return r.ResponseBody }
 func readsEstimate(r expr.Refs) bool { return r.InputTokens }
 
 // shape returns what metric admission needs from the Revision: every
-// listener and Route, and only the Upstreams and Policies some Route
-// reaches, each Policy with the scopes and Phases it runs in; a Route
+// listener, those that take devices once more, every event source with the
+// protocol of its messages, and every Route, and only the
+// Upstreams that some Route or event source reaches and the Policies that some Route
+// runs or some listener signs its devices in with, each Policy with the scopes and
+// Phases it runs in; an Upstream of a message broker gets the label sets of one; a Route
 // whose chain holds a cache Policy gets the Response Cache label sets, one
 // that gates a response body for a Policy the count of buffered event
 // streams, one with GraphQL sessions those of their operations, each mirror
@@ -341,8 +364,21 @@ func readsEstimate(r expr.Refs) bool { return r.InputTokens }
 // that something calls those of the credentials that the Node fetches for it.
 func (b *build) shape() emit.Shape {
 	s := emit.Shape{Upstreams: slices.Clone(b.upstreams), AI: b.aiShape()}
+	for _, name := range b.upstreams {
+		if u, ok := b.b.Upstream(name); ok && brokermsg.IsBroker(u.Spec.Protocol) {
+			s.Brokers = append(s.Brokers, emit.BrokerShape{Upstream: name, Fetches: upstream.Fetched(u.Spec.Messaging)})
+		}
+	}
 	for _, l := range b.gw.Spec.Listeners {
 		s.Listeners = append(s.Listeners, l.Name)
+		if hub.TakesDevices(l.Protocol) {
+			s.DeviceListeners = append(s.DeviceListeners, l.Name)
+		}
+	}
+	for i := range b.gw.Spec.EventSources {
+		e := &b.gw.Spec.EventSources[i]
+		s.Listeners = append(s.Listeners, e.Name)
+		s.EventSources = append(s.EventSources, emit.EventSourceShape{Name: e.Name, Protocol: protocolLabel(b.brokersOf(e))})
 	}
 	for _, rt := range b.b.Routes() {
 		s.Routes = append(s.Routes, rt.Metadata.Name)

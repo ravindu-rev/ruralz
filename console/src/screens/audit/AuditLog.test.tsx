@@ -82,7 +82,7 @@ describe("the audit log", () => {
     const time = `${localText(at)} 3 min ago, ${utcText(at)}`;
     expect(facts).toEqual([
       ["Sequence number", "97"],
-      ["Raft index", "1097"],
+      ["Log index", "1097"],
       ["Committed", time],
       ["Recorded", time],
       ["Chain", "Sealed in a segment"],

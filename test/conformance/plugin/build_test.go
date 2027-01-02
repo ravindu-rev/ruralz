@@ -21,13 +21,16 @@ func guestNames() []string { return []string{"full", "headers", "scaffold"} }
 // rustTargets are the wasm32 targets the Rust PDK builds for.
 func rustTargets() []string { return []string{"wasm32-unknown-unknown", "wasm32v1-none"} }
 
+// root is this checkout.
+func root() string { return filepath.Join("..", "..", "..") }
+
 // typeScriptPDK is the TypeScript PDK of this checkout.
-func typeScriptPDK() string { return filepath.Join("..", "..", "..", "sdk", "typescript") }
+func typeScriptPDK() string { return filepath.Join(root(), "sdk", "typescript") }
 
 // flavor is one PDK build: a PDK on a target, with the guests it built
 // or why it could not build them.
 type flavor struct {
-	// Name is the subtest name: go, rust/<target> or typescript.
+	// Name is the subtest name: go, rust/<target>, typescript or csharp.
 	Name string
 	// WASI reports a guest whose runtime imports WASI: a TinyGo one.
 	WASI   bool
@@ -52,8 +55,8 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// buildFlavors builds the Go PDK's guests, the Rust PDK's for each target
-// and the TypeScript PDK's under dir.
+// buildFlavors builds the Go PDK's guests, the Rust PDK's for each target, the
+// TypeScript PDK's and the C# PDK's under dir.
 func buildFlavors(ctx context.Context, dir string) []*flavor {
 	out := []*flavor{buildGo(ctx, filepath.Join(dir, "go"))}
 	for _, t := range rustTargets() {
@@ -61,7 +64,7 @@ func buildFlavors(ctx context.Context, dir string) []*flavor {
 		f.guests, f.err = pluginbuild.Cargo(ctx, filepath.Join("testdata", "rust"), t, filepath.Join(dir, "rust"), guestNames()...)
 		out = append(out, f)
 	}
-	return append(out, buildTypeScript(ctx, filepath.Join(dir, "typescript")))
+	return append(out, buildTypeScript(ctx, filepath.Join(dir, "typescript")), buildCSharp(ctx, filepath.Join(dir, "csharp")))
 }
 
 // buildTypeScript builds the TypeScript PDK's guests, each with the
@@ -73,6 +76,16 @@ func buildTypeScript(ctx context.Context, dir string) *flavor {
 		pluginbuild.TypeScriptGuest{Name: "full", Capabilities: allCapabilities()},
 		pluginbuild.TypeScriptGuest{Name: "headers", Capabilities: []v1alpha1.Capability{v1alpha1.CapabilityRequestHeadersRead}},
 		pluginbuild.TypeScriptGuest{Name: "scaffold"})
+	return f
+}
+
+// buildCSharp builds the C# PDK's guests, each with the Capabilities its Plugin
+// declares: those of the Host Functions it calls, and any by which .NET's own
+// library gets the clock, random bytes and the log of the host. Beside the guests
+// of every PDK are those of the PDK's own tests (csharp_test.go).
+func buildCSharp(ctx context.Context, dir string) *flavor {
+	f := &flavor{Name: "csharp"}
+	f.guests, f.err = pluginbuild.CSharp(ctx, root(), filepath.Join("testdata", "csharp"), dir, csharpGuests()...)
 	return f
 }
 

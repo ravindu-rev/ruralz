@@ -10,6 +10,7 @@ import (
 	"errors"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
@@ -97,6 +98,7 @@ type Filter struct {
 var (
 	_ filter.Filter    = (*Filter)(nil)
 	_ filter.Closer    = (*Filter)(nil)
+	_ filter.Keeper    = (*Filter)(nil)
 	_ auth.Challenger  = (*Filter)(nil)
 	_ auth.IndexHolder = (*Filter)(nil)
 )
@@ -105,10 +107,12 @@ var (
 // continues in every other Phase. The decision follows Security and
 // identity, Figure 2:
 //
-//   - no Authorization field, or a scheme other than Basic: 401
-//     RZ-AUTH-001;
-//   - more than one Authorization line, in any case, or a Basic value that
-//     is not base64 of user-id ":" password: 401 RZ-AUTH-002;
+//   - no Authorization field and no credential of a page (auth.Read), a
+//     scheme other than Basic, or a device without a user name or a password:
+//     401 RZ-AUTH-001;
+//   - more than one Authorization line, in any case, a Basic value that is
+//     not base64 of user-id ":" password, a credential of a page that is no
+//     such pair, or a device whose user name has a colon: 401 RZ-AUTH-002;
 //   - a success cache miss the throttle refuses: 429 RZ-AUTH-007 with
 //     Retry-After, before any hash;
 //   - a wrong password, or a username no Consumer (or two) declares, after
@@ -123,35 +127,27 @@ var (
 // set: method basic, the bound Consumer, its name as principal. Every
 // Authorization line is removed from the live request headers before the
 // decision, so the password never reaches the Upstream ("Request
-// hardening").
+// hardening"). A device gets a filter.Grant for Keeps too.
 func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) filter.Result {
 	if p != phase.OnRequestHeaders {
 		return filter.Next()
 	}
-	h := x.Header()
-	value, lines := auth.Single(h, headerAuthorization)
-	auth.Strip(h, headerAuthorization)
-	switch {
-	case lines == 0:
-		return f.Deny(x, auth.CodeMissing)
-	case lines > 1:
-		return f.Deny(x, auth.CodeInvalid)
+	cred := auth.Read(x, headerAuthorization)
+	auth.Strip(x.Header(), headerAuthorization)
+	if cred.Code != "" {
+		return f.Deny(x, cred.Code)
 	}
-	token, basic := basicToken(value)
-	if !basic {
-		return f.Deny(x, auth.CodeMissing)
-	}
-	decoded, colon, ok := decodeUserPass(token)
-	if !ok {
-		return f.Deny(x, auth.CodeInvalid)
+	decoded, colon, code := userPass(cred)
+	if code != "" {
+		return f.Deny(x, code)
 	}
 	defer clear(decoded)
 	username := string(decoded[:colon])
-	cred, ambiguous := f.index.Basic(username)
+	user, ambiguous := f.index.Basic(username)
 	if ambiguous {
-		cred = nil
+		user = nil
 	}
-	o := f.throttle.authenticate(ctx, x.Stripe(), x.Source().IP, decoded, colon, cred)
+	o := f.throttle.authenticate(ctx, x.Stripe(), x.Source().IP, decoded, colon, user)
 	switch o.verdict {
 	case verdictValid:
 	case verdictThrottled:
@@ -164,7 +160,71 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 	if f.revoker.RevokedBasic(username) {
 		return f.Deny(x, auth.CodeRevoked)
 	}
-	return f.Authenticated(x, auth.NewIdentity(filter.MethodBasic, f.policy, cred.Consumer))
+	if d := cred.Connect; d != nil {
+		d.Grant = filter.Grant{Proof: proof{username: username, digest: user.Digest, consumer: user.Consumer.Name}}
+	}
+	return f.Authenticated(x, auth.NewIdentity(filter.MethodBasic, f.policy, user.Consumer))
+}
+
+// proof is what the Filter keeps of the credential of a device (filter.Grant):
+// the user name, the digest of the entry that the password was verified
+// against, which changes with its hash, and the name of its Consumer.
+type proof struct {
+	username string
+	digest   [32]byte
+	consumer string
+}
+
+// Keeps implements filter.Keeper. The credential of a device is withdrawn once
+// no Consumer or more than one declares its user name, or one does with another
+// password hash.
+func (f *Filter) Keeps(g *filter.Grant, _ time.Time) filter.Standing {
+	p, ok := g.Proof.(proof)
+	if !ok {
+		return filter.Withdrawn
+	}
+	if f.revoker.RevokedBasic(p.username) {
+		return filter.Revoked
+	}
+	user, ambiguous := f.index.Basic(p.username)
+	if ambiguous || user == nil || user.Digest != p.digest {
+		return filter.Withdrawn
+	}
+	return auth.Standing(user.Consumer, false, p.consumer)
+}
+
+// userPass returns the pair user-id ":" password that cred holds and the place
+// of its colon, or the code that refuses it: an Authorization field of another
+// scheme is RZ-AUTH-001, and what is no such pair RZ-AUTH-002. A page sends the
+// pair as it is, without the base64 of the field. A device sends both on their
+// own, and they never become another pair: no user-id has a colon (RFC 7617
+// section 2), so one that has is refused before anything is made of it. The
+// caller clears pair after use.
+func userPass(cred auth.Credential) (pair []byte, colon int, code string) {
+	ok := false
+	if d := cred.Connect; d != nil {
+		switch {
+		case d.UserName == "":
+			return nil, 0, auth.CodeMissing
+		case strings.Contains(d.UserName, ":"):
+			return nil, 0, auth.CodeInvalid
+		}
+		pair = append(append(make([]byte, 0, len(d.UserName)+1+len(d.Password)), d.UserName...), ':')
+		return append(pair, d.Password...), len(d.UserName), ""
+	}
+	if cred.Bare {
+		pair, colon, ok = split([]byte(cred.Value))
+	} else {
+		token, basic := basicToken(cred.Value)
+		if !basic {
+			return nil, 0, auth.CodeMissing
+		}
+		pair, colon, ok = decodeUserPass(token)
+	}
+	if !ok {
+		return nil, 0, auth.CodeInvalid
+	}
+	return pair, colon, ""
 }
 
 // basicToken returns the credentials of an Authorization value whose
@@ -191,8 +251,13 @@ func decodeUserPass(token string) (decoded []byte, colon int, ok bool) {
 	if err != nil {
 		return nil, 0, false
 	}
-	colon = bytes.IndexByte(b, ':')
-	if colon < 0 {
+	return split(b)
+}
+
+// split returns the pair b of a user-id and a password with the place of the colon
+// between them. It clears b, which is not ok, without one.
+func split(b []byte) (pair []byte, colon int, ok bool) {
+	if colon = bytes.IndexByte(b, ':'); colon < 0 {
 		clear(b)
 		return nil, 0, false
 	}

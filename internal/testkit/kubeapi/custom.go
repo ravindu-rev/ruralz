@@ -57,9 +57,12 @@ func RuralzKinds() []Kind {
 // apiVersion returns the kind's group and version.
 func (k Kind) apiVersion() string { return k.Group + "/" + k.Version }
 
+// definition is the name of the kind's CustomResourceDefinition.
+func (k Kind) definition() string { return k.Plural + "." + k.Group }
+
 // in names the collection of the kind's objects in a namespace, "" for the
 // cluster: one for all versions.
-func (k Kind) in(namespace string) string { return k.Plural + "." + k.Group + "/" + namespace }
+func (k Kind) in(namespace string) string { return k.definition() + "/" + namespace }
 
 // stored returns the kind in the version its objects are stored in.
 func (k Kind) stored() Kind {
@@ -433,9 +436,12 @@ func (s *Server) answerCustom(r *http.Request, req Request, c custom, body map[s
 		if err != nil {
 			return 0, nil, fail(http.StatusBadRequest, "a watch starts from the resourceVersion of a list: %v", err)
 		}
+		if err := s.cache(r.Context(), c.kind); err != nil {
+			return 0, nil, err
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.expired(from) {
+		if s.expired(c.kind, from) {
 			return 0, nil, tooOld(from)
 		}
 		return http.StatusOK, nil, nil
@@ -456,9 +462,40 @@ func (s *Server) answerCustom(r *http.Request, req Request, c custom, body map[s
 	}
 }
 
-// expired reports a resourceVersion whose next change is no longer known.
-func (s *Server) expired(from uint64) bool {
-	return len(s.changes) == maxEvents && from+1 < s.changes[0].version
+// cache has the server read every object of a kind in its version. An API server
+// tells the watches in a version from a cache of its own, which a change of the
+// definition empties, and opens none before it is full: it asks the client to
+// come again, and does not say that an object does not convert, in whichever
+// namespace. It also says when to come, for which a client waits by the real
+// clock, so this server does not. The caller does not hold mu.
+func (s *Server) cache(ctx context.Context, k Kind) error {
+	name := k.definition()
+	s.mu.Lock()
+	epoch, done := s.epochs[name], s.cached[name+"/"+k.Version]
+	var objects []map[string]any
+	for collection, all := range s.objects {
+		if !done && strings.HasPrefix(collection, k.in("")) {
+			objects = slices.AppendSeq(objects, maps.Values(all))
+		}
+	}
+	s.mu.Unlock()
+	for _, o := range objects {
+		if _, err := s.convert(ctx, k, o); err != nil {
+			return fail(http.StatusTooManyRequests, "storage is (re)initializing")
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.epochs[name] == epoch {
+		s.cached[name+"/"+k.Version] = true
+	}
+	return nil
+}
+
+// expired reports a resourceVersion of a kind whose next change is no longer
+// known.
+func (s *Server) expired(k Kind, from uint64) bool {
+	return from < s.began[k.definition()] || len(s.changes) == maxEvents && from+1 < s.changes[0].version
 }
 
 // tooOld is the answer to a watch from an expired resourceVersion.
@@ -571,7 +608,7 @@ func (s *Server) watch(w http.ResponseWriter, r *http.Request, c custom) {
 	enc := json.NewEncoder(w)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	definition := c.kind.Plural + "." + c.kind.Group
+	definition := c.kind.definition()
 	s.mu.Lock()
 	epoch := s.epochs[definition]
 	s.mu.Unlock()
@@ -581,7 +618,7 @@ func (s *Server) watch(w http.ResponseWriter, r *http.Request, c custom) {
 			s.mu.Unlock()
 			return
 		}
-		gone, changed := s.expired(from), s.changed
+		gone, changed := s.expired(c.kind, from), s.changed
 		var told []change
 		for _, e := range s.changes {
 			if e.version > from && e.collection == c.collection() {

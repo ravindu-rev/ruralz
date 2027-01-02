@@ -1,0 +1,87 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 20,
+    "column": 25,
+    "resource": {
+      "kind": "Upstream",
+      "name": "updates"
+    },
+    "path": [
+      "spec",
+      "retries",
+      "hedgeDelay"
+    ],
+    "message": "retries.hedgeDelay applies to protocol http, graphql or grpc only, and this Upstream has protocol websocket"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 51,
+    "column": 25,
+    "resource": {
+      "kind": "Upstream",
+      "name": "llm"
+    },
+    "path": [
+      "spec",
+      "retries",
+      "hedgeDelay"
+    ],
+    "message": "retries.hedgeDelay applies to protocol http, graphql or grpc only, and this Upstream has protocol ai"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 64,
+    "column": 25,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "retries",
+      "hedgeDelay"
+    ],
+    "message": "retries.hedgeDelay applies to protocol http, graphql or grpc only, and this Upstream has protocol kafka"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 77,
+    "column": 25,
+    "resource": {
+      "kind": "Upstream",
+      "name": "subjects"
+    },
+    "path": [
+      "spec",
+      "retries",
+      "hedgeDelay"
+    ],
+    "message": "retries.hedgeDelay applies to protocol http, graphql or grpc only, and this Upstream has protocol nats"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 90,
+    "column": 25,
+    "resource": {
+      "kind": "Upstream",
+      "name": "devices"
+    },
+    "path": [
+      "spec",
+      "retries",
+      "hedgeDelay"
+    ],
+    "message": "retries.hedgeDelay applies to protocol http, graphql or grpc only, and this Upstream has protocol mqtt"
+  }
+]

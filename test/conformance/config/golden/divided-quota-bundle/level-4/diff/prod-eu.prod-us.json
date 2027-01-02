@@ -1,0 +1,51 @@
+{
+  "format": "ruralz.diff.v1",
+  "from": {
+    "revision": "rev-1e01bacbcef7",
+    "digest": "sha256:1e01bacbcef703906fcbc9803290b5cd06666bdb2ec8b222c3a97e2cb2a633c2",
+    "environment": "prod-eu"
+  },
+  "to": {
+    "revision": "rev-cc4627b0d92e",
+    "bundle": "./divided-quota-bundle",
+    "digest": "sha256:cc4627b0d92ecf7e205d0a961beefcbfe843ed46527fd530267fe344e8b11a0b",
+    "environment": "prod-us"
+  },
+  "resources": [
+    {
+      "kind": "Consumer",
+      "name": "partner-acme",
+      "change": "modified",
+      "source": "consumers/partner-acme.yaml",
+      "impact": [
+        "traffic"
+      ],
+      "ops": [
+        {
+          "op": "replace",
+          "path": [
+            "spec",
+            "quotas",
+            {
+              "name": "daily-requests"
+            },
+            "limit"
+          ],
+          "from": 600000,
+          "to": 400000
+        }
+      ]
+    }
+  ],
+  "effective": [],
+  "summary": {
+    "changed": 1,
+    "added": 0,
+    "removed": 0,
+    "modified": 1,
+    "routeChainsChanged": 0,
+    "impact": [
+      "traffic"
+    ]
+  }
+}

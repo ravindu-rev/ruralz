@@ -1,0 +1,22 @@
+[
+  {
+    "code": "RZ-CFG-009",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 50,
+    "column": 18,
+    "resource": {
+      "kind": "Route",
+      "name": "refunds"
+    },
+    "path": [
+      "spec",
+      "eventSources",
+      {
+        "item": "order"
+      }
+    ],
+    "message": "Gateway event source \"order\" not found",
+    "hint": "did you mean \"orders\"?"
+  }
+]

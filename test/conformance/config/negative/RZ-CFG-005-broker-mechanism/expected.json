@@ -1,0 +1,22 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 24,
+    "column": 9,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "messaging",
+      "credentials",
+      "basic",
+      "mechanism"
+    ],
+    "message": "messaging.credentials.basic needs a mechanism with protocol kafka, whose brokers check a password by SASL",
+    "hint": "set the one that the brokers offer: plain, scram-sha-256 or scram-sha-512"
+  }
+]

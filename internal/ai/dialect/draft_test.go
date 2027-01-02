@@ -103,11 +103,11 @@ func TestDrafts(t *testing.T) {
 		want    string
 	}{
 		{openai, false, "", "Chat Completions generate, Chat Completions embed, Responses generate"},
-		{openai, true, "", "Chat Completions generate, Chat Completions embed"},
+		{openai, true, "", "Chat Completions generate, Chat Completions embed, Responses generate"},
 		{mistral, false, "", "Chat Completions generate, Chat Completions embed"},
 		{anthropic, false, "", "Anthropic Messages generate"},
 		{gemini, false, "", "Gemini generate, Gemini embed"},
-		{bedrock, false, "", "Bedrock Converse generate"},
+		{bedrock, false, "", "Bedrock Converse generate, Bedrock InvokeModel generate"},
 		{ollama, false, "", "Ollama generate, Ollama embed"},
 		{"", false, "", ""},
 
@@ -116,7 +116,7 @@ func TestDrafts(t *testing.T) {
 		{openai, false, responsesPath, "Responses generate"},
 		{openai, true, chatPath, "Chat Completions generate"},
 		{openai, true, embedPath, "Chat Completions embed"},
-		{openai, true, responsesPath, ""},
+		{openai, true, responsesPath, "Responses generate"},
 		{mistral, false, chatPath, "Chat Completions generate"},
 		{mistral, false, responsesPath, ""},
 		{anthropic, false, messagesPath, "Anthropic Messages generate"},
@@ -125,6 +125,8 @@ func TestDrafts(t *testing.T) {
 		{gemini, false, "/v1/models/a%2Fb%3AembedContent", "Gemini embed"},
 		{bedrock, false, conversePath, "Bedrock Converse generate"},
 		{bedrock, false, "/model/arn%3Aaws/converse-stream", "Bedrock Converse generate"},
+		{bedrock, false, invokePath, "Bedrock InvokeModel generate"},
+		{bedrock, false, "/model/arn%3Aaws/invoke-with-response-stream", "Bedrock InvokeModel generate"},
 		{ollama, false, ollamaPath, "Ollama generate"},
 		{ollama, false, ollamaEmbed, "Ollama embed"},
 

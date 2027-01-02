@@ -1,0 +1,74 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 39,
+    "column": 18,
+    "resource": {
+      "kind": "Route",
+      "name": "beside-text"
+    },
+    "path": [
+      "spec",
+      "match",
+      "topic"
+    ],
+    "message": "topic \"orders.v{version}\": level 2 \"v{version}\" has a brace outside a {name} or {name...} that is the whole level",
+    "hint": "a topic of protocol kafka has \".\" between its levels"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 49,
+    "column": 18,
+    "resource": {
+      "kind": "Route",
+      "name": "empty-level"
+    },
+    "path": [
+      "spec",
+      "match",
+      "topic"
+    ],
+    "message": "topic \"orders.{}\": level 2 \"{}\" is not {name} or {name...} with a name matching [A-Za-z_][A-Za-z0-9_]*",
+    "hint": "a topic of protocol kafka has \".\" between its levels"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 59,
+    "column": 18,
+    "resource": {
+      "kind": "Route",
+      "name": "name-twice"
+    },
+    "path": [
+      "spec",
+      "match",
+      "topic"
+    ],
+    "message": "topic \"{event}.{event}\" has the name \"event\" twice",
+    "hint": "a topic of protocol kafka has \".\" between its levels"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 69,
+    "column": 18,
+    "resource": {
+      "kind": "Route",
+      "name": "rest-first"
+    },
+    "path": [
+      "spec",
+      "match",
+      "topic"
+    ],
+    "message": "topic \"{event...}.created\" goes on behind {event...}, which takes every level that is left",
+    "hint": "a topic of protocol kafka has \".\" between its levels"
+  }
+]

@@ -97,6 +97,8 @@ func (r *Request) questionFields() questionFields {
 		return questionFields{idle: "requestMetadata", input: "messages system promptVariables"}
 	case APIOllama:
 		return questionFields{idle: "stream keep_alive", input: "messages"}
+	case APIInvoke:
+		return questionFields{input: "messages system"}
 	default:
 		return questionFields{}
 	}
@@ -315,7 +317,7 @@ func (r *Request) digest(q *Question, in http.Header, list []stretch) error {
 	d.text(string(r.Dialect))
 	d.text(r.API.String())
 	d.text(r.version)
-	for _, name := range questionHeader() {
+	for _, name := range r.questionHeader() {
 		for v := range fieldValues(in, name) {
 			d.text(v)
 		}
@@ -386,8 +388,16 @@ func (r *Request) digest(q *Question, in http.Header, list []stretch) error {
 
 // questionHeader returns the header fields that the provider of a native request
 // answers by (ProviderHeader).
-func questionHeader() []string {
-	return []string{"Anthropic-Version", "Anthropic-Beta", "Openai-Beta"}
+func (r *Request) questionHeader() []string {
+	names := []string{"Anthropic-Version", "Anthropic-Beta", "Openai-Beta"}
+	switch {
+	case r.API == APIInvoke:
+		return append(names, invokeSettings()...)
+	case r.guardrail.named():
+		return append(names, guardrailFields()...)
+	default:
+		return names
+	}
 }
 
 // fieldValues yields the values of a header field that takes a list of words.

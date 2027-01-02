@@ -386,7 +386,7 @@ func TestRetirementOnTheLeader(t *testing.T) {
 	ask := func(record signed.Envelope) refusal {
 		t.Helper()
 		raw := must(json.Marshal(presented{Record: record, NodeID: newNodeID(t), Source: sourceA}))(t)
-		answer := must(d.leader.s.Status()[kindRetired](t.Context(), controlstore.PeerIdentity{Role: controlstore.RoleReplica, ServerID: "replica-9"}, raw))(t)
+		answer := must(d.leader.s.Status()[kindRetired].Answer(t.Context(), controlstore.PeerIdentity{Role: controlstore.RoleReplica, ServerID: "replica-9"}, raw))(t)
 		var a refusal
 		if err := json.Unmarshal(answer, &a); err != nil {
 			t.Fatal(err)

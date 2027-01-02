@@ -524,7 +524,7 @@
       "description": "AIProviderSpec is the spec of an AIProvider.",
       "properties": {
         "allowedBetas": {
-          "description": "AllowedBetas are the beta values a client may send behind ai.surface native, in the header anthropic-beta or OpenAI-Beta or in the anthropic_beta of a Converse body; the Node removes any other. Dialects anthropic, openai and bedrock only.",
+          "description": "AllowedBetas are the beta values a client may send behind ai.surface native, in the header anthropic-beta or OpenAI-Beta or in the anthropic_beta of a Converse or InvokeModel body; the Node removes any other. Dialects anthropic, openai and bedrock only.",
           "items": {
             "type": "string"
           },
@@ -615,8 +615,12 @@
               "consumer",
               "auth",
               "now",
-              "ai"
+              "ai",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         }
       },
@@ -688,7 +692,7 @@
           }
         }
       ],
-      "description": "AISigV4 is the AWS credential source that signs the attempts of a bedrock AIProvider. Each source takes only its own fields and has the ones it requires, as config.credentials of auth.upstream-sigv4 does; any other combination is RZ-CFG-005.",
+      "description": "AISigV4 is the AWS credential source that signs the attempts of a bedrock AIProvider, or the sign-in of a Node to Amazon MSK. Each source takes only its own fields and has the ones it requires, as config.credentials of auth.upstream-sigv4 does; any other combination is RZ-CFG-005.",
       "properties": {
         "accessKeyId": {
           "description": "AccessKeyID is the access key ID of static keys; with static only, and required there.",
@@ -803,10 +807,14 @@
               "consumer",
               "auth",
               "now",
-              "ai"
+              "ai",
+              "region"
             ]
           },
-          "x-ruralz-since": 2
+          "x-ruralz-since": 2,
+          "x-ruralz-since-variables": {
+            "region": 4
+          }
         },
         "limits": {
           "description": "Limits are the budgets every request must fit, 1 to 8, in place of consumerQuota.",
@@ -885,8 +893,12 @@
               "now",
               "response",
               "upstream",
-              "duration"
+              "duration",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         }
       },
@@ -1308,7 +1320,7 @@
           }
         }
       ],
-      "description": "AuthUpstreamOAuth2Config is the config of an auth.upstream-oauth2 Policy and the oauth2 credentials of an AIProvider. The fields each grantType takes, which the type's check holds it to (RZ-CFG-005), are those its field descriptions name.",
+      "description": "AuthUpstreamOAuth2Config is the config of an auth.upstream-oauth2 Policy and the oauth2 credentials of an AIProvider, and those of a kafka Upstream have its fields too (MessagingOAuth2). The fields each grantType takes, which the type's check holds it to (RZ-CFG-005), are those its field descriptions name.",
       "properties": {
         "audience": {
           "description": "Audience requests an ID token for this audience instead of an access token for scopes; jwt-bearer, metadata-server, and token-exchange with serviceAccount.",
@@ -1541,8 +1553,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         }
       },
@@ -1888,8 +1904,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         }
       },
@@ -2337,8 +2357,12 @@
               "consumer",
               "auth",
               "now",
-              "steps"
+              "steps",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         },
         "rename": {
@@ -2380,8 +2404,12 @@
               "consumer",
               "auth",
               "now",
-              "steps"
+              "steps",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         }
       },
@@ -2647,6 +2675,162 @@
       },
       "type": "object"
     },
+    "EventPoison": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "dead-letter"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "required": [
+              "upstream"
+            ]
+          }
+        }
+      ],
+      "description": "EventPoison says what becomes of a message that can never succeed.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/EventPoisonAction",
+          "description": "Action is pause, dead-letter or skip.",
+          "x-ruralz-impact": [
+            "routing"
+          ],
+          "x-ruralz-since": 4
+        },
+        "upstream": {
+          "description": "Upstream is the metadata.name of the kafka, nats or mqtt Upstream that takes dead letters, with the reason in their headers; with action dead-letter only, and required there.",
+          "type": "string",
+          "x-ruralz-impact": [
+            "routing"
+          ],
+          "x-ruralz-ref": "Upstream",
+          "x-ruralz-since": 4
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    "EventPoisonAction": {
+      "description": "EventPoisonAction is what becomes of a message that no Route takes, that a Policy or the Upstream refuses for good, or that failed on every attempt.",
+      "enum": [
+        "pause",
+        "dead-letter",
+        "skip"
+      ],
+      "type": "string"
+    },
+    "EventSource": {
+      "additionalProperties": false,
+      "description": "EventSource reads topics of a kafka, nats or mqtt Upstream, whose addresses, TLS and credentials it uses. Each message becomes a request POST /<topic> on the Route that names the source and matches the topic, and is confirmed to the broker once that request has succeeded. The Nodes of a Cluster share the messages. A field that the protocol has no use for is RZ-CFG-005.",
+      "properties": {
+        "attempts": {
+          "default": 5,
+          "description": "Attempts is how often a message is tried before it is poison.",
+          "minimum": 1,
+          "type": "integer",
+          "x-ruralz-impact": [
+            "traffic"
+          ],
+          "x-ruralz-since": 4
+        },
+        "group": {
+          "description": "Group is what the Nodes share the messages by: a consumer group of Kafka, a durable consumer of JetStream or a shared subscription of MQTT 5.",
+          "maxLength": 255,
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-since": 4
+        },
+        "maxFetchBytes": {
+          "$ref": "#/$defs/ByteSize",
+          "default": 16777216,
+          "description": "MaxFetchBytes bounds what all records of the source take on a Node, at work and before that, as they came and decompressed; kafka only.",
+          "x-ruralz-impact": [
+            "traffic"
+          ],
+          "x-ruralz-since": 4
+        },
+        "maxInFlight": {
+          "default": 1,
+          "description": "MaxInFlight is how many messages each Node works on at a time; nats and mqtt only. Of Kafka a Node works on one message of each partition.",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer",
+          "x-ruralz-impact": [
+            "traffic"
+          ],
+          "x-ruralz-since": 4
+        },
+        "name": {
+          "description": "Name identifies the source; Routes name it in eventSources.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-since": 4
+        },
+        "onPoison": {
+          "$ref": "#/$defs/EventPoison",
+          "description": "OnPoison says what becomes of a message that can never succeed; default the action pause.",
+          "x-ruralz-impact": [
+            "routing"
+          ],
+          "x-ruralz-since": 4
+        },
+        "start": {
+          "$ref": "#/$defs/EventStart",
+          "default": "latest",
+          "description": "Start is where a group without a position begins: earliest or latest; kafka and nats only.",
+          "x-ruralz-since": 4
+        },
+        "stream": {
+          "description": "Stream is the JetStream stream that holds the subjects; nats only, and required there.",
+          "type": "string",
+          "x-ruralz-since": 4
+        },
+        "topics": {
+          "description": "Topics are the topics of Kafka, the subjects of NATS, * and > included, or the topic filters of MQTT, + and # included.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array",
+          "x-ruralz-list": {
+            "type": "set"
+          },
+          "x-ruralz-since": 4
+        },
+        "upstream": {
+          "description": "Upstream is the metadata.name of a kafka, nats or mqtt Upstream.",
+          "type": "string",
+          "x-ruralz-ref": "Upstream",
+          "x-ruralz-since": 4
+        }
+      },
+      "required": [
+        "name",
+        "upstream",
+        "topics",
+        "group"
+      ],
+      "type": "object"
+    },
+    "EventStart": {
+      "description": "EventStart is where a group without a position begins to read.",
+      "enum": [
+        "earliest",
+        "latest"
+      ],
+      "type": "string"
+    },
     "FailureMode": {
       "description": "FailureMode is what a Policy does when it cannot decide.",
       "enum": [
@@ -2748,6 +2932,22 @@
     },
     "GatewaySpec": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "required": [
+                "listeners"
+              ]
+            },
+            {
+              "required": [
+                "eventSources"
+              ]
+            }
+          ]
+        }
+      ],
       "description": "GatewaySpec is the spec of a Gateway.",
       "properties": {
         "admin": {
@@ -2757,6 +2957,21 @@
             "security"
           ]
         },
+        "eventSources": {
+          "description": "EventSources are the topics whose messages start requests, on the Routes that name the source. Planned (M4: Event ingress).",
+          "items": {
+            "$ref": "#/$defs/EventSource"
+          },
+          "type": "array",
+          "x-ruralz-impact": [
+            "routing"
+          ],
+          "x-ruralz-list": {
+            "key": "name",
+            "type": "map"
+          },
+          "x-ruralz-since": 4
+        },
         "limits": {
           "$ref": "#/$defs/Limits",
           "description": "Limits are Node-wide limits.",
@@ -2765,7 +2980,7 @@
           ]
         },
         "listeners": {
-          "description": "Listeners are the client listeners; at least one.",
+          "description": "Listeners are the client listeners. A Gateway has at least one, unless it has eventSources.",
           "items": {
             "$ref": "#/$defs/Listener"
           },
@@ -2818,9 +3033,6 @@
           }
         }
       },
-      "required": [
-        "listeners"
-      ],
       "type": "object"
     },
     "GraphQLMatch": {
@@ -2865,8 +3077,12 @@
                 "route",
                 "consumer",
                 "auth",
-                "now"
+                "now",
+                "region"
               ]
+            },
+            "x-ruralz-since-variables": {
+              "region": 4
             }
           },
           "description": "Variables maps a variable of the operation to the CEL expression that computes its value.",
@@ -3137,8 +3353,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         }
       },
@@ -3227,8 +3447,12 @@
               "auth",
               "now",
               "response",
-              "upstream"
+              "upstream",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         }
       },
@@ -3456,10 +3680,46 @@
     },
     "Listener": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "protocol": {
+                "const": "mqtt"
+              }
+            },
+            "required": [
+              "protocol"
+            ]
+          },
+          "then": {
+            "required": [
+              "mqtt"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "protocol": {
+                "const": "mqtts"
+              }
+            },
+            "required": [
+              "protocol"
+            ]
+          },
+          "then": {
+            "required": [
+              "mqtt"
+            ]
+          }
+        }
+      ],
       "description": "Listener is one client listener.",
       "properties": {
         "hostnames": {
-          "description": "Hostnames limits the listener to these host names.",
+          "description": "Hostnames limits the listener to these host names; http and https only.",
           "items": {
             "type": "string"
           },
@@ -3479,6 +3739,15 @@
           "type": "integer",
           "x-ruralz-since": 2
         },
+        "mqtt": {
+          "$ref": "#/$defs/ListenerMQTT",
+          "description": "MQTT configures an mqtt or mqtts listener, and is required there. Planned (M4: Event ingress).",
+          "x-ruralz-impact": [
+            "security",
+            "traffic"
+          ],
+          "x-ruralz-since": 4
+        },
         "name": {
           "description": "Name identifies the listener; Routes select listeners by name.",
           "type": "string"
@@ -3491,7 +3760,7 @@
         },
         "protocol": {
           "$ref": "#/$defs/ListenerProtocol",
-          "description": "Protocol is http or https."
+          "description": "Protocol is http, https, mqtt or mqtts."
         },
         "proxyProtocol": {
           "default": false,
@@ -3503,7 +3772,7 @@
         },
         "tls": {
           "$ref": "#/$defs/ListenerTLS",
-          "description": "TLS configures TLS termination; required for https.",
+          "description": "TLS configures TLS termination; required for https and mqtts.",
           "x-ruralz-impact": [
             "security"
           ]
@@ -3516,13 +3785,68 @@
       ],
       "type": "object"
     },
+    "ListenerMQTT": {
+      "additionalProperties": false,
+      "description": "ListenerMQTT configures the connections of an mqtt or mqtts listener. Clients publish, and each message is a request on the match.topic Route that takes its topic; the Node refuses subscriptions and keeps no message and no session.",
+      "properties": {
+        "authentication": {
+          "description": "Authentication names the Policy that decides on a connection: auth.jwt and auth.api-key read their credential from its password, auth.basic reads user name and password, and auth.mtls the client certificate of an mqtts listener. The requests of the connection have the Consumer it finds.",
+          "type": "string",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-ref": "Policy",
+          "x-ruralz-since": 4
+        },
+        "maxConnections": {
+          "default": 10000,
+          "description": "MaxConnections bounds the connections of the listener on each Node; one past it is closed.",
+          "minimum": 1,
+          "type": "integer",
+          "x-ruralz-impact": [
+            "traffic"
+          ],
+          "x-ruralz-since": 4
+        },
+        "maxKeepAlive": {
+          "$ref": "#/$defs/Duration",
+          "default": "30m0s",
+          "description": "MaxKeepAlive is the longest keep alive of a client, at most 65,535 s: one that asks for more, or for none, is held to it. A connection is closed once it was silent for one and a half times its keep alive.",
+          "x-ruralz-impact": [
+            "traffic"
+          ],
+          "x-ruralz-since": 4
+        },
+        "receiveMaximum": {
+          "default": 16,
+          "description": "ReceiveMaximum is how many messages of QoS 1 a connection may have waiting for their acknowledgment.",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer",
+          "x-ruralz-impact": [
+            "traffic"
+          ],
+          "x-ruralz-since": 4
+        }
+      },
+      "required": [
+        "authentication"
+      ],
+      "type": "object"
+    },
     "ListenerProtocol": {
       "description": "ListenerProtocol is the protocol a Gateway listener terminates.",
       "enum": [
         "http",
-        "https"
+        "https",
+        "mqtt",
+        "mqtts"
       ],
-      "type": "string"
+      "type": "string",
+      "x-ruralz-since-values": {
+        "mqtt": 4,
+        "mqtts": 4
+      }
     },
     "ListenerTLS": {
       "additionalProperties": false,
@@ -3587,8 +3911,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         }
       },
@@ -3722,10 +4050,67 @@
     },
     "Messaging": {
       "additionalProperties": false,
-      "description": "Messaging configures kafka, nats and mqtt Upstreams. Planned (M4).",
+      "allOf": [
+        {
+          "not": {
+            "required": [
+              "topic",
+              "topicExpression"
+            ]
+          }
+        }
+      ],
+      "description": "Messaging configures a kafka, nats or mqtt Upstream. A Route that publishes to one needs topic or topicExpression, and a field that the protocol has no use for is RZ-CFG-005. Its expressions read the request as the Policies of the Upstream left it, with the JSON of its body as request.body, such as string(request.body.orderId).",
       "properties": {
+        "acks": {
+          "$ref": "#/$defs/MessagingAcks",
+          "default": "all",
+          "description": "Acks is what a broker confirms before the client gets its answer: all, leader or none.",
+          "x-ruralz-impact": [
+            "traffic"
+          ],
+          "x-ruralz-since": 4
+        },
+        "compression": {
+          "$ref": "#/$defs/MessagingCompression",
+          "default": "none",
+          "description": "Compression is the codec of record batches: none, gzip, snappy, lz4 or zstd; kafka only.",
+          "x-ruralz-impact": [
+            "traffic"
+          ],
+          "x-ruralz-since": 4
+        },
+        "credentials": {
+          "$ref": "#/$defs/MessagingCredentials",
+          "description": "Credentials sign a Node in to the brokers; without them a Node has no more than the client certificate of tls.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-since": 4
+        },
+        "headers": {
+          "additionalProperties": {
+            "minLength": 1,
+            "type": "string",
+            "x-ruralz-cel": {
+              "result": "string",
+              "variables": [
+                "request",
+                "source",
+                "route",
+                "consumer",
+                "auth",
+                "now",
+                "region"
+              ]
+            }
+          },
+          "description": "Headers maps the name of a message header to the CEL expression that computes its value, at most 64: record headers of Kafka, message headers of NATS and user properties of MQTT 5, beside the trace context, which the Node writes.",
+          "type": "object",
+          "x-ruralz-since": 4
+        },
         "key": {
-          "description": "Key computes the message key.",
+          "description": "Key computes the record key, and an empty result gives a record without one; kafka only.",
           "minLength": 1,
           "type": "string",
           "x-ruralz-cel": {
@@ -3736,16 +4121,449 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         },
+        "maxValueBytes": {
+          "$ref": "#/$defs/ByteSize",
+          "default": 1048576,
+          "description": "MaxValueBytes bounds the value of a message; a larger request body is 413 RZ-RT-003. The broker has a limit of its own.",
+          "x-ruralz-impact": [
+            "traffic"
+          ],
+          "x-ruralz-since": 4
+        },
+        "messageId": {
+          "description": "MessageID computes the ID by which a consumer knows a message that came twice; without it, or where its result is empty, the trace ID and the span ID of the request joined with a hyphen. Every attempt of one request has the same: the header Nats-Msg-Id of NATS, by which a stream drops the second one itself, the header ruralz-message-id of Kafka and the user property ruralz-message-id of MQTT 5.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-cel": {
+            "result": "string",
+            "variables": [
+              "request",
+              "source",
+              "route",
+              "consumer",
+              "auth",
+              "now",
+              "region"
+            ]
+          },
+          "x-ruralz-since": 4
+        },
+        "partitioner": {
+          "$ref": "#/$defs/MessagingPartitioner",
+          "default": "key-hash",
+          "description": "Partitioner spreads records over the partitions of a topic: key-hash or round-robin; kafka only.",
+          "x-ruralz-impact": [
+            "traffic"
+          ],
+          "x-ruralz-since": 4
+        },
+        "retain": {
+          "default": false,
+          "description": "Retain asks the broker to keep the message for clients that subscribe later; mqtt only.",
+          "type": "boolean",
+          "x-ruralz-since": 4
+        },
+        "stream": {
+          "description": "Stream is the JetStream stream that takes the subject: a publish that another stream would store, or none, is refused; nats only.",
+          "type": "string",
+          "x-ruralz-impact": [
+            "routing"
+          ],
+          "x-ruralz-since": 4
+        },
         "topic": {
-          "description": "Topic is the topic or subject.",
+          "description": "Topic is the topic of Kafka or MQTT, or the subject of NATS, that every message goes to.",
           "type": "string"
+        },
+        "topicExpression": {
+          "description": "TopicExpression computes the topic or subject of each message instead. A result that is empty, begins with $, or holds a wildcard or another character that the protocol does not allow answers 502.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-cel": {
+            "result": "string",
+            "variables": [
+              "request",
+              "source",
+              "route",
+              "consumer",
+              "auth",
+              "now",
+              "region"
+            ]
+          },
+          "x-ruralz-impact": [
+            "routing"
+          ],
+          "x-ruralz-since": 4
         }
       },
       "type": "object"
+    },
+    "MessagingAcks": {
+      "description": "MessagingAcks is what a broker confirms before a publish counts as done.",
+      "enum": [
+        "all",
+        "leader",
+        "none"
+      ],
+      "type": "string"
+    },
+    "MessagingBasicCredentials": {
+      "additionalProperties": false,
+      "description": "MessagingBasicCredentials are a user name and a password.",
+      "properties": {
+        "mechanism": {
+          "$ref": "#/$defs/MessagingMechanism",
+          "description": "Mechanism is the SASL mechanism of the brokers: plain, scram-sha-256 or scram-sha-512; kafka only, and required there.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-since": 4
+        },
+        "password": {
+          "$ref": "#/$defs/SecretValue",
+          "description": "Password is the password.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-secret": true,
+          "x-ruralz-since": 4
+        },
+        "username": {
+          "description": "Username is the user name.",
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-since": 4
+        }
+      },
+      "required": [
+        "username",
+        "password"
+      ],
+      "type": "object"
+    },
+    "MessagingCompression": {
+      "description": "MessagingCompression is the codec of the record batches of a kafka Upstream.",
+      "enum": [
+        "none",
+        "gzip",
+        "snappy",
+        "lz4",
+        "zstd"
+      ],
+      "type": "string"
+    },
+    "MessagingCredentials": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "required": [
+                "basic"
+              ]
+            },
+            {
+              "required": [
+                "oauth2"
+              ]
+            },
+            {
+              "required": [
+                "sigv4"
+              ]
+            },
+            {
+              "required": [
+                "token"
+              ]
+            },
+            {
+              "required": [
+                "nkey"
+              ]
+            },
+            {
+              "required": [
+                "jwt"
+              ]
+            }
+          ]
+        }
+      ],
+      "description": "MessagingCredentials sign a Node in to the brokers of an Upstream in exactly one way. Beside a cleartext connection they are RZ-CFG-037 unless every Endpoint is on the loopback interface.",
+      "properties": {
+        "basic": {
+          "$ref": "#/$defs/MessagingBasicCredentials",
+          "description": "Basic signs in with a user name and a password: SASL of Kafka, a user of NATS or the CONNECT packet of MQTT.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-since": 4
+        },
+        "jwt": {
+          "$ref": "#/$defs/SecretValue",
+          "description": "JWT is a NATS credentials file: the JWT of a user with the seed of its NKey, which never leaves the Node; nats only.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-secret": true,
+          "x-ruralz-since": 4
+        },
+        "nkey": {
+          "$ref": "#/$defs/SecretValue",
+          "description": "NKey is the seed of a NATS NKey, which signs the server's challenge and never leaves the Node; nats only.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-secret": true,
+          "x-ruralz-since": 4
+        },
+        "oauth2": {
+          "$ref": "#/$defs/MessagingOAuth2",
+          "description": "OAuth2 signs in with an access token by SASL OAUTHBEARER, obtained under the config fields and rules of auth.upstream-oauth2; kafka only.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-since": 4
+        },
+        "sigv4": {
+          "$ref": "#/$defs/AISigV4",
+          "description": "SigV4 signs in to Amazon MSK by SASL AWS_MSK_IAM; kafka only.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-since": 4
+        },
+        "token": {
+          "$ref": "#/$defs/SecretValue",
+          "description": "Token is the token of a NATS server; nats only.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-secret": true,
+          "x-ruralz-since": 4
+        }
+      },
+      "type": "object"
+    },
+    "MessagingMechanism": {
+      "description": "MessagingMechanism is the SASL mechanism by which a Kafka broker checks a password.",
+      "enum": [
+        "plain",
+        "scram-sha-256",
+        "scram-sha-512"
+      ],
+      "type": "string"
+    },
+    "MessagingOAuth2": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "grantType": {
+                "const": "jwt-bearer"
+              }
+            },
+            "required": [
+              "grantType"
+            ]
+          },
+          "then": {
+            "required": [
+              "tokenUrl"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "grantType": {
+                "const": "jwt-bearer"
+              }
+            },
+            "required": [
+              "grantType"
+            ]
+          },
+          "then": {
+            "required": [
+              "serviceAccountKey"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "grantType": {
+                "const": "token-exchange"
+              }
+            },
+            "required": [
+              "grantType"
+            ]
+          },
+          "then": {
+            "required": [
+              "tokenUrl"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "grantType": {
+                "const": "token-exchange"
+              }
+            },
+            "required": [
+              "grantType"
+            ]
+          },
+          "then": {
+            "required": [
+              "subjectToken"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "grantType": {
+                "const": "token-exchange"
+              }
+            },
+            "required": [
+              "grantType"
+            ]
+          },
+          "then": {
+            "required": [
+              "workloadIdentityProvider"
+            ]
+          }
+        }
+      ],
+      "description": "MessagingOAuth2 signs a Node in to Kafka brokers with an access token, which it obtains under the config fields and rules of auth.upstream-oauth2.",
+      "properties": {
+        "audience": {
+          "description": "Audience requests an ID token for this audience instead of an access token for scopes; jwt-bearer, metadata-server, and token-exchange with serviceAccount.",
+          "type": "string",
+          "x-ruralz-since": 1
+        },
+        "clientId": {
+          "description": "ClientID is the OAuth2 client identifier; client-credentials only, and required there.",
+          "type": "string"
+        },
+        "clientSecret": {
+          "$ref": "#/$defs/SecretValue",
+          "description": "ClientSecret is the OAuth2 client secret; client-credentials only, and required there.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-secret": true
+        },
+        "extensions": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Extensions are the SASL extensions (RFC 7628) that go to the brokers beside the token at each sign-in, such as logicalCluster and identityPoolId, which Confluent Cloud reads: at most 16. A name is letters of the alphabet and not auth, and a value is 1 to 1024 bytes of printable ASCII, tab, CR and LF. They are no secrets and take no secretRef.",
+          "type": "object",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-since": 4
+        },
+        "grantType": {
+          "$ref": "#/$defs/OAuth2GrantType",
+          "default": "client-credentials",
+          "description": "GrantType is how the token is obtained: client-credentials, jwt-bearer, metadata-server or token-exchange.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-since": 1
+        },
+        "scopes": {
+          "description": "Scopes are the requested scopes of an access token; not with audience.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-ruralz-list": {
+            "type": "set"
+          }
+        },
+        "serviceAccount": {
+          "description": "ServiceAccount is the email of the service account token-exchange impersonates for its access token, or for an ID token; token-exchange only.",
+          "type": "string",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-since": 1
+        },
+        "serviceAccountKey": {
+          "$ref": "#/$defs/SecretValue",
+          "description": "ServiceAccountKey is a service-account JSON key, which signs the jwt-bearer assertion and never leaves the Node; jwt-bearer only, and required there.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-secret": true,
+          "x-ruralz-since": 1
+        },
+        "subjectToken": {
+          "$ref": "#/$defs/SecretValue",
+          "description": "SubjectToken is the token token-exchange exchanges, such as a projected Kubernetes service account token, sent only to the origin of tokenUrl; token-exchange only, and required there.",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-secret": true,
+          "x-ruralz-since": 1
+        },
+        "subjectTokenType": {
+          "default": "urn:ietf:params:oauth:token-type:jwt",
+          "description": "SubjectTokenType is the RFC 8693 type of subjectToken; token-exchange only.",
+          "type": "string",
+          "x-ruralz-since": 1
+        },
+        "timeout": {
+          "$ref": "#/$defs/Duration",
+          "default": "2s",
+          "description": "Timeout bounds a token fetch."
+        },
+        "tokenUrl": {
+          "description": "TokenURL is the token endpoint and the only destination of clientSecret and subjectToken; it MUST be https (RZ-CFG-037). Required by every grantType but metadata-server, which takes none.",
+          "type": "string",
+          "x-ruralz-impact": [
+            "security"
+          ]
+        },
+        "workloadIdentityProvider": {
+          "description": "WorkloadIdentityProvider is the full resource name of the workload identity provider, sent as the exchange's audience; token-exchange only, and required there.",
+          "type": "string",
+          "x-ruralz-impact": [
+            "security"
+          ],
+          "x-ruralz-since": 1
+        }
+      },
+      "type": "object"
+    },
+    "MessagingPartitioner": {
+      "description": "MessagingPartitioner is how a kafka Upstream spreads records over the partitions of a topic.",
+      "enum": [
+        "key-hash",
+        "round-robin"
+      ],
+      "type": "string"
     },
     "ModelPrice": {
       "additionalProperties": false,
@@ -4097,9 +4915,13 @@
     "PluginABI": {
       "description": "PluginABI names a Plugin ABI.",
       "enum": [
-        "ruralz.plugin.v1"
+        "ruralz.plugin.v1",
+        "proxy-wasm"
       ],
-      "type": "string"
+      "type": "string",
+      "x-ruralz-since-values": {
+        "proxy-wasm": 4
+      }
     },
     "PluginConfig": {
       "description": "PluginConfig is the config of a plugin Policy: whatever the Plugin's configSchema defines, checked against it at validation.",
@@ -4170,6 +4992,13 @@
           "x-ruralz-list": {
             "type": "set"
           }
+        },
+        "rootId": {
+          "description": "RootID is the root ID of a filter of the proxy-wasm ABI, which the filter reads as the property plugin_root_id: a module with several root contexts picks one by it. It has 1 to 256 bytes of UTF-8 without control characters, and is set beside abi proxy-wasm only; without it the root ID is empty.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-since": 4
         }
       },
       "required": [
@@ -4787,8 +5616,12 @@
               "auth",
               "now",
               "response",
-              "ai"
+              "ai",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         }
       },
@@ -4828,7 +5661,12 @@
         "ai.mcp",
         "plugin"
       ],
-      "type": "string"
+      "type": "string",
+      "x-ruralz-since-values": {
+        "ai.mcp": 2,
+        "auth.jwt-sign": 1,
+        "validation.graphql": 2
+      }
     },
     "Pricing": {
       "additionalProperties": false,
@@ -5101,8 +5939,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         },
         "key": {
@@ -5118,8 +5960,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         }
       },
@@ -5135,7 +5981,10 @@
         "tokens",
         "currency"
       ],
-      "type": "string"
+      "type": "string",
+      "x-ruralz-since-values": {
+        "currency": 2
+      }
     },
     "RateLimit": {
       "additionalProperties": false,
@@ -5168,8 +6017,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         },
         "window": {
@@ -5200,8 +6053,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         },
         "key": {
@@ -5216,8 +6073,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         },
         "limits": {
@@ -5315,12 +6176,27 @@
           "minimum": 0,
           "type": "integer"
         },
+        "backoff": {
+          "$ref": "#/$defs/RetryBackoff",
+          "description": "Backoff bounds the wait before each retry, a random time up to its bound.",
+          "x-ruralz-since": 4
+        },
+        "budget": {
+          "$ref": "#/$defs/RetryBudget",
+          "description": "Budget bounds the retries and hedges in flight to the Upstream on each Node.",
+          "x-ruralz-since": 4
+        },
+        "hedgeDelay": {
+          "$ref": "#/$defs/Duration",
+          "description": "HedgeDelay is how long the first attempt may go without response headers before the Node sends the request to another Endpoint too and takes the answer that comes first; unset, it never does. Only for requests that may be sent twice: http, queries of graphql and the grpc methods whose descriptors call them idempotent.",
+          "x-ruralz-since": 4
+        },
         "perTryTimeout": {
           "$ref": "#/$defs/Duration",
           "description": "PerTryTimeout is the deadline of each attempt; default the leg time left divided by the retries left plus one."
         },
         "retryOn": {
-          "description": "RetryOn decides whether an attempt is retried; default a method-dependent rule over connect and reset errors and status 503.",
+          "description": "RetryOn decides whether an attempt is retried; default a method-dependent rule over connect and reset errors and status 503, under which a GraphQL query and a unary call to a grpc method that the descriptors call idempotent count as a GET.",
           "minLength": 1,
           "type": "string",
           "x-ruralz-cel": {
@@ -5333,6 +6209,47 @@
               "upstream"
             ]
           }
+        }
+      },
+      "type": "object"
+    },
+    "RetryBackoff": {
+      "additionalProperties": false,
+      "description": "RetryBackoff bounds the wait before a retry: base before the first one, twice as much before each further one, and never more than max.",
+      "properties": {
+        "base": {
+          "$ref": "#/$defs/Duration",
+          "default": "25ms",
+          "description": "Base is the bound of the wait before the first retry.",
+          "x-ruralz-since": 4
+        },
+        "max": {
+          "$ref": "#/$defs/Duration",
+          "default": "250ms",
+          "description": "Max is the bound that no wait passes.",
+          "x-ruralz-since": 4
+        }
+      },
+      "type": "object"
+    },
+    "RetryBudget": {
+      "additionalProperties": false,
+      "description": "RetryBudget bounds the retries and hedges that the requests of one Node may have in flight to an Upstream, waits included.",
+      "properties": {
+        "min": {
+          "default": 3,
+          "description": "Min is how many are always allowed, whatever the share.",
+          "minimum": 0,
+          "type": "integer",
+          "x-ruralz-since": 4
+        },
+        "percent": {
+          "default": 20,
+          "description": "Percent is their share of the first attempts in flight.",
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer",
+          "x-ruralz-since": 4
         }
       },
       "type": "object"
@@ -5498,7 +6415,7 @@
           "description": "Path matches the request path."
         },
         "topic": {
-          "description": "Topic matches an event topic. Planned (M4); its ingress declaration is OQ-configuration-model-11.",
+          "description": "Topic matches the topic or subject of a message, level by level: a level is a text or {name}, which takes any one level, and the last may be {name...}, which takes the rest. Captures reach CEL as request.pathParams. Planned (M4: Event ingress).",
           "type": "string"
         },
         "when": {
@@ -5510,8 +6427,12 @@
             "variables": [
               "request",
               "source",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         }
       },
@@ -5619,10 +6540,14 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
           },
-          "x-ruralz-since": 1
+          "x-ruralz-since": 1,
+          "x-ruralz-since-variables": {
+            "region": 4
+          }
         },
         "path": {
           "description": "Path replaces the request's path: it starts with /, holds no ? or #, and passes the hardening of the client path with no . or .. segment.",
@@ -5693,6 +6618,20 @@
             "routing"
           ]
         },
+        "eventSources": {
+          "description": "EventSources names the event sources of the Gateway whose messages the Route takes, by the topic in match; beside match.topic only. A match.topic Route without it takes the messages of mqtt and mqtts listeners. Planned (M4: Event ingress).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-ruralz-impact": [
+            "routing"
+          ],
+          "x-ruralz-list": {
+            "type": "set"
+          },
+          "x-ruralz-since": 4
+        },
         "excludePolicies": {
           "description": "ExcludePolicies removes inherited Gateway Policies.",
           "items": {
@@ -5713,7 +6652,7 @@
           "x-ruralz-since": 2
         },
         "listeners": {
-          "description": "Listeners names Gateway listeners; default all.",
+          "description": "Listeners names Gateway listeners; default all that the match fits.",
           "items": {
             "type": "string"
           },
@@ -5730,7 +6669,7 @@
           ]
         },
         "mirrors": {
-          "description": "Mirrors send a copy of a sampled share of the requests to other Upstreams and discard their responses; valid only beside upstreams, to Upstreams of the same protocol, and never on a Route to ai or websocket Upstreams (RZ-CFG-005).",
+          "description": "Mirrors send a copy of a sampled share of the requests to other Upstreams and discard their responses; valid only beside upstreams, to Upstreams of the same protocol, and only on a Route to http, grpc or graphql Upstreams (RZ-CFG-005).",
           "items": {
             "$ref": "#/$defs/RouteMirror"
           },
@@ -6364,8 +7303,12 @@
               "consumer",
               "auth",
               "now",
-              "upstream"
+              "upstream",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         },
         "contentType": {
@@ -6503,8 +7446,12 @@
               "consumer",
               "auth",
               "now",
-              "upstream"
+              "upstream",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         }
       },
@@ -6552,8 +7499,12 @@
               "auth",
               "now",
               "response",
-              "upstream"
+              "upstream",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         },
         "contentType": {
@@ -6639,8 +7590,12 @@
               "auth",
               "now",
               "response",
-              "upstream"
+              "upstream",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         }
       },
@@ -6852,7 +7807,7 @@
         },
         "messaging": {
           "$ref": "#/$defs/Messaging",
-          "description": "Messaging applies to kafka, nats and mqtt only. Planned (M4)."
+          "description": "Messaging says what a request becomes as a message of a kafka, nats or mqtt Upstream, and how a Node signs in to its brokers."
         },
         "policies": {
           "description": "Policies attaches upstream-leg Policies in authored order.",

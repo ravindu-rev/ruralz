@@ -110,9 +110,21 @@ type serviceNode struct {
 
 func newServiceNode(t *testing.T, api *fakeSlices) *serviceNode {
 	t.Helper()
-	n := &serviceNode{t: t, clk: &clocktest.Held{Fake: clocktest.New(epoch())}, api: api, status: &fakeStatus{}}
-	n.hub = NewServices(ServicesOptions{Slices: api, Clock: n.clk, Rand: newRand(1)})
+	n := newServiceNodeOn(t, api, nil)
 	n.background(n.hub.Run)
+	return n
+}
+
+// newServiceNodeOn returns a serviceNode whose Services have the options that mod
+// makes, and do not run yet.
+func newServiceNodeOn(t *testing.T, api *fakeSlices, mod func(*ServicesOptions)) *serviceNode {
+	t.Helper()
+	n := &serviceNode{t: t, clk: &clocktest.Held{Fake: clocktest.New(epoch())}, api: api, status: &fakeStatus{}}
+	o := ServicesOptions{Slices: api, Clock: n.clk, Rand: newRand(1)}
+	if mod != nil {
+		mod(&o)
+	}
+	n.hub = NewServices(o)
 	return n
 }
 

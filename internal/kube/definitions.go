@@ -232,18 +232,15 @@ func definitionOf(u *unstructured.Unstructured) (Definition, error) {
 }
 
 // Reads reports whether the API server has an object of res in namespace, or
-// in the cluster with "": it reads one in the version of res, which takes a
-// conversion where another version is stored.
-func (o *Objects) Reads(ctx context.Context, res Resource, namespace string) (bool, error) {
+// in the cluster with "": it reads one in version, which takes a conversion
+// where the object is stored in another one. An error is ErrFailed unless the
+// API server refused the request or was not reached.
+func (o *Objects) Reads(ctx context.Context, res Resource, version, namespace string) (bool, error) {
 	rctx, cancel := o.c.withTimeout(ctx)
 	defer cancel()
-	l, err := o.of(res, namespace).List(rctx, metav1.ListOptions{Limit: 1})
+	l, err := o.of(res, version, namespace).List(rctx, metav1.ListOptions{Limit: 1})
 	if err != nil {
-		what := res.in(namespace) + " in " + res.Group + "/" + res.Version
-		if text := conversionFailure(err); text != "" {
-			return false, fmt.Errorf("the API server does not read %s: %s", what, text)
-		}
-		return false, describe("read", what, "list on "+res.String(), cause(rctx, err))
+		return false, objectsFailure("read", res.in(namespace)+" in "+res.Group+"/"+version, "list on "+res.String(), cause(rctx, err))
 	}
 	return len(l.Items) > 0, nil
 }
@@ -254,12 +251,17 @@ const maxFailure = 1024
 // conversionFailure returns the API server's text about a conversion webhook
 // that failed, "" for any other error. Only the API server knows why it does
 // not reach the webhook, and the text holds nothing of an object but its name.
+// A watch puts words of its own before it.
 func conversionFailure(err error) string {
 	var st apierrors.APIStatus
-	if !errors.As(err, &st) || !strings.HasPrefix(st.Status().Message, "conversion webhook for ") {
+	if !errors.As(err, &st) {
 		return ""
 	}
-	text := st.Status().Message
+	at := strings.Index(st.Status().Message, "conversion webhook for ")
+	if at < 0 {
+		return ""
+	}
+	text := st.Status().Message[at:]
 	if len(text) > maxFailure {
 		text = strings.ToValidUTF8(text[:maxFailure], "")
 	}

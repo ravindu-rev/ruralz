@@ -19,6 +19,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/grpc/transport"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -83,24 +84,21 @@ func (v *served) stream(ctx context.Context) {
 }
 
 // run serves the call from its first message on. When it returns, nothing uses the
-// stream any more.
+// stream any more, also when it does so with a panic.
 func (s *streamed) run(ctx, life context.Context) {
 	done := s.reading(life)
+	var pumped chan struct{}
+	defer func() { s.close(done, pumped) }()
 	if s.r.ProtoMajor < 2 {
 		// Over HTTP/1.x a request ends before its response begins.
 		if err := s.readFirst(life); err != nil {
 			s.stopped(ctx, why(life, err))
-			s.close(done, nil)
 			return
 		}
 	}
-	pumped := make(chan struct{})
-	go func() {
-		defer close(pumped)
-		s.pump(ctx, life)
-	}()
+	pumped = make(chan struct{})
+	go s.pump(ctx, life, pumped)
 	s.exchange(ctx, life)
-	s.close(done, pumped)
 }
 
 // close ends what the call still does once its client has an answer or is gone:
@@ -196,15 +194,15 @@ func tooLarge(err error) error {
 }
 
 // pump passes the messages of the client through their Policies to the Upstream,
-// each before it reads the next. What keeps it from going on ends the stream, for
-// the goroutine of the request to say so, and a panic does too.
-func (s *streamed) pump(ctx, life context.Context) {
-	defer func() {
-		if v := recover(); v != nil {
-			s.s.lib.logPanic(ctx, v)
-			s.stop(errcode.Wrap(codeFault, errPanic))
-		}
-	}()
+// each before it reads the next, and closes pumped at its end. What keeps it from
+// going on ends the stream, for the goroutine of the request to say so, and a panic
+// does too.
+func (s *streamed) pump(ctx, life context.Context, pumped chan<- struct{}) {
+	defer close(pumped)
+	defer goroutine.Catch(func(f goroutine.Fault) {
+		s.stop(errcode.Wrap(codeFault, errPanic))
+		s.s.lib.logPanic(ctx, f)
+	})
 	h := s.chunks.Half(stream.ToUpstream)
 	for {
 		msg, err := s.next(life)

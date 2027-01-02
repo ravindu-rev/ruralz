@@ -5,11 +5,12 @@
 // the PR pipeline's ci job runs, over the packages each binary links, per
 // shipped platform (`go list -deps -test=false` with CGO_ENABLED=0), the
 // same gates over the Go PDK, and the non-Go license gate over the crates a
-// Rust PDK ships, the engine an npm PDK ships and the npm packages Ruralz
-// Console ships, as docs/engineering/01-tech-stack-and-libraries.md fixes:
+// Rust PDK ships, the engine an npm PDK ships, what a Plugin built with a
+// NuGet PDK links and the npm packages Ruralz Console ships, as
+// docs/engineering/01-tech-stack-and-libraries.md fixes:
 //
 //		depgate [-C DIR] [-notices DIR] [-pnpm FILE]
-//		depgate [-C DIR] [-notices DIR | -check DIR] -gomod DIR | -cargo FILE [-npm DIR]
+//		depgate [-C DIR] [-notices DIR | -check DIR] -gomod DIR | -cargo FILE [-npm DIR] | -nuget DIR
 //
 //	  - G2 license gate: Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause or ISC;
 //	    MPL-2.0 only for the named modules; EDL-1.0 where elected. A linked
@@ -18,12 +19,13 @@
 //	  - G3 crypto denylist: golang.org/x/crypto only on the delegation
 //	    allowlist, and no other non-standard package with "crypto" in its
 //	    path unless it has an exception row;
-//	  - the ruralzd Raft denylist (P2: the gateway never links Raft);
+//	  - the ruralzd Raft and pgx denylist (P2: the gateway never links the
+//	    Control Store);
 //	  - the ruralz jwx denylist: the offline Policy checks every binary
 //	    links import no module the CLI does not link, so the CLI links no
 //	    JOSE;
-//	  - the Raft, jwx and AWS SDK denylists of ruralz-control-kube, the Helm
-//	    chart's helper, which opens no Control Store and runs neither a
+//	  - the Raft, pgx, jwx and AWS SDK denylists of ruralz-control-kube, the
+//	    Helm chart's helper, which opens no Control Store and runs neither a
 //	    Filter nor a signer;
 //	  - the MaxMind DB reader denylist of every binary but ruralzd, whose
 //	    authz.geoip Filter alone uses github.com/oschwald/maxminddb-golang;
@@ -45,10 +47,10 @@
 //
 // -gomod DIR gates a Go PDK instead of the binaries: the module in DIR,
 // over the packages it links for wasip1/wasm, a Plugin's platform. A PDK's
-// package, be it a Go module, a Rust crate or an npm package, carries NOTICE
-// and THIRD_PARTY_LICENSES of its own: -notices DIR writes them into DIR,
-// which must be absent or empty, and -check DIR compares the ones committed in
-// the package's directory DIR with them.
+// package, be it a Go module, a Rust crate, an npm package or a NuGet package,
+// carries NOTICE and THIRD_PARTY_LICENSES of its own: -notices DIR writes them
+// into DIR, which must be absent or empty, and -check DIR compares the ones
+// committed in the package's directory DIR with them.
 //
 // The non-Go license gate (ADR-0002) reads recorded output, from a file
 // or, for "-", standard input, and never runs cargo or pnpm. It applies G2
@@ -70,6 +72,11 @@
 //     whose engine the crates build: besides the crates and what they bring, the
 //     libraries of the pinned Rust toolchain, reviewed per version, and a
 //     package.json that depends on no other package.
+//   - -nuget DIR gates the C# PDK, the NuGet package whose files DIR holds. A
+//     package declares one license for all that it brings, so the gate reads no
+//     manifest of others: the package depends on the exact version of its
+//     compiler alone, and what that version and the pinned WASI SDK link into a
+//     Plugin has a review per version.
 //   - -pnpm FILE reads Ruralz Console's `pnpm licenses list --prod --json`
 //     output and gates the packages it reports besides the Go binaries;
 //     ruralz-control, which embeds the Console, lists them in its notices.
@@ -101,9 +108,10 @@ func runMain(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	var o options
 	fs.StringVar(&o.dir, "C", ".", "module root")
 	fs.StringVar(&o.notices, "notices", "", "write each artifact's THIRD_PARTY_LICENSES and NOTICE under this directory once the gates pass")
-	fs.StringVar(&o.check, "check", "", "compare the THIRD_PARTY_LICENSES and NOTICE committed in this package directory of a PDK with what -notices would write; with -gomod or -cargo")
+	fs.StringVar(&o.check, "check", "", "compare the THIRD_PARTY_LICENSES and NOTICE committed in this package directory of a PDK with what -notices would write; with -gomod, -cargo or -nuget")
 	fs.StringVar(&o.npm, "npm", "", "with -cargo: the crates build the engine that the npm package in this directory ships; gate and title that package")
 	fs.StringVar(&o.gomod, "gomod", "", "gate the modules a Go PDK links, the module in this directory, instead of the Go binaries")
+	fs.StringVar(&o.nuget, "nuget", "", "gate what a Plugin links that the C# PDK builds, the NuGet package in this directory, instead of the Go binaries")
 	fs.StringVar(&o.cargo, "cargo", "", "gate the crates a Rust PDK ships, from this file of `cargo metadata --format-version 1` output (- for standard input), instead of the Go binaries")
 	fs.StringVar(&o.pnpm, "pnpm", "", "gate also the npm packages Ruralz Console ships, from this file of `pnpm licenses list --prod --json` output (- for standard input); ruralz-control's notices list them")
 	if err := fs.Parse(args); err != nil {
@@ -114,7 +122,7 @@ func runMain(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		return 2
 	}
 	var gated []string
-	for _, f := range []struct{ name, value string }{{"-cargo", o.cargo}, {"-gomod", o.gomod}, {"-pnpm", o.pnpm}} {
+	for _, f := range []struct{ name, value string }{{"-cargo", o.cargo}, {"-gomod", o.gomod}, {"-nuget", o.nuget}, {"-pnpm", o.pnpm}} {
 		if f.value != "" {
 			gated = append(gated, f.name)
 		}
@@ -126,8 +134,8 @@ func runMain(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	case o.npm != "" && o.cargo == "":
 		_, _ = fmt.Fprintln(stderr, "depgate: -npm names the package whose engine the crates of -cargo build; give -cargo with it")
 		return 2
-	case o.check != "" && o.cargo == "" && o.gomod == "":
-		_, _ = fmt.Fprintln(stderr, "depgate: -check compares the committed notices of a PDK; give -gomod or -cargo with it")
+	case o.check != "" && o.cargo == "" && o.gomod == "" && o.nuget == "":
+		_, _ = fmt.Fprintln(stderr, "depgate: -check compares the committed notices of a PDK; give -gomod, -cargo or -nuget with it")
 		return 2
 	case o.check != "" && o.notices != "":
 		_, _ = fmt.Fprintln(stderr, "depgate: -check compares the notices that -notices writes; give one of them")

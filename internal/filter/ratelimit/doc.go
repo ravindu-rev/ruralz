@@ -39,7 +39,8 @@
 // or unattempted call, or an open breaker, applies failureMode: open
 // admits within the local buckets, closed answers 503 with the call's
 // RZ-STS code. Undo returns the tokens Prepare took when an earlier or
-// later member of the batch ended the request.
+// later member of the batch ended the request, and Withdraw when the request
+// is an attempt of a message that leaves no trace.
 //
 // # Per-Node ceiling and failing open
 //

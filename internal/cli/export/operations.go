@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ravindu-rev/ruralz/internal/brokermsg"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/expr"
@@ -231,9 +232,10 @@ func qualify(v *hub.Validated, name string, rt *v1alpha1.Route) (path, reason st
 
 // notHTTP returns what says that the clients of the Route rt do not speak HTTP, or "": a
 // grpc, graphql or topic match, an ai.mcp Policy, which answers JSON-RPC, or an Upstream
-// that answers their requests and does not speak http. The Upstreams of a composition
-// and of a fixed GraphQL operation get requests of their own, so what these speak does
-// not count.
+// that answers their requests and does not speak http. A message broker gets a message
+// of each request, which the Node answers itself. The Upstreams of a composition and of
+// a fixed GraphQL operation get requests of their own, so what these speak does not
+// count.
 func notHTTP(v *hub.Validated, name string, rt *v1alpha1.Route) string {
 	switch m := &rt.Spec.Match; {
 	case m.GRPC != nil:
@@ -251,7 +253,7 @@ func notHTTP(v *hub.Validated, name string, rt *v1alpha1.Route) string {
 	}
 	for _, upstream := range reached(rt) {
 		up, ok := v.Bundle.Upstream(upstream)
-		if ok && up.Spec.Protocol != v1alpha1.UpstreamProtocolHTTP {
+		if ok && up.Spec.Protocol != v1alpha1.UpstreamProtocolHTTP && !brokermsg.IsBroker(up.Spec.Protocol) {
 			return fmt.Sprintf("Upstream %s speaks %s, not http", strconv.Quote(upstream), up.Spec.Protocol)
 		}
 	}

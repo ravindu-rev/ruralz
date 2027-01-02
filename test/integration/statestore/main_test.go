@@ -32,6 +32,11 @@
 // the State Store on every kind, how one that is full is told to the client,
 // two Nodes that spend one budget, and the scenario of SM-10. A release build
 // serves no AI Route before their track exits, so these cases skip it.
+//
+// The Quota patterns of several Regions
+// (docs/architecture/11-scalability-and-distributed-state.md "Regional versus
+// global quotas") run on a redis-server for each Region, in process with the
+// quota Filter and through two Nodes for each Region with a Bundle of their own.
 package statestore
 
 import (

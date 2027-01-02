@@ -86,6 +86,39 @@ func TestBootstrap(t *testing.T) {
 	}
 }
 
+// TestBootstrapOnPostgres: with the Control Store in PostgreSQL the Job waits
+// for a replica that answers, whichever it is, publishes the fingerprints and
+// writes the marker of a complete install. It mints nothing, reads no Secret
+// and waits for no other replica.
+func TestBootstrapOnPostgres(t *testing.T) {
+	s := newSiteOn(t, true)
+	c := s.bootstrap(3)
+	asleep(t, s.clk, time.Second)
+	c.logs(errNoReplica.Error())
+	s.pod(0, podState{}) // Its volume container still waits for a file.
+	s.running(2, outcomeServe)
+	s.clk.Advance(time.Second)
+	c.ends(ExitOK)
+	if got, want := s.called(), []string{"GET /api/v1/trust"}; !slices.Equal(got, want) {
+		t.Errorf("the REST calls are %q, want %q", got, want)
+	}
+	if got, want := s.writes(), []string{"create " + pinsName + " 201", "create " + markerName + " 201"}; !slices.Equal(got, want) {
+		t.Errorf("the writes are %q, want %q", got, want)
+	}
+	if m := s.marker(); m[markerJoined] != "true" || m[markerInstalled] == "" {
+		t.Errorf("the marker holds %v, want a complete install", m)
+	}
+	for _, r := range s.api.Requests() {
+		if r.Resource == kubeapi.Secrets {
+			t.Errorf("the Job asked for a Secret: %+v", r)
+		}
+	}
+	s.bootstrap(3).ends(ExitOK)
+	if got := s.called(); len(got) != 0 {
+		t.Errorf("a second run makes the REST calls %q, want none", got)
+	}
+}
+
 // TestBootstrapComplete: with the marker's record that all joined, a run
 // has nothing to do and needs no credential.
 func TestBootstrapComplete(t *testing.T) {

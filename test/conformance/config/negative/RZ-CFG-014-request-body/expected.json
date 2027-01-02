@@ -15,7 +15,7 @@
       "key"
     ],
     "message": "CEL ratelimit config.key: request.body is not available here",
-    "hint": "the request body is read only in body Phases and composition",
+    "hint": "the request body is read only in body Phases, composition, GraphQL operations and messages",
     "related": [
       {
         "file": "ruralz.yaml",

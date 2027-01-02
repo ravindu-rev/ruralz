@@ -30,6 +30,7 @@ func releases() []Release {
 		{Version: controlstore.Version{Major: 0, Minor: 3}, Levels: map[string]int{v1alpha1.APIVersion: 2}},
 		{Version: controlstore.Version{Major: 0, Minor: 4}, Levels: map[string]int{v1alpha1.APIVersion: 3}},
 		{Version: controlstore.Version{Major: 0, Minor: 5}, Levels: map[string]int{v1alpha1.APIVersion: 3, v1beta1.APIVersion: 0}},
+		{Version: controlstore.Version{Major: 0, Minor: 6}, Levels: map[string]int{v1alpha1.APIVersion: 4, v1beta1.APIVersion: 1}},
 	}
 }
 

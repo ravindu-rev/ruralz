@@ -1,0 +1,3 @@
+# test allowlist
+internal/work/work.go excused # fixture
+internal/work/work.go Run.gone # fixture

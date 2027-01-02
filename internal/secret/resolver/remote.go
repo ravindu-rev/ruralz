@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
@@ -96,35 +97,37 @@ func (r *Resolver) planReads(refs []secret.Ref) []groupKey {
 
 // readRemote reads keys, at most maxConcurrentReads at once, with no lock
 // held: a provider without a client fails each of its secrets with the
-// reason the Node has none.
+// reason the Node has none. A panic of a read ends the others and goes on in
+// readRemote (docs/architecture/03-data-plane.md "Goroutines").
 func (r *Resolver) readRemote(ctx context.Context, keys []groupKey) map[groupKey]readResult {
-	out := make(map[groupKey]readResult, len(keys))
 	var mu sync.Mutex
-	var wg sync.WaitGroup
+	out := make(map[groupKey]readResult, len(keys))
+	put := func(key groupKey, res readResult) {
+		mu.Lock()
+		defer mu.Unlock()
+		out[key] = res
+	}
+	reads, ctx := goroutine.NewGroup(ctx)
 	sem := make(chan struct{}, maxConcurrentReads)
 	for _, key := range keys {
 		remote := r.remotes[key.provider]
 		if remote == nil {
-			out[key] = readResult{err: r.unavailable[key.provider]}
+			put(key, readResult{err: r.unavailable[key.provider]})
 			continue
 		}
-		wg.Go(func() {
+		reads.Go(func() {
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():
-				mu.Lock()
-				out[key] = readResult{err: errCanceled}
-				mu.Unlock()
+				put(key, readResult{err: errCanceled})
 				return
 			}
 			defer func() { <-sem }()
 			e, err := remote.Read(ctx, key.name)
-			mu.Lock()
-			out[key] = readResult{entries: e, err: err}
-			mu.Unlock()
+			put(key, readResult{entries: e, err: err})
 		})
 	}
-	wg.Wait()
+	reads.Wait()
 	return out
 }
 
@@ -231,9 +234,11 @@ func (r *Resolver) dropLocked(g *remoteGroup) {
 	g.entries = secret.Entries{}
 }
 
-// followLocked starts a follower, owned by Run (r.followers), for every
-// followed secret without one.
-func (r *Resolver) followLocked(ctx context.Context) {
+// follow starts a follower, owned by Run (r.followers), for every followed
+// secret without one.
+func (r *Resolver) follow(ctx context.Context) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	for _, key := range slices.SortedFunc(maps.Keys(r.groups), compareGroups) {
 		g := r.groups[key]
 		remote := r.remotes[key.provider]
@@ -249,8 +254,10 @@ func (r *Resolver) followLocked(ctx context.Context) {
 	}
 }
 
-// stopFollowersLocked stops every follower; Run then waits for them.
-func (r *Resolver) stopFollowersLocked() {
+// stopFollowers stops every follower; Run then waits for them.
+func (r *Resolver) stopFollowers() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	for _, g := range r.groups {
 		if g.cancel != nil {
 			g.cancel()
@@ -268,11 +275,23 @@ func (r *Resolver) stopFollowersLocked() {
 // secret_rotation_failed until the reference reads well again. Watchers
 // receive the new values on the next cycle, which observe starts.
 func (r *Resolver) observe(ctx context.Context, g *remoteGroup, e secret.Entries, err error) {
-	r.mu.Lock()
-	if ctx.Err() != nil || r.groups[g.key] != g {
-		r.mu.Unlock()
+	if !r.applyObserved(ctx, g, e, err) {
 		e.Clear()
 		return
+	}
+	select {
+	case r.kick <- struct{}{}:
+	default:
+	}
+}
+
+// applyObserved is the part of observe under the lock. It returns false when g
+// is not followed any more.
+func (r *Resolver) applyObserved(ctx context.Context, g *remoteGroup, e secret.Entries, err error) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if ctx.Err() != nil || r.groups[g.key] != g {
+		return false
 	}
 	now := r.clock.Now()
 	st := r.active.Load()
@@ -296,11 +315,7 @@ func (r *Resolver) observe(ctx context.Context, g *remoteGroup, e secret.Entries
 		}
 	}
 	r.syncDegradedLocked(st)
-	r.mu.Unlock()
-	select {
-	case r.kick <- struct{}{}:
-	default:
-	}
+	return true
 }
 
 // refreshRemoteLocked applies the state e of c's secret to c.

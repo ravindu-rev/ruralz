@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
@@ -97,6 +98,71 @@ func TestTimersFireInDeadlineOrder(t *testing.T) {
 	if f.Pending() != 1 {
 		t.Fatalf("Pending = %d, want 1 (the late timer)", f.Pending())
 	}
+}
+
+// TestNext names the earliest deadline whatever the order of arming, and none
+// once no timer is armed.
+func TestNext(t *testing.T) {
+	f := New(epoch())
+	if at, ok := f.Next(); ok {
+		t.Errorf("Next without a timer = %v", at)
+	}
+	late := f.NewTimer(3 * time.Second)
+	early := f.NewTimer(time.Second)
+	if at, ok := f.Next(); !ok || !at.Equal(epoch().Add(time.Second)) {
+		t.Errorf("Next = %v, %v, want the earliest deadline", at, ok)
+	}
+	early.Stop()
+	if at, ok := f.Next(); !ok || !at.Equal(epoch().Add(3*time.Second)) {
+		t.Errorf("Next once the earliest timer stopped = %v, %v, want the other one's", at, ok)
+	}
+	late.Stop()
+	if at, ok := f.Next(); ok {
+		t.Errorf("Next once every timer stopped = %v", at)
+	}
+}
+
+// TestPass checks that a goroutine which arms its timer again and again, and hands what
+// it does on to another one, has all of it done at each deadline, where Advance is past the
+// last one before the first of them has run.
+func TestPass(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := New(epoch())
+		ticks, seen := make(chan time.Time), []time.Duration(nil)
+		go func() {
+			defer close(ticks)
+			for tm := f.NewTimer(time.Second); ; tm.Reset(time.Second) {
+				if <-tm.C(); f.Since(epoch()) > time.Minute {
+					return
+				}
+				ticks <- f.Now()
+			}
+		}()
+		go func() {
+			for at := range ticks {
+				if late := f.Since(at); late != 0 {
+					t.Errorf("the tick of %v was seen %v later", at, late)
+				}
+				seen = append(seen, at.Sub(epoch()))
+			}
+		}()
+		f.Pass(2500 * time.Millisecond)
+		if want := []time.Duration{time.Second, 2 * time.Second}; !slices.Equal(seen, want) {
+			t.Errorf("ticks at %v, want %v", seen, want)
+		}
+		if got := f.Since(epoch()); got != 2500*time.Millisecond {
+			t.Errorf("%v have passed, want 2.5s", got)
+		}
+		f.Pass(500 * time.Millisecond)
+		if len(seen) != 3 {
+			t.Errorf("ticks at %v, want the third one once its time is there", seen)
+		}
+		f.Pass(-time.Second)
+		if got := f.Since(epoch()); got != 3*time.Second {
+			t.Errorf("a negative Pass moved the time to %v, want 3s", got)
+		}
+		f.Pass(time.Minute)
+	})
 }
 
 func TestEqualDeadlineChannelsAllFire(t *testing.T) {
@@ -731,6 +797,63 @@ func TestBlockUntilDueWaitsForTheTimerDueThen(t *testing.T) {
 	cancel()
 	if err := f.BlockUntilDue(ctx, epoch().Add(time.Second)); !errors.Is(err, context.Canceled) {
 		t.Fatalf("BlockUntilDue after cancel = %v, want context.Canceled", err)
+	}
+}
+
+// BlockUntilAwaited passes over an AfterFunc timer due at its time, and a timer
+// with a channel due at another one.
+func TestBlockUntilAwaitedWaitsForATimerWithAChannel(t *testing.T) {
+	f := New(epoch())
+	at := epoch().Add(time.Minute)
+	f.AfterFunc(time.Minute, func() {})
+	f.NewTimer(time.Hour)
+	errc := make(chan error, 1)
+	go func() { errc <- f.BlockUntilAwaited(t.Context(), at) }()
+	waitFor(t, "BlockUntilAwaited to block", func() bool { return waiting(f) })
+	select {
+	case err := <-errc:
+		t.Fatalf("BlockUntilAwaited returned %v though no timer with a channel is due at %v", err, at)
+	default:
+	}
+	f.NewTimerAt(at)
+	if err := returned(t, errc); err != nil {
+		t.Fatalf("BlockUntilAwaited = %v, want nil", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := f.BlockUntilAwaited(ctx, at.Add(time.Second)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("BlockUntilAwaited after cancel = %v, want context.Canceled", err)
+	}
+}
+
+// Awaited finds a timer with a channel that is due in its span, the ends included, and
+// passes over an AfterFunc timer there, a stopped one and those due at other times.
+func TestAwaitedFindsATimerWithAChannel(t *testing.T) {
+	first, last := epoch().Add(time.Minute), epoch().Add(2*time.Minute)
+	nothing := func() {}
+	for _, tt := range []struct {
+		name string
+		arm  func(f *Fake)
+		want bool
+	}{
+		{"no timer", func(*Fake) {}, false},
+		{"due before the span", func(f *Fake) { f.NewTimerAt(first.Add(-1)) }, false},
+		{"due as the span begins", func(f *Fake) { f.NewTimerAt(first) }, true},
+		{"due within the span", func(f *Fake) { f.NewTimerAt(first.Add(time.Second)) }, true},
+		{"due as the span ends", func(f *Fake) { f.NewTimerAt(last) }, true},
+		{"due after the span", func(f *Fake) { f.NewTimerAt(last.Add(1)) }, false},
+		{"a callback within the span", func(f *Fake) { f.AfterFuncAt(first, nothing) }, false},
+		{"a stopped timer", func(f *Fake) { f.NewTimerAt(first).Stop() }, false},
+		{"a timer that fired", func(f *Fake) { f.NewTimerAt(first); f.Set(first) }, false},
+		{"one of several", func(f *Fake) { f.AfterFuncAt(first, nothing); f.NewTimerAt(last.Add(1)); f.NewTimerAt(last) }, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := New(epoch())
+			tt.arm(f)
+			if got := f.Awaited(first, last); got != tt.want {
+				t.Errorf("Awaited = %t, want %t", got, tt.want)
+			}
+		})
 	}
 }
 

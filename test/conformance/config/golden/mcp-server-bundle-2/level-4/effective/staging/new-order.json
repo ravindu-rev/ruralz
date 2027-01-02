@@ -1,0 +1,42 @@
+[
+  {
+    "phase": "onRequestHeaders",
+    "leg": "client",
+    "policy": "caller-token",
+    "type": "auth.jwt",
+    "filterClass": "auth",
+    "slot": "auth",
+    "from": "Gateway",
+    "reason": "slot auth, inherited"
+  },
+  {
+    "phase": "onRequestHeaders",
+    "leg": "client",
+    "policy": "orders-write",
+    "type": "authz.cel",
+    "filterClass": "authz",
+    "slot": "orders-write",
+    "from": "Route",
+    "reason": "own slot"
+  },
+  {
+    "phase": "onRequestHeaders",
+    "leg": "client",
+    "policy": "caller-name",
+    "type": "headers",
+    "filterClass": "transform",
+    "slot": "caller-name",
+    "from": "Route",
+    "reason": "own slot"
+  },
+  {
+    "phase": "onRequestBody",
+    "leg": "client",
+    "policy": "order-body",
+    "type": "validation.json-schema",
+    "filterClass": "validation",
+    "slot": "validation",
+    "from": "Route",
+    "reason": "slot validation"
+  }
+]

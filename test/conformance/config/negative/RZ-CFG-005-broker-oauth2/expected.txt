@@ -1,0 +1,1 @@
+ruralz.yaml:24:9 error RZ-CFG-005 Upstream/events spec.messaging.credentials.oauth2.clientSecret: messaging.credentials.oauth2.clientSecret is required by grantType client-credentials

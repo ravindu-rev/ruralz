@@ -1,0 +1,3 @@
+ruralz.yaml:21:17 error RZ-CFG-005 Upstream/orders spec.retries.hedgeDelay: retries.hedgeDelay is zero, which leaves the first attempt no time to answer (remove hedgeDelay for no hedge)
+ruralz.yaml:35:17 error RZ-CFG-005 Upstream/stock spec.retries.hedgeDelay: retries.hedgeDelay is 1s, and retries.perTryTimeout ends the first attempt after 1s, so no hedge would go out (set a hedgeDelay below 1s)
+ruralz.yaml:50:17 error RZ-CFG-005 Upstream/prices spec.retries.hedgeDelay: retries.hedgeDelay is 1.5s, and timeout, 3s for 3 attempts, ends the first attempt after 1s, so no hedge would go out (set a hedgeDelay below 1s)

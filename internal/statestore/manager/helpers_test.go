@@ -304,10 +304,12 @@ func (s secrets) Get(r secret.Ref) (secret.Value, bool) {
 
 func (s secrets) Watch(secret.Ref, func(secret.Value) error) func() { return func() {} }
 
-// logRecorder keeps every log message.
+// logRecorder keeps every log message, and the stack of the last record of each
+// that has one.
 type logRecorder struct {
-	mu   sync.Mutex
-	msgs []string
+	mu     sync.Mutex
+	msgs   []string
+	stacks map[string]string
 }
 
 func (l *logRecorder) Enabled(context.Context, slog.Level) bool { return true }
@@ -315,6 +317,15 @@ func (l *logRecorder) Handle(_ context.Context, r slog.Record) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.msgs = append(l.msgs, r.Message)
+	r.Attrs(func(a slog.Attr) bool {
+		if a.Key == catalog.KeyStack {
+			if l.stacks == nil {
+				l.stacks = map[string]string{}
+			}
+			l.stacks[r.Message] = a.Value.String()
+		}
+		return true
+	})
 	return nil
 }
 func (l *logRecorder) WithAttrs([]slog.Attr) slog.Handler { return l }
@@ -331,6 +342,13 @@ func (l *logRecorder) count(msg string) int {
 		}
 	}
 	return n
+}
+
+// stack returns the stack of the last record with msg.
+func (l *logRecorder) stack(msg string) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.stacks[msg]
 }
 
 // Warning messages under test.

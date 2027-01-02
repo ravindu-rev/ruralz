@@ -54,7 +54,7 @@ func badCatalog() catalogView {
 // TestBadRepo checks every testdata/bad case, including the telemetry name
 // checks and catalog gates.
 func TestBadRepo(t *testing.T) {
-	findings, err := run(filepath.Join("testdata", "bad"), "allow.txt", badCatalog())
+	findings, err := run(filepath.Join("testdata", "bad"), "allow.txt", "goroutine.allow", badCatalog())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,14 +73,16 @@ func TestBadRepo(t *testing.T) {
 		`pkg/p/p.go:6: public package imports "github.com/example/thirdparty"`,
 		`pkg/p/p.go:7: public package imports "github.com/ravindu-rev/ruralz/internal/errcode"`,
 		"console/app.ts:1: missing license header",
-		// A generated Rust file (gen.rs) needs none.
+		// A generated file (gen.rs, Abi.g.cs) needs none.
 		"sdk/rust/src/lib.rs:1: missing license header",
+		"sdk/dotnet/src/Plugin.cs:1: missing license header",
 		// The Go PDK, sdk/go, carries its legal files; sdk/doc is no package.
 		"sdk/rust/LICENSE: differs from the repository LICENSE; run make generate",
 		"sdk/rust/NOTICE: does not start with the repository NOTICE; run make generate",
 		"sdk/rust/THIRD_PARTY_LICENSES: missing: the published PDK carries it; run make generate",
 		"sdk/third/THIRD_PARTY_LICENSES: is not what depgate writes; run make generate",
 		"sdk/typescript/LICENSE: missing: the published PDK carries it; run make generate",
+		"sdk/dotnet/NOTICE: missing: the published PDK carries it; run make generate",
 		// Checks (a) to (c); names_test.go and the catalog raise nothing.
 		`internal/telemetry/names.go:5: metric name "ruralz_http_requests_total": use the internal/telemetry/catalog constant`,
 		`internal/telemetry/names.go:7: span name "ruralz.filter.x"`,
@@ -106,6 +108,12 @@ func TestBadRepo(t *testing.T) {
 		"docs/architecture/02-other.md:5: degraded reason bogus_reason is not in the degraded states table",
 		"docs/architecture/02-other.md:8: degraded reason fixture_unknown is not in the degraded states table",
 		"internal/console/dist/index.html: not the placeholder page of Ruralz Console",
+		// The goroutines of cmd/worker: not those of a test, nor of a package that no binary
+		// links, nor those that goroutine.allow excuses.
+		"internal/work/work.go:18: starts a goroutine that recovers no panic: start it with internal/goroutine",
+		"internal/work/work.go:20: starts a goroutine that recovers no panic",
+		"internal/work/work.go:21: passes on Go of a sync.WaitGroup",
+		"goroutine.allow:3: Run.gone of internal/work/work.go starts no goroutine without a recover: remove the entry",
 	}
 	for _, w := range want {
 		found := false
@@ -127,7 +135,8 @@ func TestBadRepo(t *testing.T) {
 // TestRepositoryIsClean runs every check, the telemetry catalog gates
 // included, on the repository itself.
 func TestRepositoryIsClean(t *testing.T) {
-	findings, err := run(filepath.Join("..", "..", ".."), filepath.FromSlash("internal/tool/repocheck/nolicensecheck.allow"), linkedCatalog())
+	findings, err := run(filepath.Join("..", "..", ".."), filepath.FromSlash("internal/tool/repocheck/nolicensecheck.allow"),
+		"internal/tool/repocheck/goroutine.allow", linkedCatalog())
 	if err != nil {
 		t.Fatal(err)
 	}

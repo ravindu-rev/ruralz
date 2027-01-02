@@ -266,6 +266,22 @@ func gatewayRules() []alertRule {
 			summary: "Fewer than half of the requests spend at most 150 µs in the gateway (SLO-GW-3)",
 		},
 		{
+			// The held credentials serve until they expire, so this one warns
+			// before sign-ins fail.
+			name: "RuralzBrokerCredentialRefresh", severity: severityTicket, dashboard: dashUpstreams,
+			expr:    fmt.Sprintf("increase(%[1]s[15m]) > 0 or (%[1]s > 0 unless %[1]s offset 15m)", catalog.UpstreamRefreshFailuresTotal),
+			summary: "Node {{ $labels.instance }} could not fetch the token or credentials with which Upstream {{ $labels.upstream }} signs in to its message brokers: {{ $labels.reason }}",
+		},
+		{
+			// A message that succeeds at one of the first further tries, a minute
+			// apart, ends the pause by itself. A source that takes no messages for
+			// another reason is a degraded state.
+			name: "RuralzEventSourcePaused", severity: severityTicket, forDur: "5m", dashboard: dashUpstreams,
+			expr:    fmt.Sprintf("%s > 0", catalog.IngressPausedPartitions),
+			summary: "Event source {{ $labels.listener }} of Node {{ $labels.instance }} is paused at a message that cannot succeed",
+			about:   "The messages behind it wait. The Node tries the message again every minute and with each new Revision; GET /debug/event-sources on its admin port has the message, its position and what its last attempt ended with, and so has its log",
+		},
+		{
 			name: "RuralzStateWritesDropped", severity: severityTicket, forDur: "10m", dashboard: dashState,
 			expr:    fmt.Sprintf("rate(%s[5m]) > 0", catalog.StateWritesDroppedTotal),
 			summary: "Node {{ $labels.instance }} drops {{ $labels.kind }} State Store writes",
@@ -388,6 +404,21 @@ func controlRules() []alertRule {
 			expr:    fmt.Sprintf("max(%s) > 0", catalog.ControlRevokedKeysServed),
 			summary: "An issuer still serves a revoked IdP key",
 			about:   "A connected Node still sees the key in the issuer's JWKS; the leader's log names the Cluster and the key",
+		},
+		{
+			// Refusals that go on: a burst of clients at one moment passes.
+			name: "RuralzControlConnectionsRefused", severity: severityTicket, forDur: "10m", dashboard: dashControl,
+			expr:    fmt.Sprintf("rate(%s[5m]) > 0", catalog.ControlConnectionsRefusedTotal),
+			summary: "Ruralz Control replica {{ $labels.instance }} closes connections to port {{ $labels.port }}, which has as many as it takes",
+			about:   "The replica's log names the ceiling, and the Node that has reached its own",
+		},
+		{
+			// A relay that starts anew, or changes the replica that feeds it, reports
+			// again within seconds.
+			name: "RuralzControlRelaySilent", severity: severityTicket, forDur: "5m", dashboard: dashControl,
+			expr:    fmt.Sprintf("max(%s) > 0", catalog.ControlFeedSilentRelays),
+			summary: "A regional Ruralz Control relay does not report to its home Region",
+			about:   "Ruralz Console and GET /api/v1/replicas name the relay: it does not run, or reaches no replica. Remove one that is gone for good",
 		},
 	}
 }

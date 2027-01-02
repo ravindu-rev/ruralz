@@ -9,13 +9,13 @@
 // bootstrap credential and authorized against the operation registry.
 // Errors are RFC 9457 problem documents with an RZ-CP code and the
 // request ID. Writes, and reads of the leader's own state, run on the
-// leader: a follower forwards them over the 8092 ruralz-forward class and
-// the leader authenticates the original credential again.
+// leader: a follower forwards them, over the 8092 ruralz-forward class or
+// through the database that holds the Control Store, and the leader
+// authenticates the original credential again.
 package rest
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -30,7 +30,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
@@ -41,9 +40,12 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/revocation"
 	"github.com/ravindu-rev/ruralz/internal/control/stream"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
-	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
+	"github.com/ravindu-rev/ruralz/internal/netaddr"
+	"github.com/ravindu-rev/ruralz/internal/portlimit"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -69,8 +71,6 @@ const (
 	// CookieSession and CookieCSRF are the session's cookies.
 	CookieSession = "ruralz-session"
 	CookieCSRF    = "ruralz-csrf"
-	// MaxBody bounds a request body (target).
-	MaxBody = 1 << 20
 	// realm is the WWW-Authenticate challenge of a 401.
 	challenge = `Bearer realm="ruralz-control"`
 )
@@ -83,19 +83,26 @@ type Store interface {
 	Content(ctx context.Context, d controlstore.Digest) (controlstore.Object, error)
 	Leader() (controlstore.ServerID, string)
 	LeaderInfo() int64
-	LiveReports() []raft.LiveReport
+	LiveReports() []controlstore.LiveReport
 	FinalizeStatus() (controlstore.FinalizeStatus, error)
 	Finalize(ctx context.Context, audit []byte) error
 	RemoveVoter(ctx context.Context, id controlstore.ServerID, audit []byte) error
+	RemoveRelay(ctx context.Context, id controlstore.ServerID, audit []byte) error
 	TransferLeadership(ctx context.Context, from controlstore.ServerID) error
 	DialLeader(ctx context.Context) (net.Conn, error)
+	// WriteQuorum returns how many of voters voters a write needs.
+	WriteQuorum(voters int) int
 }
 
 // Options configure a Server.
 type Options struct {
 	Store  Store
 	Access *access.Directory
+	// Joiner mints the tokens by which replicas and relays join.
 	Joiner *join.Joiner
+	// Loaded reports whether the replica has loaded its Control Store. Every
+	// operation answers RZ-CP-004 before; nil is always.
+	Loaded func() bool
 	// Meter holds ruralz_control_api_requests_total and
 	// ruralz_control_auth_failures_total.
 	Meter *aggregate.Registry
@@ -135,12 +142,22 @@ type Server struct {
 	requests map[string][]emit.Counter
 	authFail emit.Counter
 	throttle *throttle
-	// held counts the bodies with source files that requests hold.
-	held budget
+	// direct serves what clients send to 8090, and forwarded, on the leader,
+	// what other replicas send on.
+	direct, forwarded http.Handler
+	// held counts the bytes of the bodies with source files that requests
+	// hold on the leader, and waiting those of the bodies that are there whole
+	// before their requests go on: of the calls that a follower forwards, and
+	// of those that need no credential on the leader.
+	held, waiting *budget
+	// calls and uploads count the requests that a follower has with the
+	// leader, uploads those whose body goes on to it as it arrives.
+	calls, uploads *budget
 
 	fwdLn  *connListener
 	fwdSrv *http.Server
-	fwdWG  sync.WaitGroup
+	// fwd is the goroutine that serves fwdLn.
+	fwd goroutine.Group
 }
 
 // handler serves one operation.
@@ -192,8 +209,12 @@ func New(o Options) (*Server, error) {
 	}
 	s := &Server{
 		o: o, mux: http.NewServeMux(), ops: map[string]Operation{}, requests: map[string][]emit.Counter{},
-		throttle: newThrottle(o.Clock),
+		throttle: newThrottle(o.Clock), held: newBudget("requests with source files", maxHeld, heldShare),
+		waiting: newBudget("request bodies", maxWaiting, maxWaiting/addressShare),
+		calls:   newBudget("requests to the leader", maxCalls, maxCalls/addressShare),
+		uploads: newBudget("uploads to the leader", maxUploads, maxUploads/addressShare),
 	}
+	s.direct, s.forwarded = s.pipeline(false), s.pipeline(true)
 	s.handlers = handlers(s)
 	for _, op := range Operations() {
 		if s.handlers[op.Name] == nil {
@@ -217,12 +238,12 @@ func New(o Options) (*Server, error) {
 	}
 	s.fwdLn = newConnListener()
 	s.fwdSrv = &http.Server{
-		Handler:           http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.serve(w, r, true) }),
+		Handler:           faultlog.Handler(o.Logger, s.forwarded),
 		ReadHeaderTimeout: readHeaderTimeout,
 		MaxHeaderBytes:    maxHeaderBytes,
 		ErrorLog:          slog.NewLogLogger(o.Logger.Handler(), slog.LevelDebug),
 	}
-	s.fwdWG.Go(func() { _ = s.fwdSrv.Serve(s.fwdLn) })
+	s.fwd.Go(func() { _ = s.fwdSrv.Serve(s.fwdLn) })
 	return s, nil
 }
 
@@ -236,10 +257,14 @@ const (
 // last call, which the leader audits once a minute as session.failed.
 func (s *Server) TakeFailures() int { return s.throttle.takeMinute() }
 
+// Run watches the goroutine that serves the forwarded requests until ctx ends: its
+// panic goes on in Run. Close ends it, not ctx.
+func (s *Server) Run(ctx context.Context) { s.fwd.Watch(ctx) }
+
 // Close stops serving forwarded requests.
 func (s *Server) Close() {
 	_ = s.fwdSrv.Close()
-	s.fwdWG.Wait()
+	s.fwd.Wait()
 }
 
 // opHandler is a mux route's operation: the mux matches it, fills the
@@ -268,22 +293,25 @@ type state struct {
 	// name is the operation's, and source the client's address.
 	name, source string
 	forwarded    bool
-	// body is the request's body, nil without one.
-	body *upload
+	// body is the request's body, nil without one. One that is late ends the
+	// context of the request as a client that goes away does.
+	body *portlimit.Body
 }
 
-// late reports whether the request's body passed its time limit, which
-// ends the context of the request as a client that goes away does.
-func (st *state) late() bool { return st.body != nil && st.body.late.Load() }
-
 // ServeHTTP serves one request.
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.serve(w, r, false) }
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.direct.ServeHTTP(w, r) }
+
+// pipeline returns serve with the limits on the time of a body and of an
+// answer that nobody takes.
+func (s *Server) pipeline(forwarded bool) http.Handler {
+	return portlimit.Limit(s.o.Clock, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.serve(w, r, forwarded) }))
+}
 
 // serve runs the pipeline, in the span of the request: match, place,
 // authenticate, check CSRF, authorize, step up, handle; forwarded requests
 // come from a replica.
 func (s *Server) serve(w http.ResponseWriter, r *http.Request, forwarded bool) {
-	st := &state{name: "_unmatched", source: r.RemoteAddr, forwarded: forwarded}
+	st := &state{name: "_unmatched", source: r.RemoteAddr, forwarded: forwarded, body: portlimit.BodyOf(r)}
 	if v := r.Header.Get(headerForwardedFor); forwarded && v != "" {
 		st.source = v
 	}
@@ -294,10 +322,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, forwarded bool) {
 	}
 	ctx, trace := s.o.Tracer.StartRequest(r.Context(), s.traced(r, st))
 	st.id, st.inject = trace.ID, trace.Inject
-	sw := &statusWriter{ResponseWriter: w, forwarded: forwarded, left: func() bool { return ctx.Err() != nil && !st.late() }}
+	sw := &statusWriter{ResponseWriter: w, forwarded: forwarded, left: func() bool { return ctx.Err() != nil && !st.body.Late() }}
 	sw.Header().Set(HeaderRequestID, st.id)
 	whole := false
 	defer func() { s.ended(ctx, st.name, sw, trace.End, whole) }()
+	defer goroutine.Catch(faultlog.Abort(ctx, s.o.Logger))
 	if matched {
 		s.mux.ServeHTTP(sw, r.WithContext(context.WithValue(ctx, stateKey{}, st)))
 	} else {
@@ -312,17 +341,14 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, forwarded bool) {
 
 // run serves a matched operation.
 func (s *Server) run(w http.ResponseWriter, r *http.Request, st *state) {
-	op := s.ops[st.name]
-	limit := cmp.Or(op.MaxBody, MaxBody)
-	if r.ContentLength > limit {
-		s.problem(w, st.id, 0, &http.MaxBytesError{Limit: limit})
+	if s.o.Loaded != nil && !s.o.Loaded() {
+		s.problem(w, st.id, http.StatusServiceUnavailable, errcode.Errorf(controlstore.CodeNoLeader, "this replica has not loaded its Control Store yet"))
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, limit)
-	if r.ContentLength != 0 {
-		body, stop := s.receiveWithin(w, r)
-		defer stop()
-		r.Body, st.body = body, body
+	op := s.ops[st.name]
+	if err := op.receiveBody(w, r); err != nil {
+		s.problem(w, st.id, 0, err)
+		return
 	}
 	if op.Placing == Leader && s.o.Store.LeaderInfo() != 1 {
 		if st.forwarded {
@@ -333,6 +359,16 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request, st *state) {
 		return
 	}
 	req := &request{r: r, op: op, source: st.source, id: st.id}
+	if op.Public && !op.upload() {
+		// No credential says who sends it, so its body has the bound of those
+		// that a follower reads.
+		done, err := s.await(r, op, netaddr.SourceOf(st.source))
+		if err != nil {
+			s.problem(w, st.id, 0, err)
+			return
+		}
+		defer done()
+	}
 	if !op.Public {
 		p, err := s.authenticate(r)
 		if err != nil {
@@ -505,7 +541,7 @@ func (s *Server) problem(w http.ResponseWriter, id string, status int, err error
 		code, doc.StepUp, status = access.CodeDenied, true, http.StatusForbidden
 	case errors.Is(err, access.ErrNotFound):
 		code, status = access.CodeInvalid, http.StatusNotFound
-	case errors.Is(err, access.ErrExists):
+	case errors.Is(err, access.ErrExists), errors.Is(err, join.ErrFull):
 		code, status = access.CodeInvalid, http.StatusConflict
 	case code == "" && errors.Is(err, controlstore.ErrInvalid):
 		code, status = access.CodeInvalid, http.StatusBadRequest
@@ -584,6 +620,20 @@ func decode(r *http.Request, v any) error {
 	if err != nil {
 		return err
 	}
+	return decodeBytes(b, v)
+}
+
+// decodeIfAny is decode for an operation whose body may be left out.
+func decodeIfAny(r *http.Request, v any) error {
+	b, err := io.ReadAll(r.Body)
+	if err != nil || len(b) == 0 {
+		return err
+	}
+	return decodeBytes(b, v)
+}
+
+// decodeBytes reads the bytes of a strict JSON body.
+func decodeBytes(b []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {

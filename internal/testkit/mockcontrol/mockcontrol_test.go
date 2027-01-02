@@ -6,6 +6,8 @@ package mockcontrol
 import (
 	"bytes"
 	"crypto/tls"
+	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -168,6 +170,42 @@ func TestServerRefusesOneNode(t *testing.T) {
 	defer cs.Close()
 	if st := s.Accept(t); st.Peer.NodeID != otherNode {
 		t.Errorf("a stream of %s, want the other Node's", st.Peer.NodeID)
+	}
+}
+
+// TestServerSaysWhetherItServes: a Node that asks learns whether Ruralz
+// Control would keep a stream of it, which is its relay's base path and so
+// stands beside the relay; a client without a certificate learns nothing.
+func TestServerSaysWhetherItServes(t *testing.T) {
+	a := NewAuthority(t, clocktest.New(time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)), "prod", "prod")
+	s := Serve(t, a)
+	s.Relay(http.NotFoundHandler())
+	key := NewKey(t)
+	csr, err := nodecert.Request(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := node(t, s, nil).Enroll(t.Context(), &controlv1.EnrollRequest{Token: a.Token(t), NodeId: testNode, Csr: csr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := node(t, s, &tls.Certificate{Certificate: resp.GetCertificateChain(), PrivateKey: key})
+	if err := node(t, s, nil).Serves(t.Context()); err == nil || len(s.Asked()) != 0 {
+		t.Errorf("a client without a certificate reads %v, and %q asked", err, s.Asked())
+	}
+	if err := c.Serves(t.Context()); err != nil {
+		t.Errorf("the Node reads %v, want that Ruralz Control serves", err)
+	}
+	s.SetServing(false)
+	if err := c.Serves(t.Context()); err == nil {
+		t.Error("the Node reads that Ruralz Control serves, which it does not")
+	}
+	s.SetServing(true)
+	if err := c.Serves(t.Context()); err != nil {
+		t.Errorf("the Node reads %v, want that Ruralz Control serves again", err)
+	}
+	if got := s.Asked(); !slices.Equal(got, []string{testNode, testNode, testNode}) {
+		t.Errorf("%q asked, want the Node three times", got)
 	}
 }
 

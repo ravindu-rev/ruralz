@@ -118,7 +118,7 @@ func (c *runCommand) Run(ctx context.Context, sio command.IO, args []string) err
 	sigs := make(chan os.Signal, 4)
 	errw := command.NewLineWriter(sio.Stderr)
 	r := &runner{
-		sio: sio, clock: lo.Clock, lo: lo, ws: ws, bin: bin, src: src,
+		sio: sio, clock: lo.Clock, ws: ws, src: src,
 		environments: c.bundle.File, overrides: c.overrides,
 		json:         c.output == "json",
 		readyTimeout: c.readyTimeout,

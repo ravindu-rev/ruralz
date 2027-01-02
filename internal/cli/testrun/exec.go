@@ -6,18 +6,23 @@ package testrun
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/adminapi"
+	"github.com/ravindu-rev/ruralz/internal/brokermsg"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // RequestTimeout bounds each run of a case: its request and response, or its
@@ -38,17 +43,33 @@ var (
 	errTooLarge = errors.New("larger than a case holds")
 )
 
+// addresses are where the cases go: to the URL of --target, or to the listeners of the
+// ruralzd launched on --bundle, each nil when no case needs it.
+type addresses struct {
+	// plain takes the cases without tls and secure those with it. The path of a
+	// case joins the target's own.
+	plain, secure *url.URL
+	// mqtt and mqtts take the mqtt cases in the same way, which go through no
+	// proxy.
+	mqtt, mqtts *url.URL
+}
+
+// deliverer hands m to its event source in the launched ruralzd and calls tell for each line
+// of the answer. It returns nil only after a line that says what became of m. Once ctx ends
+// the event source gets the message back.
+type deliverer func(ctx context.Context, m *adminapi.TestMessage, tell func(adminapi.TestOutcome)) error
+
 // target is where cases are sent, and how.
 type target struct {
-	// plain takes the cases without tls and secure those with it: both the
-	// URL of --target, or two listeners of the ruralzd launched on --bundle,
-	// each nil when no case needs it. The path of a case joins the target's
-	// own.
-	plain, secure *url.URL
+	addresses
+	// deliver takes the messages of the message cases.
+	deliver deliverer
 	// proxy returns the proxy of a request, nil for none; a nil proxy uses
 	// none.
 	proxy proxyFunc
 	clock clock.Clock
+	// rand names the devices of the mqtt cases.
+	rand io.Reader
 	// pinned holds the descriptor sets that the Bundle's Upstreams pin, for
 	// the gRPC cases that name none.
 	pinned []pinnedSet
@@ -58,10 +79,13 @@ type target struct {
 	clients map[protocol]*client
 }
 
-// newTarget returns the target of the cases without tls and of those with it,
-// reached without a proxy.
-func newTarget(plain, secure *url.URL, clk clock.Clock) *target {
-	return &target{plain: plain, secure: secure, clock: clk, held: maxHeld, clients: map[protocol]*client{}}
+// newTarget returns the target at a, reached without a proxy. A nil random is
+// crypto/rand.Reader.
+func newTarget(a addresses, clk clock.Clock, random io.Reader) *target {
+	if random == nil {
+		random = rand.Reader
+	}
+	return &target{addresses: a, clock: clk, rand: random, held: maxHeld, clients: map[protocol]*client{}}
 }
 
 // close ends the connections of the target's clients, which send nothing
@@ -154,7 +178,12 @@ type prepared struct {
 	// those that come back.
 	method   *method
 	expected []any
-	// secrets are the values that the case reads from files.
+	// device is what an mqtt case sends, and where to.
+	device *deviceSession
+	// message is what a message case sends, and deliver takes it.
+	message *adminapi.TestMessage
+	deliver deliverer
+	// secrets are the values that the case reads from files, and a password.
 	secrets secrets
 }
 
@@ -162,6 +191,13 @@ type prepared struct {
 // The request URL is the case path joined with the target's path, and a json
 // body sets Content-Type: application/json unless a header sets it.
 func (t *target) prepare(ctx context.Context, c *testCase) (*prepared, error) {
+	switch c.protocol {
+	case protocolMQTT:
+		return t.prepareDevice(c)
+	case protocolMessage:
+		return t.prepareMessage(c)
+	case protocolHTTP, protocolSSE, protocolGRPC, protocolWebSocket:
+	}
 	base := t.plain
 	if c.tls != nil {
 		base = t.secure
@@ -179,20 +215,15 @@ func (t *target) prepare(ctx context.Context, c *testCase) (*prepared, error) {
 	if err := p.fields(); err != nil {
 		return nil, err
 	}
-	switch {
-	case c.protocol == protocolGRPC:
+	if c.protocol == protocolGRPC {
 		if err := p.encode(ctx, t.pinned); err != nil {
 			return nil, err
 		}
-	case c.req.body != nil:
-		p.body = []byte(*c.req.body)
-	case c.req.hasJSON:
-		if p.body, err = encodeJSON(c.req.json); err != nil {
-			return nil, fmt.Errorf("request json: %w", err)
-		}
-		if p.header.Get("Content-Type") == "" {
-			p.header.Set("Content-Type", "application/json")
-		}
+	} else if p.body, err = p.payload(); err != nil {
+		return nil, err
+	}
+	if c.req.hasJSON && p.header.Get("Content-Type") == "" {
+		p.header.Set("Content-Type", "application/json")
 	}
 	if err := p.connect(t, base); err != nil {
 		return nil, err
@@ -207,26 +238,88 @@ func (p *prepared) close() {
 	}
 }
 
-// fields sets the request's headers: a host header sets the Host field, and
-// a {file: PATH} value is read without one final newline.
+// fields sets the request's headers; a host header sets the Host field.
 func (p *prepared) fields() error {
-	for _, h := range p.req.headers {
-		v := h.value
-		if h.file != nil {
-			b, err := h.file.read()
-			if err != nil {
-				return fmt.Errorf("header %s: %w", h.name, err)
-			}
-			v = string(bytes.TrimSuffix(bytes.TrimSuffix(b, []byte("\n")), []byte("\r")))
-			p.secrets = p.secrets.with(h.name, v, h.file)
-		}
+	headers, err := p.values()
+	if err != nil {
+		return err
+	}
+	for _, h := range headers {
 		if strings.EqualFold(h.name, "host") {
-			p.host = v
+			p.host = h.value
 			continue
 		}
-		p.header.Add(canonical(h), v)
+		p.header.Add(canonical(h), h.value)
 	}
 	return nil
+}
+
+// values returns the headers of the request, those from files with their content.
+func (p *prepared) values() ([]header, error) {
+	out := make([]header, 0, len(p.req.headers))
+	for _, h := range p.req.headers {
+		v, err := p.content(&h, "header "+h.name)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, header{name: h.name, value: v})
+	}
+	return out, nil
+}
+
+// messageFields returns the headers of the request as those of a message of protocol, and its
+// property Content Type where the protocol has one, empty for none. A json value sets the
+// content type unless a header does.
+func (p *prepared) messageFields(protocol v1alpha1.UpstreamProtocol) (headers []header, typ string, err error) {
+	values, err := p.values()
+	if err != nil {
+		return nil, "", err
+	}
+	if p.req.hasJSON && !slices.ContainsFunc(values, func(h header) bool { return strings.EqualFold(h.name, contentType) }) {
+		values = append(values, header{name: contentType, value: "application/json"})
+	}
+	for _, h := range values {
+		if err := brokermsg.CheckHeader(protocol, h.name, h.value); err != nil {
+			return nil, "", fmt.Errorf("header %s: %w", h.name, err)
+		}
+		if protocol == v1alpha1.UpstreamProtocolMQTT && strings.EqualFold(h.name, contentType) {
+			typ = h.value
+			continue
+		}
+		headers = append(headers, h)
+	}
+	return headers, typ, nil
+}
+
+// content returns the value of h, which messages call what. One from a file is read
+// without one final newline, and is a secret from then on.
+func (p *prepared) content(h *header, what string) (string, error) {
+	if h.file == nil {
+		return h.value, nil
+	}
+	b, err := h.file.read()
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", what, err)
+	}
+	v := string(bytes.TrimSuffix(bytes.TrimSuffix(b, []byte("\n")), []byte("\r")))
+	p.secrets = p.secrets.with(h.name, v, h.file)
+	return v, nil
+}
+
+// payload returns the body of the request, in JSON for one that json gives.
+func (p *prepared) payload() ([]byte, error) {
+	switch {
+	case p.req.body != nil:
+		return []byte(*p.req.body), nil
+	case p.req.hasJSON:
+		b, err := encodeJSON(p.req.json)
+		if err != nil {
+			return nil, fmt.Errorf("request json: %w", err)
+		}
+		return b, nil
+	default:
+		return nil, nil
+	}
 }
 
 // read returns the content of f, a regular file no larger than maxHeld. It
@@ -300,6 +393,10 @@ func (p *prepared) once(ctx context.Context) []string {
 		return p.call(ctx)
 	case protocolWebSocket:
 		return p.session(ctx)
+	case protocolMQTT:
+		return p.exchangeMQTT(ctx)
+	case protocolMessage:
+		return p.hand(ctx)
 	default:
 		return p.exchange(ctx)
 	}

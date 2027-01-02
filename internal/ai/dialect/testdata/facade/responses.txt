@@ -1,0 +1,3235 @@
+openai     {"model":"gpt-5.6","input":[{"role":"user","content":"Hi"}],"max_output_tokens":1000}
+anthropic  {"model":"claude-opus-5-6","max_tokens":1000,"messages":[{"role":"user","content":[{"type":"text","text":"Hi"}]}]}
+gemini     {"contents":[{"role":"user","parts":[{"text":"Hi"}]}],"generationConfig":{"maxOutputTokens":1000}}
+bedrock    {"messages":[{"role":"user","content":[{"text":"Hi"}]}],"inferenceConfig":{"maxTokens":1000}}
+mistral    {"model":"mistral-large-latest","max_tokens":1000,"messages":[{"role":"user","content":"Hi"}]}
+ollama     {"model":"llama4","max_tokens":1000,"messages":[{"role":"user","content":"Hi"}]}
+answer     {"access_programs":null,"background":false,"instructions":null,"max_output_tokens":1000,"max_tool_calls":null,"metadata":{},"parallel_tool_calls":true,"previous_response_id":null,"prompt_cache_key":null,"reasoning":{"effort":null,"summary":null},"safety_identifier":null,"store":false,"temperature":null,"text":{"format":{"type":"text"},"verbosity":"medium"},"tool_choice":"auto","tools":[],"top_logprobs":0,"top_p":null,"truncation":"disabled","user":null}
+
+stream
+  openai     stream = true
+  anthropic  stream = true
+  gemini     nothing
+  bedrock    nothing
+  mistral    stream = true
+  ollama     stream = true
+             stream_options.include_usage = true
+  answer     nothing
+
+stream_options
+  openai     stream = true
+             stream_options.include_obfuscation = false
+  anthropic  stream = true
+  gemini     nothing
+  bedrock    nothing
+  mistral    stream = true
+  ollama     stream = true
+             stream_options.include_usage = true
+  answer     nothing
+
+max_output_tokens
+  openai     max_output_tokens = 50
+  anthropic  max_tokens = 50
+  gemini     generationConfig.maxOutputTokens = 50
+  bedrock    inferenceConfig.maxTokens = 50
+  mistral    max_tokens = 50
+  ollama     max_tokens = 50
+  answer     max_output_tokens = 50
+
+max_output_tokens over the limit
+  openai     nothing
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    nothing
+  ollama     nothing
+  answer     nothing
+
+n
+  openai     n = 1
+  anthropic  RZ-AI-002: n has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: n has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: n has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: n has no counterpart in dialect mistral
+  ollama     RZ-AI-002: n has no counterpart in dialect ollama
+
+temperature
+  openai     temperature = 0.50
+  anthropic  temperature = 0.50
+  gemini     generationConfig.temperature = 0.50
+  bedrock    inferenceConfig.temperature = 0.50
+  mistral    temperature = 0.50
+  ollama     temperature = 0.50
+  answer     temperature = 0.50
+
+temperature of 1.2
+  openai     temperature = 1.2
+  anthropic  RZ-AI-002: temperature is above the highest one of dialect anthropic
+  gemini     generationConfig.temperature = 1.2
+  bedrock    RZ-AI-002: temperature is above the highest one of dialect bedrock
+  mistral    temperature = 1.2
+  ollama     temperature = 1.2
+  answer     temperature = 1.2
+
+temperature of 1.8
+  openai     temperature = 1.8
+  anthropic  RZ-AI-002: temperature is above the highest one of dialect anthropic
+  gemini     generationConfig.temperature = 1.8
+  bedrock    RZ-AI-002: temperature is above the highest one of dialect bedrock
+  mistral    RZ-AI-002: temperature is above the highest one of dialect mistral
+  ollama     temperature = 1.8
+  answer     temperature = 1.8
+
+top_p
+  openai     top_p = 0.9
+  anthropic  top_p = 0.9
+  gemini     generationConfig.topP = 0.9
+  bedrock    inferenceConfig.topP = 0.9
+  mistral    top_p = 0.9
+  ollama     top_p = 0.9
+  answer     top_p = 0.9
+
+top_logprobs alone
+  openai     top_logprobs = 3
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    nothing
+  ollama     nothing
+  answer     nothing
+
+include of log probabilities
+  openai     include[0] = "message.output_text.logprobs"
+  anthropic  RZ-AI-002: include[0] has no counterpart in dialect anthropic
+  gemini     generationConfig.responseLogprobs = true
+  bedrock    RZ-AI-002: include[0] has no counterpart in dialect bedrock
+  mistral    logprobs = true
+  ollama     logprobs = true
+  answer     nothing
+
+include of log probabilities with top_logprobs
+  openai     include[0] = "message.output_text.logprobs"
+             top_logprobs = 3
+  anthropic  RZ-AI-002: include[0] has no counterpart in dialect anthropic
+  gemini     generationConfig.logprobs = 3
+             generationConfig.responseLogprobs = true
+  bedrock    RZ-AI-002: include[0] has no counterpart in dialect bedrock
+  mistral    logprobs = true
+             top_logprobs = 3
+  ollama     logprobs = true
+             top_logprobs = 3
+  answer     top_logprobs = 3
+
+include of encrypted reasoning
+  openai     include[0] = "reasoning.encrypted_content"
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    nothing
+  ollama     nothing
+  answer     nothing
+
+include of what tools of OpenAI find
+  openai     include[0] = "web_search_call.results"
+             include[1] = "web_search_call.action.sources"
+             include[2] = "file_search_call.results"
+             include[3] = "code_interpreter_call.outputs"
+             include[4] = "computer_call_output.output.image_url"
+             include[5] = "message.input_image.image_url"
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    nothing
+  ollama     nothing
+  answer     nothing
+
+include of something unknown
+  openai     include[0] = "message.output_text.tokens"
+  anthropic  RZ-AI-002: include[0] has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: include[0] has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: include[0] has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: include[0] has no counterpart in dialect mistral
+  ollama     RZ-AI-002: include[0] has no counterpart in dialect ollama
+
+reasoning effort none
+  openai     reasoning.effort = "none"
+  anthropic  thinking.type = "disabled"
+  gemini     RZ-AI-002: reasoning.effort has no counterpart in dialect gemini
+  bedrock    additionalModelRequestFields.thinking.type = "disabled"
+  mistral    reasoning_effort = "none"
+  ollama     reasoning_effort = "none"
+  answer     reasoning.effort = "none"
+
+reasoning effort minimal
+  openai     reasoning.effort = "minimal"
+  anthropic  output_config.effort = "low"
+             thinking.display = "omitted"
+             thinking.type = "adaptive"
+  gemini     generationConfig.thinkingConfig.thinkingLevel = "minimal"
+  bedrock    additionalModelRequestFields.thinking.display = "omitted"
+             additionalModelRequestFields.thinking.type = "adaptive"
+             outputConfig.effort = "low"
+  mistral    reasoning_effort = "minimal"
+  ollama     reasoning_effort = "minimal"
+  answer     reasoning.effort = "minimal"
+
+reasoning effort low
+  openai     reasoning.effort = "low"
+  anthropic  output_config.effort = "low"
+             thinking.display = "omitted"
+             thinking.type = "adaptive"
+  gemini     generationConfig.thinkingConfig.thinkingLevel = "low"
+  bedrock    additionalModelRequestFields.thinking.display = "omitted"
+             additionalModelRequestFields.thinking.type = "adaptive"
+             outputConfig.effort = "low"
+  mistral    reasoning_effort = "low"
+  ollama     reasoning_effort = "low"
+  answer     reasoning.effort = "low"
+
+reasoning effort medium
+  openai     reasoning.effort = "medium"
+  anthropic  output_config.effort = "medium"
+             thinking.display = "omitted"
+             thinking.type = "adaptive"
+  gemini     generationConfig.thinkingConfig.thinkingLevel = "medium"
+  bedrock    additionalModelRequestFields.thinking.display = "omitted"
+             additionalModelRequestFields.thinking.type = "adaptive"
+             outputConfig.effort = "medium"
+  mistral    reasoning_effort = "medium"
+  ollama     reasoning_effort = "medium"
+  answer     reasoning.effort = "medium"
+
+reasoning effort high
+  openai     reasoning.effort = "high"
+  anthropic  output_config.effort = "high"
+             thinking.display = "omitted"
+             thinking.type = "adaptive"
+  gemini     generationConfig.thinkingConfig.thinkingLevel = "high"
+  bedrock    additionalModelRequestFields.thinking.display = "omitted"
+             additionalModelRequestFields.thinking.type = "adaptive"
+             outputConfig.effort = "high"
+  mistral    reasoning_effort = "high"
+  ollama     reasoning_effort = "high"
+  answer     reasoning.effort = "high"
+
+reasoning effort xhigh
+  openai     reasoning.effort = "xhigh"
+  anthropic  output_config.effort = "xhigh"
+             thinking.display = "omitted"
+             thinking.type = "adaptive"
+  gemini     generationConfig.thinkingConfig.thinkingLevel = "xhigh"
+  bedrock    additionalModelRequestFields.thinking.display = "omitted"
+             additionalModelRequestFields.thinking.type = "adaptive"
+             outputConfig.effort = "xhigh"
+  mistral    reasoning_effort = "xhigh"
+  ollama     reasoning_effort = "xhigh"
+  answer     reasoning.effort = "xhigh"
+
+reasoning effort max
+  openai     reasoning.effort = "max"
+  anthropic  output_config.effort = "max"
+             thinking.display = "omitted"
+             thinking.type = "adaptive"
+  gemini     RZ-AI-002: reasoning.effort has no counterpart in dialect gemini
+  bedrock    additionalModelRequestFields.thinking.display = "omitted"
+             additionalModelRequestFields.thinking.type = "adaptive"
+             outputConfig.effort = "max"
+  mistral    reasoning_effort = "max"
+  ollama     reasoning_effort = "max"
+  answer     reasoning.effort = "max"
+
+reasoning effort null
+  openai     reasoning.effort = null
+             reasoning.summary = null
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    nothing
+  ollama     nothing
+  answer     nothing
+
+reasoning summary
+  openai     reasoning.summary = "auto"
+  anthropic  thinking.display = "summarized"
+             thinking.type = "adaptive"
+  gemini     generationConfig.thinkingConfig.includeThoughts = true
+  bedrock    additionalModelRequestFields.thinking.display = "summarized"
+             additionalModelRequestFields.thinking.type = "adaptive"
+  mistral    nothing
+  ollama     nothing
+  answer     reasoning.summary = "auto"
+
+reasoning summary with an effort
+  openai     reasoning.effort = "high"
+             reasoning.summary = "detailed"
+  anthropic  output_config.effort = "high"
+             thinking.display = "summarized"
+             thinking.type = "adaptive"
+  gemini     generationConfig.thinkingConfig.includeThoughts = true
+             generationConfig.thinkingConfig.thinkingLevel = "high"
+  bedrock    additionalModelRequestFields.thinking.display = "summarized"
+             additionalModelRequestFields.thinking.type = "adaptive"
+             outputConfig.effort = "high"
+  mistral    reasoning_effort = "high"
+  ollama     reasoning_effort = "high"
+  answer     reasoning.effort = "high"
+             reasoning.summary = "detailed"
+
+reasoning summary without reasoning
+  openai     reasoning.effort = "none"
+             reasoning.summary = "concise"
+  anthropic  thinking.type = "disabled"
+  gemini     RZ-AI-002: reasoning.effort has no counterpart in dialect gemini
+  bedrock    additionalModelRequestFields.thinking.type = "disabled"
+  mistral    reasoning_effort = "none"
+  ollama     reasoning_effort = "none"
+  answer     reasoning.effort = "none"
+             reasoning.summary = "concise"
+
+reasoning generate_summary
+  openai     reasoning.generate_summary = "concise"
+  anthropic  thinking.display = "summarized"
+             thinking.type = "adaptive"
+  gemini     generationConfig.thinkingConfig.includeThoughts = true
+  bedrock    additionalModelRequestFields.thinking.display = "summarized"
+             additionalModelRequestFields.thinking.type = "adaptive"
+  mistral    nothing
+  ollama     nothing
+  answer     reasoning.summary = "concise"
+
+reasoning summary of an unknown kind
+  openai     reasoning.summary = "poem"
+  anthropic  RZ-AI-002: reasoning.summary has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: reasoning.summary has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: reasoning.summary has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: reasoning.summary has no counterpart in dialect mistral
+  ollama     RZ-AI-002: reasoning.summary has no counterpart in dialect ollama
+
+reasoning context auto
+  openai     reasoning.context = "auto"
+             reasoning.mode = "standard"
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    nothing
+  ollama     nothing
+  answer     nothing
+
+reasoning context of all turns
+  openai     reasoning.context = "all_turns"
+  anthropic  RZ-AI-002: reasoning.context has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: reasoning.context has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: reasoning.context has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: reasoning.context has no counterpart in dialect mistral
+  ollama     RZ-AI-002: reasoning.context has no counterpart in dialect ollama
+
+reasoning mode pro
+  openai     reasoning.mode = "pro"
+  anthropic  RZ-AI-002: reasoning.mode has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: reasoning.mode has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: reasoning.mode has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: reasoning.mode has no counterpart in dialect mistral
+  ollama     RZ-AI-002: reasoning.mode has no counterpart in dialect ollama
+
+reasoning experimental
+  openai     reasoning.experimental.persistent.deadline = "24h"
+  anthropic  RZ-AI-002: reasoning.experimental has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: reasoning.experimental has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: reasoning.experimental has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: reasoning.experimental has no counterpart in dialect mistral
+  ollama     RZ-AI-002: reasoning.experimental has no counterpart in dialect ollama
+
+text format text
+  openai     text.format.type = "text"
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    nothing
+  ollama     nothing
+  answer     nothing
+
+text format json_object
+  openai     text.format.type = "json_object"
+  anthropic  RZ-AI-002: text.format has no counterpart in dialect anthropic
+  gemini     generationConfig.responseMimeType = "application/json"
+  bedrock    RZ-AI-002: text.format has no counterpart in dialect bedrock
+  mistral    response_format.type = "json_object"
+  ollama     response_format.type = "json_object"
+  answer     text.format.type = "json_object"
+
+text format json_schema
+  openai     text.format.description = "A city"
+             text.format.name = "city"
+             text.format.schema.properties.name.type = "string"
+             text.format.schema.type = "object"
+             text.format.strict = true
+             text.format.type = "json_schema"
+  anthropic  output_config.format.schema.description = "A city"
+             output_config.format.schema.properties.name.type = "string"
+             output_config.format.schema.type = "object"
+             output_config.format.type = "json_schema"
+  gemini     generationConfig.responseJsonSchema.description = "A city"
+             generationConfig.responseJsonSchema.properties.name.type = "string"
+             generationConfig.responseJsonSchema.type = "object"
+             generationConfig.responseMimeType = "application/json"
+  bedrock    outputConfig.textFormat.structure.jsonSchema.description = "A city"
+             outputConfig.textFormat.structure.jsonSchema.name = "city"
+             outputConfig.textFormat.structure.jsonSchema.schema = "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}}}"
+             outputConfig.textFormat.type = "json_schema"
+  mistral    response_format.json_schema.description = "A city"
+             response_format.json_schema.name = "city"
+             response_format.json_schema.schema.properties.name.type = "string"
+             response_format.json_schema.schema.type = "object"
+             response_format.json_schema.strict = true
+             response_format.type = "json_schema"
+  ollama     response_format.json_schema.description = "A city"
+             response_format.json_schema.name = "city"
+             response_format.json_schema.schema.properties.name.type = "string"
+             response_format.json_schema.schema.type = "object"
+             response_format.json_schema.strict = true
+             response_format.type = "json_schema"
+  answer     text.format.description = "A city"
+             text.format.name = "city"
+             text.format.schema.properties.name.type = "string"
+             text.format.schema.type = "object"
+             text.format.strict = true
+             text.format.type = "json_schema"
+
+text format json_schema without a name
+  openai     text.format.schema = {}
+             text.format.type = "json_schema"
+  anthropic  RZ-AI-002: text.format has no name
+  gemini     RZ-AI-002: text.format has no name
+  bedrock    RZ-AI-002: text.format has no name
+  mistral    RZ-AI-002: text.format has no name
+  ollama     RZ-AI-002: text.format has no name
+
+text format of another type
+  openai     text.format.type = "grammar"
+  anthropic  RZ-AI-002: text.format has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: text.format has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: text.format has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: text.format has no counterpart in dialect mistral
+  ollama     RZ-AI-002: text.format has no counterpart in dialect ollama
+
+text verbosity medium
+  openai     text.verbosity = "medium"
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    nothing
+  ollama     nothing
+  answer     nothing
+
+text verbosity high
+  openai     text.verbosity = "high"
+  anthropic  RZ-AI-002: text.verbosity has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: text.verbosity has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: text.verbosity has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: text.verbosity has no counterpart in dialect mistral
+  ollama     RZ-AI-002: text.verbosity has no counterpart in dialect ollama
+
+metadata
+  openai     metadata.team = "search"
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    metadata.team = "search"
+  ollama     nothing
+  answer     metadata.team = "search"
+             metadata is gone
+
+user
+  openai     user = "u-1"
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    nothing
+  ollama     nothing
+  answer     user = "u-1"
+
+safety_identifier
+  openai     safety_identifier = "s-1"
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    nothing
+  ollama     nothing
+  answer     safety_identifier = "s-1"
+
+store true
+  openai     store = true
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    nothing
+  ollama     nothing
+  answer     nothing
+
+store false
+  openai     store = false
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    nothing
+  ollama     nothing
+  answer     nothing
+
+service_tier
+  openai     service_tier = "flex"
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    nothing
+  ollama     nothing
+  answer     nothing
+
+max_tool_calls
+  openai     max_tool_calls = 3
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    nothing
+  ollama     nothing
+  answer     max_tool_calls = 3
+
+moderation
+  openai     moderation.policy.input.mode = "score"
+  anthropic  RZ-AI-002: moderation has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: moderation has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: moderation has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: moderation has no counterpart in dialect mistral
+  ollama     RZ-AI-002: moderation has no counterpart in dialect ollama
+
+moderation by a model of the client
+  openai     RZ-AI-002: moderation.model chooses another model, which is up to the operator
+  anthropic  RZ-AI-002: moderation.model chooses another model, which is up to the operator
+  gemini     RZ-AI-002: moderation.model chooses another model, which is up to the operator
+  bedrock    RZ-AI-002: moderation.model chooses another model, which is up to the operator
+  mistral    RZ-AI-002: moderation.model chooses another model, which is up to the operator
+  ollama     RZ-AI-002: moderation.model chooses another model, which is up to the operator
+
+prompt_cache_key
+  openai     prompt_cache_key = "k-1"
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    prompt_cache_key = "k-1"
+  ollama     nothing
+  answer     prompt_cache_key = "k-1"
+
+prompt_cache_options
+  openai     prompt_cache_options.mode = "explicit"
+             prompt_cache_options.prewarm = false
+             prompt_cache_options.ttl = "30m"
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    nothing
+  ollama     nothing
+  answer     nothing
+
+prompt_cache_options prewarm
+  openai     prompt_cache_options.prewarm = true
+  anthropic  RZ-AI-002: prompt_cache_options.prewarm has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: prompt_cache_options.prewarm has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: prompt_cache_options.prewarm has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: prompt_cache_options.prewarm has no counterpart in dialect mistral
+  ollama     RZ-AI-002: prompt_cache_options.prewarm has no counterpart in dialect ollama
+
+prompt_cache_options comparison_response_id
+  openai     prompt_cache_options.comparison_response_id = "resp_1"
+  anthropic  RZ-AI-002: prompt_cache_options.comparison_response_id has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: prompt_cache_options.comparison_response_id has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: prompt_cache_options.comparison_response_id has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: prompt_cache_options.comparison_response_id has no counterpart in dialect mistral
+  ollama     RZ-AI-002: prompt_cache_options.comparison_response_id has no counterpart in dialect ollama
+
+prompt_cache_retention
+  openai     prompt_cache_retention = "24h"
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    nothing
+  ollama     nothing
+  answer     nothing
+
+truncation disabled
+  openai     truncation = "disabled"
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    nothing
+  ollama     nothing
+  answer     nothing
+
+truncation auto
+  openai     truncation = "auto"
+  anthropic  RZ-AI-002: truncation has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: truncation has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: truncation has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: truncation has no counterpart in dialect mistral
+  ollama     RZ-AI-002: truncation has no counterpart in dialect ollama
+
+context_management of nothing
+  openai     context_management = []
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    nothing
+  ollama     nothing
+  answer     nothing
+
+context_management
+  openai     context_management[0].compact_threshold = 1000
+             context_management[0].type = "compaction"
+  anthropic  RZ-AI-002: context_management has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: context_management has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: context_management has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: context_management has no counterpart in dialect mistral
+  ollama     RZ-AI-002: context_management has no counterpart in dialect ollama
+
+background false
+  openai     background = false
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    nothing
+  ollama     nothing
+  answer     nothing
+
+background true
+  openai     RZ-AI-002: background asks for an answer that comes later, whose usage could not be settled
+  anthropic  RZ-AI-002: background asks for an answer that comes later, whose usage could not be settled
+  gemini     RZ-AI-002: background asks for an answer that comes later, whose usage could not be settled
+  bedrock    RZ-AI-002: background asks for an answer that comes later, whose usage could not be settled
+  mistral    RZ-AI-002: background asks for an answer that comes later, whose usage could not be settled
+  ollama     RZ-AI-002: background asks for an answer that comes later, whose usage could not be settled
+
+background_options
+  openai     background_options.completion_window = "soonest"
+             background_options.continuation_id = "job-1"
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    nothing
+  ollama     nothing
+  answer     nothing
+
+background_options for later
+  openai     background_options.completion_window = "24h"
+  anthropic  RZ-AI-002: background_options.completion_window has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: background_options.completion_window has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: background_options.completion_window has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: background_options.completion_window has no counterpart in dialect mistral
+  ollama     RZ-AI-002: background_options.completion_window has no counterpart in dialect ollama
+
+access_programs standard
+  openai     access_programs.cyber = "standard"
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    nothing
+  ollama     nothing
+  answer     nothing
+
+access_programs trusted
+  openai     access_programs.cyber = "trusted"
+  anthropic  RZ-AI-002: access_programs.cyber has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: access_programs.cyber has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: access_programs.cyber has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: access_programs.cyber has no counterpart in dialect mistral
+  ollama     RZ-AI-002: access_programs.cyber has no counterpart in dialect ollama
+
+image context_compression auto
+  openai     image.context_compression = "auto"
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    nothing
+  ollama     nothing
+  answer     nothing
+
+image context_compression enabled
+  openai     image.context_compression = "enabled"
+  anthropic  RZ-AI-002: image.context_compression has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: image.context_compression has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: image.context_compression has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: image.context_compression has no counterpart in dialect mistral
+  ollama     RZ-AI-002: image.context_compression has no counterpart in dialect ollama
+
+storage_routing
+  openai     storage_routing.routing_key = "north"
+  anthropic  RZ-AI-002: storage_routing has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: storage_routing has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: storage_routing has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: storage_routing has no counterpart in dialect mistral
+  ollama     RZ-AI-002: storage_routing has no counterpart in dialect ollama
+
+previous_response_id
+  openai     previous_response_id = "resp_1"
+  anthropic  RZ-AI-002: previous_response_id has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: previous_response_id has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: previous_response_id has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: previous_response_id has no counterpart in dialect mistral
+  ollama     RZ-AI-002: previous_response_id has no counterpart in dialect ollama
+
+previous_response_id of the façade
+  openai     RZ-AI-002: previous_response_id is an ID that this gateway has made, under which nobody has anything in store
+  anthropic  RZ-AI-002: previous_response_id is an ID that this gateway has made, under which nobody has anything in store
+  gemini     RZ-AI-002: previous_response_id is an ID that this gateway has made, under which nobody has anything in store
+  bedrock    RZ-AI-002: previous_response_id is an ID that this gateway has made, under which nobody has anything in store
+  mistral    RZ-AI-002: previous_response_id is an ID that this gateway has made, under which nobody has anything in store
+  ollama     RZ-AI-002: previous_response_id is an ID that this gateway has made, under which nobody has anything in store
+
+conversation
+  openai     conversation = "conv_1"
+  anthropic  RZ-AI-002: conversation has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: conversation has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: conversation has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: conversation has no counterpart in dialect mistral
+  ollama     RZ-AI-002: conversation has no counterpart in dialect ollama
+
+prompt
+  openai     prompt.id = "pmpt_1"
+  anthropic  RZ-AI-002: prompt has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: prompt has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: prompt has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: prompt has no counterpart in dialect mistral
+  ollama     RZ-AI-002: prompt has no counterpart in dialect ollama
+
+cache_control of the request
+  openai     nothing
+             1 markers dropped
+  anthropic  cache_control.type = "ephemeral"
+  gemini     nothing
+             1 markers dropped
+  bedrock    messages[0].content[1].cachePoint.type = "default"
+  mistral    nothing
+             1 markers dropped
+  ollama     nothing
+             1 markers dropped
+  answer     nothing
+
+a member that OpenAI does not have
+  openai     guardrailConfig.guardrailIdentifier = "g"
+  anthropic  RZ-AI-002: guardrailConfig has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: guardrailConfig has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: guardrailConfig has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: guardrailConfig has no counterpart in dialect mistral
+  ollama     RZ-AI-002: guardrailConfig has no counterpart in dialect ollama
+
+a member that is null
+  openai     background = null
+             guardrailConfig = null
+             include = null
+             previous_response_id = null
+             reasoning = null
+             temperature = null
+             text = null
+             tools = null
+             truncation = null
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    nothing
+  ollama     nothing
+  answer     nothing
+
+tools
+  openai     tools[0].description = "Does it"
+             tools[0].name = "f"
+             tools[0].parameters.properties.a.type = "string"
+             tools[0].parameters.type = "object"
+             tools[0].strict = false
+             tools[0].type = "function"
+             tools[1].name = "g"
+             tools[1].parameters = null
+             tools[1].strict = null
+             tools[1].type = "function"
+  anthropic  tools[0].description = "Does it"
+             tools[0].input_schema.properties.a.type = "string"
+             tools[0].input_schema.type = "object"
+             tools[0].name = "f"
+             tools[1].input_schema.properties = {}
+             tools[1].input_schema.type = "object"
+             tools[1].name = "g"
+  gemini     tools[0].functionDeclarations[0].description = "Does it"
+             tools[0].functionDeclarations[0].name = "f"
+             tools[0].functionDeclarations[0].parametersJsonSchema.properties.a.type = "string"
+             tools[0].functionDeclarations[0].parametersJsonSchema.type = "object"
+             tools[0].functionDeclarations[1].name = "g"
+  bedrock    toolConfig.tools[0].toolSpec.description = "Does it"
+             toolConfig.tools[0].toolSpec.inputSchema.json.properties.a.type = "string"
+             toolConfig.tools[0].toolSpec.inputSchema.json.type = "object"
+             toolConfig.tools[0].toolSpec.name = "f"
+             toolConfig.tools[1].toolSpec.inputSchema.json.properties = {}
+             toolConfig.tools[1].toolSpec.inputSchema.json.type = "object"
+             toolConfig.tools[1].toolSpec.name = "g"
+  mistral    tools[0].function.description = "Does it"
+             tools[0].function.name = "f"
+             tools[0].function.parameters.properties.a.type = "string"
+             tools[0].function.parameters.type = "object"
+             tools[0].type = "function"
+             tools[1].function.name = "g"
+             tools[1].function.parameters.properties = {}
+             tools[1].function.parameters.type = "object"
+             tools[1].type = "function"
+  ollama     tools[0].function.description = "Does it"
+             tools[0].function.name = "f"
+             tools[0].function.parameters.properties.a.type = "string"
+             tools[0].function.parameters.type = "object"
+             tools[0].type = "function"
+             tools[1].function.name = "g"
+             tools[1].function.parameters.properties = {}
+             tools[1].function.parameters.type = "object"
+             tools[1].type = "function"
+  answer     tools[0].description = "Does it"
+             tools[0].name = "f"
+             tools[0].parameters.properties.a.type = "string"
+             tools[0].parameters.type = "object"
+             tools[0].strict = false
+             tools[0].type = "function"
+             tools[1].description = null
+             tools[1].name = "g"
+             tools[1].parameters = null
+             tools[1].strict = false
+             tools[1].type = "function"
+             tools is gone
+
+tools that are strict
+  openai     tools[0].name = "f"
+             tools[0].parameters.additionalProperties = false
+             tools[0].parameters.properties = {}
+             tools[0].parameters.type = "object"
+             tools[0].strict = true
+             tools[0].type = "function"
+  anthropic  tools[0].input_schema.additionalProperties = false
+             tools[0].input_schema.properties = {}
+             tools[0].input_schema.type = "object"
+             tools[0].name = "f"
+             tools[0].strict = true
+  gemini     toolConfig.functionCallingConfig.mode = "VALIDATED"
+             tools[0].functionDeclarations[0].name = "f"
+             tools[0].functionDeclarations[0].parametersJsonSchema.additionalProperties = false
+             tools[0].functionDeclarations[0].parametersJsonSchema.properties = {}
+             tools[0].functionDeclarations[0].parametersJsonSchema.type = "object"
+  bedrock    toolConfig.tools[0].toolSpec.inputSchema.json.additionalProperties = false
+             toolConfig.tools[0].toolSpec.inputSchema.json.properties = {}
+             toolConfig.tools[0].toolSpec.inputSchema.json.type = "object"
+             toolConfig.tools[0].toolSpec.name = "f"
+             toolConfig.tools[0].toolSpec.strict = true
+  mistral    tools[0].function.name = "f"
+             tools[0].function.parameters.additionalProperties = false
+             tools[0].function.parameters.properties = {}
+             tools[0].function.parameters.type = "object"
+             tools[0].function.strict = true
+             tools[0].type = "function"
+  ollama     RZ-AI-002: tools[0].strict has no counterpart in dialect ollama
+  answer     tools[0].description = null
+             tools[0].name = "f"
+             tools[0].parameters.additionalProperties = false
+             tools[0].parameters.properties = {}
+             tools[0].parameters.type = "object"
+             tools[0].strict = true
+             tools[0].type = "function"
+             tools is gone
+
+tools without a type of parameters
+  openai     tools[0].description = " "
+             tools[0].name = "f"
+             tools[0].parameters = {}
+             tools[0].type = "function"
+  anthropic  tools[0].input_schema.type = "object"
+             tools[0].name = "f"
+  gemini     tools[0].functionDeclarations[0].name = "f"
+             tools[0].functionDeclarations[0].parametersJsonSchema.type = "object"
+  bedrock    toolConfig.tools[0].toolSpec.inputSchema.json.type = "object"
+             toolConfig.tools[0].toolSpec.name = "f"
+  mistral    tools[0].function.description = " "
+             tools[0].function.name = "f"
+             tools[0].function.parameters.type = "object"
+             tools[0].type = "function"
+  ollama     tools[0].function.description = " "
+             tools[0].function.name = "f"
+             tools[0].function.parameters.type = "object"
+             tools[0].type = "function"
+  answer     tools[0].description = " "
+             tools[0].name = "f"
+             tools[0].parameters = {}
+             tools[0].strict = false
+             tools[0].type = "function"
+             tools is gone
+
+tools with members that say nothing
+  openai     tools[0].allowed_callers[0] = "direct"
+             tools[0].allowed_callers[1] = "programmatic"
+             tools[0].async = false
+             tools[0].defer_loading = false
+             tools[0].name = "f"
+             tools[0].type = "function"
+  anthropic  tools[0].input_schema.properties = {}
+             tools[0].input_schema.type = "object"
+             tools[0].name = "f"
+  gemini     tools[0].functionDeclarations[0].name = "f"
+  bedrock    toolConfig.tools[0].toolSpec.inputSchema.json.properties = {}
+             toolConfig.tools[0].toolSpec.inputSchema.json.type = "object"
+             toolConfig.tools[0].toolSpec.name = "f"
+  mistral    tools[0].function.name = "f"
+             tools[0].function.parameters.properties = {}
+             tools[0].function.parameters.type = "object"
+             tools[0].type = "function"
+  ollama     tools[0].function.name = "f"
+             tools[0].function.parameters.properties = {}
+             tools[0].function.parameters.type = "object"
+             tools[0].type = "function"
+  answer     tools[0].description = null
+             tools[0].name = "f"
+             tools[0].parameters = null
+             tools[0].strict = false
+             tools[0].type = "function"
+             tools is gone
+
+tools that load later
+  openai     tools[0].defer_loading = true
+             tools[0].name = "f"
+             tools[0].type = "function"
+  anthropic  RZ-AI-002: tools[0].defer_loading has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: tools[0].defer_loading has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: tools[0].defer_loading has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: tools[0].defer_loading has no counterpart in dialect mistral
+  ollama     RZ-AI-002: tools[0].defer_loading has no counterpart in dialect ollama
+
+tools that answer later
+  openai     tools[0].async = true
+             tools[0].name = "f"
+             tools[0].type = "function"
+  anthropic  RZ-AI-002: tools[0].async has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: tools[0].async has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: tools[0].async has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: tools[0].async has no counterpart in dialect mistral
+  ollama     RZ-AI-002: tools[0].async has no counterpart in dialect ollama
+
+tools for programs alone
+  openai     tools[0].allowed_callers[0] = "programmatic"
+             tools[0].name = "f"
+             tools[0].type = "function"
+  anthropic  RZ-AI-002: tools[0].allowed_callers has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: tools[0].allowed_callers has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: tools[0].allowed_callers has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: tools[0].allowed_callers has no counterpart in dialect mistral
+  ollama     RZ-AI-002: tools[0].allowed_callers has no counterpart in dialect ollama
+
+tools with an output_schema
+  openai     tools[0].name = "f"
+             tools[0].output_schema.type = "object"
+             tools[0].type = "function"
+  anthropic  RZ-AI-002: tools[0].output_schema has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: tools[0].output_schema has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: tools[0].output_schema has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: tools[0].output_schema has no counterpart in dialect mistral
+  ollama     RZ-AI-002: tools[0].output_schema has no counterpart in dialect ollama
+
+tools with a cache_control
+  openai     tools[0].cache_control.type = "ephemeral"
+             tools[0].name = "f"
+             tools[0].type = "function"
+  anthropic  RZ-AI-002: tools[0].cache_control has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: tools[0].cache_control has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: tools[0].cache_control has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: tools[0].cache_control has no counterpart in dialect mistral
+  ollama     RZ-AI-002: tools[0].cache_control has no counterpart in dialect ollama
+
+custom tool
+  openai     tools[0].name = "f"
+             tools[0].type = "custom"
+  anthropic  RZ-AI-002: tools[0] is of type custom, which has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: tools[0] is of type custom, which has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: tools[0] is of type custom, which has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: tools[0] is of type custom, which has no counterpart in dialect mistral
+  ollama     RZ-AI-002: tools[0] is of type custom, which has no counterpart in dialect ollama
+
+web search
+  openai     tools[0].type = "web_search"
+  anthropic  RZ-AI-002: tools[0] is of type web_search, which has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: tools[0] is of type web_search, which has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: tools[0] is of type web_search, which has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: tools[0] is of type web_search, which has no counterpart in dialect mistral
+  ollama     RZ-AI-002: tools[0] is of type web_search, which has no counterpart in dialect ollama
+
+file search
+  openai     tools[0].type = "file_search"
+             tools[0].vector_store_ids[0] = "vs_1"
+  anthropic  RZ-AI-002: tools[0] is of type file_search, which has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: tools[0] is of type file_search, which has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: tools[0] is of type file_search, which has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: tools[0] is of type file_search, which has no counterpart in dialect mistral
+  ollama     RZ-AI-002: tools[0] is of type file_search, which has no counterpart in dialect ollama
+
+code interpreter
+  openai     tools[0].container.type = "auto"
+             tools[0].type = "code_interpreter"
+  anthropic  RZ-AI-002: tools[0] is of type code_interpreter, which has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: tools[0] is of type code_interpreter, which has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: tools[0] is of type code_interpreter, which has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: tools[0] is of type code_interpreter, which has no counterpart in dialect mistral
+  ollama     RZ-AI-002: tools[0] is of type code_interpreter, which has no counterpart in dialect ollama
+
+MCP server
+  openai     tools[0].server_label = "mail"
+             tools[0].server_url = "https://mail.example/mcp"
+             tools[0].type = "mcp"
+  anthropic  RZ-AI-002: tools[0] is of type mcp, which has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: tools[0] is of type mcp, which has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: tools[0] is of type mcp, which has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: tools[0] is of type mcp, which has no counterpart in dialect mistral
+  ollama     RZ-AI-002: tools[0] is of type mcp, which has no counterpart in dialect ollama
+
+namespace of tools
+  openai     tools[0].name = "n"
+             tools[0].tools = []
+             tools[0].type = "namespace"
+  anthropic  RZ-AI-002: tools[0] is of type namespace, which has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: tools[0] is of type namespace, which has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: tools[0] is of type namespace, which has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: tools[0] is of type namespace, which has no counterpart in dialect mistral
+  ollama     RZ-AI-002: tools[0] is of type namespace, which has no counterpart in dialect ollama
+
+tool of an unknown type
+  openai     tools[0].type = "time_travel"
+  anthropic  RZ-AI-002: tools[0] has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: tools[0] has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: tools[0] has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: tools[0] has no counterpart in dialect mistral
+  ollama     RZ-AI-002: tools[0] has no counterpart in dialect ollama
+
+tool_choice auto, beside tools
+  openai     tool_choice = "auto"
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    nothing
+  ollama     nothing
+  answer     nothing
+
+tool_choice none, beside tools
+  openai     tool_choice = "none"
+  anthropic  tool_choice.type = "none"
+  gemini     toolConfig.functionCallingConfig.mode = "NONE"
+  bedrock    toolConfig.tools[0].toolSpec.description is gone
+             toolConfig.tools[0].toolSpec.inputSchema.json.properties.a.type is gone
+             toolConfig.tools[0].toolSpec.inputSchema.json.type is gone
+             toolConfig.tools[0].toolSpec.name is gone
+             toolConfig.tools[1].toolSpec.inputSchema.json.properties is gone
+             toolConfig.tools[1].toolSpec.inputSchema.json.type is gone
+             toolConfig.tools[1].toolSpec.name is gone
+  mistral    tool_choice = "none"
+  ollama     tools[0].function.description is gone
+             tools[0].function.name is gone
+             tools[0].function.parameters.properties.a.type is gone
+             tools[0].function.parameters.type is gone
+             tools[0].type is gone
+             tools[1].function.name is gone
+             tools[1].function.parameters.properties is gone
+             tools[1].function.parameters.type is gone
+             tools[1].type is gone
+  answer     tool_choice = "none"
+
+tool_choice required, beside tools
+  openai     tool_choice = "required"
+  anthropic  tool_choice.type = "any"
+  gemini     toolConfig.functionCallingConfig.mode = "ANY"
+  bedrock    toolConfig.toolChoice.any = {}
+  mistral    tool_choice = "required"
+  ollama     RZ-AI-002: tool_choice has no counterpart in dialect ollama
+  answer     tool_choice = "required"
+
+tool_choice of a function, beside tools
+  openai     tool_choice.name = "f"
+             tool_choice.type = "function"
+  anthropic  tool_choice.name = "f"
+             tool_choice.type = "tool"
+  gemini     toolConfig.functionCallingConfig.allowedFunctionNames[0] = "f"
+             toolConfig.functionCallingConfig.mode = "ANY"
+  bedrock    toolConfig.toolChoice.tool.name = "f"
+  mistral    tool_choice.function.name = "f"
+             tool_choice.type = "function"
+  ollama     RZ-AI-002: tool_choice has no counterpart in dialect ollama
+  answer     tool_choice.name = "f"
+             tool_choice.type = "function"
+             tool_choice is gone
+
+tool_choice of a function that is not there, beside tools
+  openai     tool_choice.name = "h"
+             tool_choice.type = "function"
+  anthropic  RZ-AI-002: tool_choice is a tool that the request does not offer
+  gemini     RZ-AI-002: tool_choice is a tool that the request does not offer
+  bedrock    RZ-AI-002: tool_choice is a tool that the request does not offer
+  mistral    RZ-AI-002: tool_choice is a tool that the request does not offer
+  ollama     RZ-AI-002: tool_choice is a tool that the request does not offer
+
+tool_choice of a custom tool, beside tools
+  openai     tool_choice.name = "f"
+             tool_choice.type = "custom"
+  anthropic  RZ-AI-002: tool_choice is of type custom, which has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: tool_choice is of type custom, which has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: tool_choice is of type custom, which has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: tool_choice is of type custom, which has no counterpart in dialect mistral
+  ollama     RZ-AI-002: tool_choice is of type custom, which has no counterpart in dialect ollama
+
+tool_choice of a tool of OpenAI, beside tools
+  openai     tool_choice.type = "web_search_preview"
+  anthropic  RZ-AI-002: tool_choice is of type web_search_preview, which has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: tool_choice is of type web_search_preview, which has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: tool_choice is of type web_search_preview, which has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: tool_choice is of type web_search_preview, which has no counterpart in dialect mistral
+  ollama     RZ-AI-002: tool_choice is of type web_search_preview, which has no counterpart in dialect ollama
+
+tool_choice of allowed tools, beside tools
+  openai     tool_choice.mode = "auto"
+             tool_choice.tools[0].name = "g"
+             tool_choice.tools[0].type = "function"
+             tool_choice.type = "allowed_tools"
+  anthropic  tools[0].input_schema.properties = {}
+             tools[0].name = "g"
+             tools[0].description is gone
+             tools[0].input_schema.properties.a.type is gone
+             tools[1].input_schema.properties is gone
+             tools[1].input_schema.type is gone
+             tools[1].name is gone
+  gemini     toolConfig.functionCallingConfig.allowedFunctionNames[0] = "g"
+             toolConfig.functionCallingConfig.mode = "VALIDATED"
+  bedrock    toolConfig.tools[0].toolSpec.inputSchema.json.properties = {}
+             toolConfig.tools[0].toolSpec.name = "g"
+             toolConfig.tools[0].toolSpec.description is gone
+             toolConfig.tools[0].toolSpec.inputSchema.json.properties.a.type is gone
+             toolConfig.tools[1].toolSpec.inputSchema.json.properties is gone
+             toolConfig.tools[1].toolSpec.inputSchema.json.type is gone
+             toolConfig.tools[1].toolSpec.name is gone
+  mistral    tools[0].function.name = "g"
+             tools[0].function.parameters.properties = {}
+             tools[0].function.description is gone
+             tools[0].function.parameters.properties.a.type is gone
+             tools[1].function.name is gone
+             tools[1].function.parameters.properties is gone
+             tools[1].function.parameters.type is gone
+             tools[1].type is gone
+  ollama     tools[0].function.name = "g"
+             tools[0].function.parameters.properties = {}
+             tools[0].function.description is gone
+             tools[0].function.parameters.properties.a.type is gone
+             tools[1].function.name is gone
+             tools[1].function.parameters.properties is gone
+             tools[1].function.parameters.type is gone
+             tools[1].type is gone
+  answer     tool_choice.mode = "auto"
+             tool_choice.tools[0].name = "g"
+             tool_choice.tools[0].type = "function"
+             tool_choice.type = "allowed_tools"
+             tool_choice is gone
+
+tool_choice of required allowed tools, beside tools
+  openai     tool_choice.mode = "required"
+             tool_choice.tools[0].name = "g"
+             tool_choice.tools[0].type = "function"
+             tool_choice.type = "allowed_tools"
+  anthropic  tool_choice.type = "any"
+             tools[0].input_schema.properties = {}
+             tools[0].name = "g"
+             tools[0].description is gone
+             tools[0].input_schema.properties.a.type is gone
+             tools[1].input_schema.properties is gone
+             tools[1].input_schema.type is gone
+             tools[1].name is gone
+  gemini     toolConfig.functionCallingConfig.allowedFunctionNames[0] = "g"
+             toolConfig.functionCallingConfig.mode = "ANY"
+  bedrock    toolConfig.toolChoice.any = {}
+             toolConfig.tools[0].toolSpec.inputSchema.json.properties = {}
+             toolConfig.tools[0].toolSpec.name = "g"
+             toolConfig.tools[0].toolSpec.description is gone
+             toolConfig.tools[0].toolSpec.inputSchema.json.properties.a.type is gone
+             toolConfig.tools[1].toolSpec.inputSchema.json.properties is gone
+             toolConfig.tools[1].toolSpec.inputSchema.json.type is gone
+             toolConfig.tools[1].toolSpec.name is gone
+  mistral    tool_choice = "required"
+             tools[0].function.name = "g"
+             tools[0].function.parameters.properties = {}
+             tools[0].function.description is gone
+             tools[0].function.parameters.properties.a.type is gone
+             tools[1].function.name is gone
+             tools[1].function.parameters.properties is gone
+             tools[1].function.parameters.type is gone
+             tools[1].type is gone
+  ollama     RZ-AI-002: tool_choice has no counterpart in dialect ollama
+  answer     tool_choice.mode = "required"
+             tool_choice.tools[0].name = "g"
+             tool_choice.tools[0].type = "function"
+             tool_choice.type = "allowed_tools"
+             tool_choice is gone
+
+tool_choice of no allowed tools, beside tools
+  openai     tool_choice.mode = "auto"
+             tool_choice.tools = []
+             tool_choice.type = "allowed_tools"
+  anthropic  tool_choice.type = "none"
+  gemini     toolConfig.functionCallingConfig.mode = "NONE"
+  bedrock    toolConfig.tools[0].toolSpec.description is gone
+             toolConfig.tools[0].toolSpec.inputSchema.json.properties.a.type is gone
+             toolConfig.tools[0].toolSpec.inputSchema.json.type is gone
+             toolConfig.tools[0].toolSpec.name is gone
+             toolConfig.tools[1].toolSpec.inputSchema.json.properties is gone
+             toolConfig.tools[1].toolSpec.inputSchema.json.type is gone
+             toolConfig.tools[1].toolSpec.name is gone
+  mistral    tool_choice = "none"
+  ollama     tools[0].function.description is gone
+             tools[0].function.name is gone
+             tools[0].function.parameters.properties.a.type is gone
+             tools[0].function.parameters.type is gone
+             tools[0].type is gone
+             tools[1].function.name is gone
+             tools[1].function.parameters.properties is gone
+             tools[1].function.parameters.type is gone
+             tools[1].type is gone
+  answer     tool_choice.mode = "auto"
+             tool_choice.tools = []
+             tool_choice.type = "allowed_tools"
+             tool_choice is gone
+
+tool_choice of an allowed tool of OpenAI, beside tools
+  openai     tool_choice.mode = "auto"
+             tool_choice.tools[0].server_label = "mail"
+             tool_choice.tools[0].type = "mcp"
+             tool_choice.type = "allowed_tools"
+  anthropic  RZ-AI-002: tool_choice.tools[0] is of type mcp, which has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: tool_choice.tools[0] is of type mcp, which has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: tool_choice.tools[0] is of type mcp, which has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: tool_choice.tools[0] is of type mcp, which has no counterpart in dialect mistral
+  ollama     RZ-AI-002: tool_choice.tools[0] is of type mcp, which has no counterpart in dialect ollama
+
+tool_choice of an allowed tool that is not there, beside tools
+  openai     tool_choice.mode = "auto"
+             tool_choice.tools[0].name = "h"
+             tool_choice.tools[0].type = "function"
+             tool_choice.type = "allowed_tools"
+  anthropic  RZ-AI-002: tool_choice.tools has a tool that the request does not offer
+  gemini     RZ-AI-002: tool_choice.tools has a tool that the request does not offer
+  bedrock    RZ-AI-002: tool_choice.tools has a tool that the request does not offer
+  mistral    RZ-AI-002: tool_choice.tools has a tool that the request does not offer
+  ollama     RZ-AI-002: tool_choice.tools has a tool that the request does not offer
+
+tool_choice required without tools
+  openai     tool_choice = "required"
+  anthropic  RZ-AI-002: tool_choice asks for a tool, and the request offers none
+  gemini     RZ-AI-002: tool_choice asks for a tool, and the request offers none
+  bedrock    RZ-AI-002: tool_choice asks for a tool, and the request offers none
+  mistral    RZ-AI-002: tool_choice asks for a tool, and the request offers none
+  ollama     RZ-AI-002: tool_choice asks for a tool, and the request offers none
+
+parallel_tool_calls true, beside tools
+  openai     parallel_tool_calls = true
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    nothing
+  ollama     nothing
+  answer     nothing
+
+parallel_tool_calls false, beside tools
+  openai     parallel_tool_calls = false
+  anthropic  tool_choice.disable_parallel_tool_use = true
+             tool_choice.type = "auto"
+  gemini     RZ-AI-002: parallel_tool_calls has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: parallel_tool_calls has no counterpart in dialect bedrock
+  mistral    parallel_tool_calls = false
+  ollama     RZ-AI-002: parallel_tool_calls has no counterpart in dialect ollama
+  answer     parallel_tool_calls = false
+
+input as text
+  openai     input = "Hi"
+             input[0].content is gone
+             input[0].role is gone
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    nothing
+  ollama     nothing
+  answer     nothing
+
+input of nothing
+  openai     input = []
+             input[0].content is gone
+             input[0].role is gone
+  anthropic  RZ-AI-002: input is missing
+  gemini     RZ-AI-002: input is missing
+  bedrock    RZ-AI-002: input is missing
+  mistral    RZ-AI-002: input is missing
+  ollama     RZ-AI-002: input is missing
+
+instructions
+  openai     input = "Hi"
+             instructions = "Be kind."
+             input[0].content is gone
+             input[0].role is gone
+  anthropic  system[0].text = "Be kind."
+             system[0].type = "text"
+  gemini     systemInstruction.parts[0].text = "Be kind."
+  bedrock    system[0].text = "Be kind."
+  mistral    messages[0].content = "Be kind."
+             messages[0].role = "system"
+             messages[1].content = "Hi"
+             messages[1].role = "user"
+  ollama     messages[0].content = "Be kind."
+             messages[0].role = "system"
+             messages[1].content = "Hi"
+             messages[1].role = "user"
+  answer     instructions = "Be kind."
+
+instructions and a system message
+  openai     input[0].content = "Be brief."
+             input[0].role = "system"
+             input[1].content = "Hi"
+             input[1].role = "user"
+             instructions = "Be kind."
+  anthropic  system[0].text = "Be kind."
+             system[0].type = "text"
+             system[1].text = "Be brief."
+             system[1].type = "text"
+  gemini     systemInstruction.parts[0].text = "Be kind."
+             systemInstruction.parts[1].text = "Be brief."
+  bedrock    system[0].text = "Be kind."
+             system[1].text = "Be brief."
+  mistral    messages[0].content = "Be kind."
+             messages[0].role = "system"
+             messages[1].content = "Be brief."
+             messages[1].role = "system"
+             messages[2].content = "Hi"
+             messages[2].role = "user"
+  ollama     messages[0].content = "Be kind."
+             messages[0].role = "system"
+             messages[1].content = "Be brief."
+             messages[1].role = "system"
+             messages[2].content = "Hi"
+             messages[2].role = "user"
+  answer     instructions = "Be kind."
+
+instructions alone
+  openai     input = []
+             instructions = "Be kind."
+             input[0].content is gone
+             input[0].role is gone
+  anthropic  RZ-AI-002: input has nothing beside instructions, and dialect anthropic answers a message
+  gemini     RZ-AI-002: input has nothing beside instructions, and dialect gemini answers a message
+  bedrock    RZ-AI-002: input has nothing beside instructions, and dialect bedrock answers a message
+  mistral    messages[0].content = "Be kind."
+             messages[0].role = "system"
+  ollama     messages[0].content = "Be kind."
+             messages[0].role = "system"
+  answer     instructions = "Be kind."
+
+developer message later on
+  openai     input[1].content[0].text = "Be kind."
+             input[1].content[0].type = "input_text"
+             input[1].content[1].text = "Be brief."
+             input[1].content[1].type = "input_text"
+             input[1].role = "developer"
+  anthropic  system[0].text = "Be kind."
+             system[0].type = "text"
+             system[1].text = "Be brief."
+             system[1].type = "text"
+  gemini     systemInstruction.parts[0].text = "Be kind."
+             systemInstruction.parts[1].text = "Be brief."
+  bedrock    system[0].text = "Be kind."
+             system[1].text = "Be brief."
+  mistral    messages[1].content[0].text = "Be kind."
+             messages[1].content[0].type = "text"
+             messages[1].content[1].text = "Be brief."
+             messages[1].content[1].type = "text"
+             messages[1].role = "system"
+  ollama     messages[1].content[0].text = "Be kind."
+             messages[1].content[0].type = "text"
+             messages[1].content[1].text = "Be brief."
+             messages[1].content[1].type = "text"
+             messages[1].role = "system"
+  answer     nothing
+
+messages of one speaker
+  openai     input[1].content[0].text = "there"
+             input[1].content[0].type = "input_text"
+             input[1].role = "user"
+             input[1].type = "message"
+  anthropic  messages[0].content[1].text = "there"
+             messages[0].content[1].type = "text"
+  gemini     contents[0].parts[1].text = "there"
+  bedrock    messages[0].content[1].text = "there"
+  mistral    messages[1].content = "there"
+             messages[1].role = "user"
+  ollama     messages[1].content = "there"
+             messages[1].role = "user"
+  answer     nothing
+
+message of the role tool
+  openai     input[1].content = "x"
+             input[1].role = "tool"
+  anthropic  RZ-AI-002: input[1] has no role that OpenAI defines
+  gemini     RZ-AI-002: input[1] has no role that OpenAI defines
+  bedrock    RZ-AI-002: input[1] has no role that OpenAI defines
+  mistral    RZ-AI-002: input[1] has no role that OpenAI defines
+  ollama     RZ-AI-002: input[1] has no role that OpenAI defines
+
+assistant message at the end
+  openai     input[1].content = "Hel"
+             input[1].role = "assistant"
+  anthropic  messages[1].content[0].text = "Hel"
+             messages[1].content[0].type = "text"
+             messages[1].role = "assistant"
+  gemini     contents[1].parts[0].text = "Hel"
+             contents[1].role = "model"
+  bedrock    messages[1].content[0].text = "Hel"
+             messages[1].role = "assistant"
+  mistral    messages[1].content = "Hel"
+             messages[1].role = "assistant"
+  ollama     messages[1].content = "Hel"
+             messages[1].role = "assistant"
+  answer     nothing
+
+assistant message with its ID, phase, annotations and log probabilities
+  openai     input[1].content[0].annotations[0].end_index = 1
+             input[1].content[0].annotations[0].start_index = 0
+             input[1].content[0].annotations[0].title = "A"
+             input[1].content[0].annotations[0].type = "url_citation"
+             input[1].content[0].annotations[0].url = "https://a.example"
+             input[1].content[0].logprobs[0].bytes[0] = 72
+             input[1].content[0].logprobs[0].logprob = -1
+             input[1].content[0].logprobs[0].token = "Hello"
+             input[1].content[0].logprobs[0].top_logprobs = []
+             input[1].content[0].text = "Hello"
+             input[1].content[0].type = "output_text"
+             input[1].id = "msg_1"
+             input[1].phase = "final_answer"
+             input[1].role = "assistant"
+             input[1].status = "completed"
+             input[1].type = "message"
+             input[2].content = "Hi"
+             input[2].role = "user"
+  anthropic  messages[1].content[0].text = "Hello"
+             messages[1].content[0].type = "text"
+             messages[1].role = "assistant"
+             messages[2].content[0].text = "Hi"
+             messages[2].content[0].type = "text"
+             messages[2].role = "user"
+  gemini     contents[1].parts[0].text = "Hello"
+             contents[1].role = "model"
+             contents[2].parts[0].text = "Hi"
+             contents[2].role = "user"
+  bedrock    messages[1].content[0].text = "Hello"
+             messages[1].role = "assistant"
+             messages[2].content[0].text = "Hi"
+             messages[2].role = "user"
+  mistral    messages[1].content = "Hello"
+             messages[1].role = "assistant"
+             messages[2].content = "Hi"
+             messages[2].role = "user"
+  ollama     messages[1].content = "Hello"
+             messages[1].role = "assistant"
+             messages[2].content = "Hi"
+             messages[2].role = "user"
+  answer     nothing
+
+assistant message with an ID of the façade
+  openai     input[1].content[0].annotations = []
+             input[1].content[0].text = "Hello"
+             input[1].content[0].type = "output_text"
+             input[1].role = "assistant"
+             input[1].status = "completed"
+             input[1].type = "message"
+             input[2].content = "Hi"
+             input[2].role = "user"
+  anthropic  messages[1].content[0].text = "Hello"
+             messages[1].content[0].type = "text"
+             messages[1].role = "assistant"
+             messages[2].content[0].text = "Hi"
+             messages[2].content[0].type = "text"
+             messages[2].role = "user"
+  gemini     contents[1].parts[0].text = "Hello"
+             contents[1].role = "model"
+             contents[2].parts[0].text = "Hi"
+             contents[2].role = "user"
+  bedrock    messages[1].content[0].text = "Hello"
+             messages[1].role = "assistant"
+             messages[2].content[0].text = "Hi"
+             messages[2].role = "user"
+  mistral    messages[1].content = "Hello"
+             messages[1].role = "assistant"
+             messages[2].content = "Hi"
+             messages[2].role = "user"
+  ollama     messages[1].content = "Hello"
+             messages[1].role = "assistant"
+             messages[2].content = "Hi"
+             messages[2].role = "user"
+  answer     nothing
+
+assistant message that is a refusal
+  openai     input[1].content[0].refusal = "I cannot."
+             input[1].content[0].type = "refusal"
+             input[1].id = "msg_1"
+             input[1].role = "assistant"
+             input[1].status = "completed"
+             input[1].type = "message"
+             input[2].content = "Hi"
+             input[2].role = "user"
+  anthropic  messages[1].content[0].text = "I cannot."
+             messages[1].content[0].type = "text"
+             messages[1].role = "assistant"
+             messages[2].content[0].text = "Hi"
+             messages[2].content[0].type = "text"
+             messages[2].role = "user"
+  gemini     contents[1].parts[0].text = "I cannot."
+             contents[1].role = "model"
+             contents[2].parts[0].text = "Hi"
+             contents[2].role = "user"
+  bedrock    messages[1].content[0].text = "I cannot."
+             messages[1].role = "assistant"
+             messages[2].content[0].text = "Hi"
+             messages[2].role = "user"
+  mistral    messages[1].content = "I cannot."
+             messages[1].role = "assistant"
+             messages[2].content = "Hi"
+             messages[2].role = "user"
+  ollama     messages[1].content = "I cannot."
+             messages[1].role = "assistant"
+             messages[2].content = "Hi"
+             messages[2].role = "user"
+  answer     nothing
+
+assistant message of nothing
+  openai     input[1].content = []
+             input[1].id = "msg_1"
+             input[1].role = "assistant"
+             input[1].status = "completed"
+             input[1].type = "message"
+             input[2].content = "Hi"
+             input[2].role = "user"
+  anthropic  messages[0].content[1].text = "Hi"
+             messages[0].content[1].type = "text"
+  gemini     contents[0].parts[1].text = "Hi"
+  bedrock    messages[0].content[1].text = "Hi"
+  mistral    messages[1].content = "Hi"
+             messages[1].role = "user"
+  ollama     messages[1].content = "Hi"
+             messages[1].role = "user"
+  answer     nothing
+
+assistant message with an image
+  openai     input[1].content[0].image_url = "https://images.example/a.png"
+             input[1].content[0].type = "input_image"
+             input[1].role = "assistant"
+  anthropic  RZ-AI-002: input[1].content[0] has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: input[1].content[0] has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: input[1].content[0] has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: input[1].content[0] has no counterpart in dialect mistral
+  ollama     RZ-AI-002: input[1].content[0] has no counterpart in dialect ollama
+
+empty text
+  openai     input[0].content[0].text = ""
+             input[0].content[0].type = "input_text"
+             input[0].content[1].text = "Hi"
+             input[0].content[1].type = "input_text"
+             input[0].type = "message"
+             input[0].content is gone
+  anthropic  nothing
+  gemini     nothing
+  bedrock    nothing
+  mistral    messages[0].content[0].text = ""
+             messages[0].content[0].type = "text"
+             messages[0].content[1].text = "Hi"
+             messages[0].content[1].type = "text"
+             messages[0].content is gone
+  ollama     messages[0].content[0].text = ""
+             messages[0].content[0].type = "text"
+             messages[0].content[1].text = "Hi"
+             messages[0].content[1].type = "text"
+             messages[0].content is gone
+  answer     nothing
+
+text with escapes
+  openai     input[0].content[0].text = "caf\u00e9 \ud83d\ude00 \"x\""
+             input[0].content[0].type = "input_text"
+             input[0].type = "message"
+             input[0].content is gone
+  anthropic  messages[0].content[0].text = "caf\u00e9 \ud83d\ude00 \"x\""
+  gemini     contents[0].parts[0].text = "caf\u00e9 \ud83d\ude00 \"x\""
+  bedrock    messages[0].content[0].text = "caf\u00e9 \ud83d\ude00 \"x\""
+  mistral    messages[0].content = "caf\u00e9 \ud83d\ude00 \"x\""
+  ollama     messages[0].content = "caf\u00e9 \ud83d\ude00 \"x\""
+  answer     nothing
+
+image as data
+  openai     input[0].content[0].detail = "high"
+             input[0].content[0].image_url = "data:image/png;base64,iVBORw0KGgo="
+             input[0].content[0].type = "input_image"
+             input[0].type = "message"
+             input[0].content is gone
+  anthropic  messages[0].content[0].source.data = "iVBORw0KGgo="
+             messages[0].content[0].source.media_type = "image/png"
+             messages[0].content[0].source.type = "base64"
+             messages[0].content[0].type = "image"
+             messages[0].content[0].text is gone
+  gemini     contents[0].parts[0].inlineData.data = "iVBORw0KGgo="
+             contents[0].parts[0].inlineData.mimeType = "image/png"
+             contents[0].parts[0].text is gone
+  bedrock    messages[0].content[0].image.format = "png"
+             messages[0].content[0].image.source.bytes = "iVBORw0KGgo="
+             messages[0].content[0].text is gone
+  mistral    messages[0].content[0].image_url.detail = "high"
+             messages[0].content[0].image_url.url = "data:image/png;base64,iVBORw0KGgo="
+             messages[0].content[0].type = "image_url"
+             messages[0].content is gone
+  ollama     messages[0].content[0].image_url.url = "data:image/png;base64,iVBORw0KGgo="
+             messages[0].content[0].type = "image_url"
+             messages[0].content is gone
+  answer     nothing
+
+TIFF as data
+  openai     input[0].content[0].image_url = "data:image/tiff;base64,SUkqAA=="
+             input[0].content[0].type = "input_image"
+             input[0].type = "message"
+             input[0].content is gone
+  anthropic  RZ-AI-002: input[0].content[0].image_url is an image of a format that dialect anthropic does not take
+  gemini     contents[0].parts[0].inlineData.data = "SUkqAA=="
+             contents[0].parts[0].inlineData.mimeType = "image/tiff"
+             contents[0].parts[0].text is gone
+  bedrock    RZ-AI-002: input[0].content[0].image_url is an image of a format that dialect bedrock does not take
+  mistral    messages[0].content[0].image_url.url = "data:image/tiff;base64,SUkqAA=="
+             messages[0].content[0].type = "image_url"
+             messages[0].content is gone
+  ollama     RZ-AI-002: input[0].content[0].image_url is an image of a format that dialect ollama does not take
+  answer     nothing
+
+image on the web
+  openai     input[0].content[0].detail = "original"
+             input[0].content[0].image_url = "https://images.example/a/cat.JPG?size=1"
+             input[0].content[0].type = "input_image"
+             input[0].type = "message"
+             input[0].content is gone
+  anthropic  messages[0].content[0].source.type = "url"
+             messages[0].content[0].source.url = "https://images.example/a/cat.JPG?size=1"
+             messages[0].content[0].type = "image"
+             messages[0].content[0].text is gone
+  gemini     contents[0].parts[0].fileData.fileUri = "https://images.example/a/cat.JPG?size=1"
+             contents[0].parts[0].fileData.mimeType = "image/jpeg"
+             contents[0].parts[0].text is gone
+  bedrock    RZ-AI-002: input[0].content[0].image_url is no data URL, and dialect bedrock takes no other
+  mistral    messages[0].content[0].image_url.url = "https://images.example/a/cat.JPG?size=1"
+             messages[0].content[0].type = "image_url"
+             messages[0].content is gone
+  ollama     RZ-AI-002: input[0].content[0].image_url is no data URL, and dialect ollama takes no other
+  answer     nothing
+
+image by its ID
+  openai     input[0].content[0].detail = "auto"
+             input[0].content[0].file_id = "file-1"
+             input[0].content[0].type = "input_image"
+             input[0].type = "message"
+             input[0].content is gone
+  anthropic  RZ-AI-002: input[0].content[0].file_id has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: input[0].content[0].file_id has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: input[0].content[0].file_id has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: input[0].content[0].file_id has no counterpart in dialect mistral
+  ollama     RZ-AI-002: input[0].content[0].file_id has no counterpart in dialect ollama
+
+image of nothing
+  openai     input[0].content[0].detail = "auto"
+             input[0].content[0].type = "input_image"
+             input[0].type = "message"
+             input[0].content is gone
+  anthropic  RZ-AI-002: input[0].content[0] holds nothing
+  gemini     RZ-AI-002: input[0].content[0] holds nothing
+  bedrock    RZ-AI-002: input[0].content[0] holds nothing
+  mistral    RZ-AI-002: input[0].content[0] holds nothing
+  ollama     RZ-AI-002: input[0].content[0] holds nothing
+
+sound
+  openai     input[0].content[0].input_audio.data = "UklGRg=="
+             input[0].content[0].input_audio.format = "wav"
+             input[0].content[0].type = "input_audio"
+             input[0].type = "message"
+             input[0].content is gone
+  anthropic  RZ-AI-002: input[0].content[0] is of type input_audio, which has no counterpart in dialect anthropic
+  gemini     contents[0].parts[0].inlineData.data = "UklGRg=="
+             contents[0].parts[0].inlineData.mimeType = "audio/wav"
+             contents[0].parts[0].text is gone
+  bedrock    messages[0].content[0].audio.format = "wav"
+             messages[0].content[0].audio.source.bytes = "UklGRg=="
+             messages[0].content[0].text is gone
+  mistral    messages[0].content[0].input_audio = "UklGRg=="
+             messages[0].content[0].type = "input_audio"
+             messages[0].content is gone
+  ollama     messages[0].content[0].input_audio.data = "UklGRg=="
+             messages[0].content[0].input_audio.format = "wav"
+             messages[0].content[0].type = "input_audio"
+             messages[0].content is gone
+  answer     nothing
+
+sound in a data URL
+  openai     input[0].content[0].audio_url = "data:audio/mpeg;base64,SUQz"
+             input[0].content[0].type = "input_audio"
+             input[0].type = "message"
+             input[0].content is gone
+  anthropic  RZ-AI-002: input[0].content[0] is of type input_audio, which has no counterpart in dialect anthropic
+  gemini     contents[0].parts[0].inlineData.data = "SUQz"
+             contents[0].parts[0].inlineData.mimeType = "audio/mp3"
+             contents[0].parts[0].text is gone
+  bedrock    messages[0].content[0].audio.format = "mp3"
+             messages[0].content[0].audio.source.bytes = "SUQz"
+             messages[0].content[0].text is gone
+  mistral    messages[0].content[0].input_audio = "SUQz"
+             messages[0].content[0].type = "input_audio"
+             messages[0].content is gone
+  ollama     messages[0].content[0].input_audio.data = "SUQz"
+             messages[0].content[0].input_audio.format = "mp3"
+             messages[0].content[0].type = "input_audio"
+             messages[0].content is gone
+  answer     nothing
+
+sound in a data URL with its format
+  openai     input[0].content[0].audio_url = "data:application/octet-stream;base64,SUQz"
+             input[0].content[0].format.type = "audio/x-wav"
+             input[0].content[0].type = "input_audio"
+             input[0].type = "message"
+             input[0].content is gone
+  anthropic  RZ-AI-002: input[0].content[0] is of type input_audio, which has no counterpart in dialect anthropic
+  gemini     contents[0].parts[0].inlineData.data = "SUQz"
+             contents[0].parts[0].inlineData.mimeType = "audio/wav"
+             contents[0].parts[0].text is gone
+  bedrock    messages[0].content[0].audio.format = "wav"
+             messages[0].content[0].audio.source.bytes = "SUQz"
+             messages[0].content[0].text is gone
+  mistral    messages[0].content[0].input_audio = "SUQz"
+             messages[0].content[0].type = "input_audio"
+             messages[0].content is gone
+  ollama     messages[0].content[0].input_audio.data = "SUQz"
+             messages[0].content[0].input_audio.format = "wav"
+             messages[0].content[0].type = "input_audio"
+             messages[0].content is gone
+  answer     nothing
+
+sound of raw samples
+  openai     input[0].content[0].audio_url = "data:audio/pcm;base64,AAAA"
+             input[0].content[0].format.sample_rate = 24000
+             input[0].content[0].format.type = "audio/pcm"
+             input[0].content[0].type = "input_audio"
+             input[0].type = "message"
+             input[0].content is gone
+  anthropic  RZ-AI-002: input[0].content[0] is of type input_audio, which has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: input[0].content[0].format.sample_rate has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: input[0].content[0].format.sample_rate has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: input[0].content[0].format.sample_rate has no counterpart in dialect mistral
+  ollama     RZ-AI-002: input[0].content[0].format.sample_rate has no counterpart in dialect ollama
+
+sound of an unknown format
+  openai     input[0].content[0].audio_url = "data:audio/midi;base64,TVRo"
+             input[0].content[0].type = "input_audio"
+             input[0].type = "message"
+             input[0].content is gone
+  anthropic  RZ-AI-002: input[0].content[0] is of type input_audio, which has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: input[0].content[0] is a sound of a format that dialect gemini does not take
+  bedrock    RZ-AI-002: input[0].content[0] is a sound of a format that dialect bedrock does not take
+  mistral    RZ-AI-002: input[0].content[0] is a sound of a format that dialect mistral does not take
+  ollama     RZ-AI-002: input[0].content[0] is a sound of a format that dialect ollama does not take
+
+sound on the web
+  openai     input[0].content[0].audio_url = "https://sounds.example/a.wav"
+             input[0].content[0].type = "input_audio"
+             input[0].type = "message"
+             input[0].content is gone
+  anthropic  RZ-AI-002: input[0].content[0] is of type input_audio, which has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: input[0].content[0].audio_url is no data URL
+  bedrock    RZ-AI-002: input[0].content[0].audio_url is no data URL
+  mistral    RZ-AI-002: input[0].content[0].audio_url is no data URL
+  ollama     RZ-AI-002: input[0].content[0].audio_url is no data URL
+
+sound by its ID
+  openai     input[0].content[0].file_id = "file-1"
+             input[0].content[0].type = "input_audio"
+             input[0].type = "message"
+             input[0].content is gone
+  anthropic  RZ-AI-002: input[0].content[0] is of type input_audio, which has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: input[0].content[0].file_id has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: input[0].content[0].file_id has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: input[0].content[0].file_id has no counterpart in dialect mistral
+  ollama     RZ-AI-002: input[0].content[0].file_id has no counterpart in dialect ollama
+
+PDF beside text
+  openai     input[0].content[0].detail = "low"
+             input[0].content[0].file_data = "data:application/pdf;base64,JVBERi0="
+             input[0].content[0].filename = "a report.pdf"
+             input[0].content[0].type = "input_file"
+             input[0].content[1].text = "Sum it up."
+             input[0].content[1].type = "input_text"
+             input[0].type = "message"
+             input[0].content is gone
+  anthropic  messages[0].content[0].source.data = "JVBERi0="
+             messages[0].content[0].source.media_type = "application/pdf"
+             messages[0].content[0].source.type = "base64"
+             messages[0].content[0].title = "a report.pdf"
+             messages[0].content[0].type = "document"
+             messages[0].content[1].text = "Sum it up."
+             messages[0].content[1].type = "text"
+             messages[0].content[0].text is gone
+  gemini     contents[0].parts[0].inlineData.data = "JVBERi0="
+             contents[0].parts[0].inlineData.mimeType = "application/pdf"
+             contents[0].parts[1].text = "Sum it up."
+             contents[0].parts[0].text is gone
+  bedrock    messages[0].content[0].document.format = "pdf"
+             messages[0].content[0].document.name = "document-1"
+             messages[0].content[0].document.source.bytes = "JVBERi0="
+             messages[0].content[1].text = "Sum it up."
+             messages[0].content[0].text is gone
+  mistral    messages[0].content[0].document_name = "a report.pdf"
+             messages[0].content[0].document_url = "data:application/pdf;base64,JVBERi0="
+             messages[0].content[0].type = "document_url"
+             messages[0].content[1].text = "Sum it up."
+             messages[0].content[1].type = "text"
+             messages[0].content is gone
+  ollama     RZ-AI-002: input[0].content[0] has no counterpart in dialect ollama
+  answer     nothing
+
+PDF alone
+  openai     input[0].content[0].file_data = "data:application/pdf;base64,JVBERi0="
+             input[0].content[0].type = "input_file"
+             input[0].type = "message"
+             input[0].content is gone
+  anthropic  messages[0].content[0].source.data = "JVBERi0="
+             messages[0].content[0].source.media_type = "application/pdf"
+             messages[0].content[0].source.type = "base64"
+             messages[0].content[0].type = "document"
+             messages[0].content[0].text is gone
+  gemini     contents[0].parts[0].inlineData.data = "JVBERi0="
+             contents[0].parts[0].inlineData.mimeType = "application/pdf"
+             contents[0].parts[0].text is gone
+  bedrock    RZ-AI-002: input[0].content[0] is a document without text beside it, which dialect bedrock does not take
+  mistral    messages[0].content[0].document_url = "data:application/pdf;base64,JVBERi0="
+             messages[0].content[0].type = "document_url"
+             messages[0].content is gone
+  ollama     RZ-AI-002: input[0].content[0] has no counterpart in dialect ollama
+  answer     nothing
+
+plain text as a file
+  openai     input[0].content[0].file_data = "data:text/plain;base64,Y2Fmw6kgIngiCg=="
+             input[0].content[0].filename = "a.txt"
+             input[0].content[0].type = "input_file"
+             input[0].content[1].text = "Sum it up."
+             input[0].content[1].type = "input_text"
+             input[0].type = "message"
+             input[0].content is gone
+  anthropic  messages[0].content[0].source.data = "café \"x\"\n"
+             messages[0].content[0].source.media_type = "text/plain"
+             messages[0].content[0].source.type = "text"
+             messages[0].content[0].title = "a.txt"
+             messages[0].content[0].type = "document"
+             messages[0].content[1].text = "Sum it up."
+             messages[0].content[1].type = "text"
+             messages[0].content[0].text is gone
+  gemini     contents[0].parts[0].inlineData.data = "Y2Fmw6kgIngiCg=="
+             contents[0].parts[0].inlineData.mimeType = "text/plain"
+             contents[0].parts[1].text = "Sum it up."
+             contents[0].parts[0].text is gone
+  bedrock    messages[0].content[0].document.format = "txt"
+             messages[0].content[0].document.name = "document-1"
+             messages[0].content[0].document.source.bytes = "Y2Fmw6kgIngiCg=="
+             messages[0].content[1].text = "Sum it up."
+             messages[0].content[0].text is gone
+  mistral    messages[0].content[0].document_name = "a.txt"
+             messages[0].content[0].document_url = "data:text/plain;base64,Y2Fmw6kgIngiCg=="
+             messages[0].content[0].type = "document_url"
+             messages[0].content[1].text = "Sum it up."
+             messages[0].content[1].type = "text"
+             messages[0].content is gone
+  ollama     RZ-AI-002: input[0].content[0] has no counterpart in dialect ollama
+  answer     nothing
+
+CSV as a file
+  openai     input[0].content[0].file_data = "data:text/csv;base64,YSxiCg=="
+             input[0].content[0].type = "input_file"
+             input[0].content[1].text = "Sum it up."
+             input[0].content[1].type = "input_text"
+             input[0].type = "message"
+             input[0].content is gone
+  anthropic  RZ-AI-002: input[0].content[0].file_data is a document of a format that dialect anthropic does not take
+  gemini     contents[0].parts[0].inlineData.data = "YSxiCg=="
+             contents[0].parts[0].inlineData.mimeType = "text/csv"
+             contents[0].parts[1].text = "Sum it up."
+             contents[0].parts[0].text is gone
+  bedrock    messages[0].content[0].document.format = "csv"
+             messages[0].content[0].document.name = "document-1"
+             messages[0].content[0].document.source.bytes = "YSxiCg=="
+             messages[0].content[1].text = "Sum it up."
+             messages[0].content[0].text is gone
+  mistral    messages[0].content[0].document_url = "data:text/csv;base64,YSxiCg=="
+             messages[0].content[0].type = "document_url"
+             messages[0].content[1].text = "Sum it up."
+             messages[0].content[1].type = "text"
+             messages[0].content is gone
+  ollama     RZ-AI-002: input[0].content[0] has no counterpart in dialect ollama
+  answer     nothing
+
+PDF on the web
+  openai     input[0].content[0].file_url = "https://docs.example/a%20report.pdf"
+             input[0].content[0].type = "input_file"
+             input[0].content[1].text = "Sum it up."
+             input[0].content[1].type = "input_text"
+             input[0].type = "message"
+             input[0].content is gone
+  anthropic  messages[0].content[0].source.type = "url"
+             messages[0].content[0].source.url = "https://docs.example/a%20report.pdf"
+             messages[0].content[0].type = "document"
+             messages[0].content[1].text = "Sum it up."
+             messages[0].content[1].type = "text"
+             messages[0].content[0].text is gone
+  gemini     contents[0].parts[0].fileData.fileUri = "https://docs.example/a%20report.pdf"
+             contents[0].parts[0].fileData.mimeType = "application/pdf"
+             contents[0].parts[1].text = "Sum it up."
+             contents[0].parts[0].text is gone
+  bedrock    RZ-AI-002: input[0].content[0].file_url names a file elsewhere, and dialect bedrock takes none
+  mistral    messages[0].content[0].document_url = "https://docs.example/a%20report.pdf"
+             messages[0].content[0].type = "document_url"
+             messages[0].content[1].text = "Sum it up."
+             messages[0].content[1].type = "text"
+             messages[0].content is gone
+  ollama     RZ-AI-002: input[0].content[0] has no counterpart in dialect ollama
+  answer     nothing
+
+file on the web without TLS
+  openai     input[0].content[0].file_url = "http://docs.example/7"
+             input[0].content[0].filename = "a report"
+             input[0].content[0].type = "input_file"
+             input[0].content[1].text = "Sum it up."
+             input[0].content[1].type = "input_text"
+             input[0].type = "message"
+             input[0].content is gone
+  anthropic  messages[0].content[0].source.type = "url"
+             messages[0].content[0].source.url = "http://docs.example/7"
+             messages[0].content[0].title = "a report"
+             messages[0].content[0].type = "document"
+             messages[0].content[1].text = "Sum it up."
+             messages[0].content[1].type = "text"
+             messages[0].content[0].text is gone
+  gemini     RZ-AI-002: input[0].content[0].file_url is no URL of https, and dialect gemini takes no other
+  bedrock    RZ-AI-002: input[0].content[0].file_url names a file elsewhere, and dialect bedrock takes none
+  mistral    messages[0].content[0].document_name = "a report"
+             messages[0].content[0].document_url = "http://docs.example/7"
+             messages[0].content[0].type = "document_url"
+             messages[0].content[1].text = "Sum it up."
+             messages[0].content[1].type = "text"
+             messages[0].content is gone
+  ollama     RZ-AI-002: input[0].content[0] has no counterpart in dialect ollama
+  answer     nothing
+
+file on the web whose type its URL does not say
+  openai     input[0].content[0].file_url = "https://docs.example/7"
+             input[0].content[0].type = "input_file"
+             input[0].content[1].text = "Sum it up."
+             input[0].content[1].type = "input_text"
+             input[0].type = "message"
+             input[0].content is gone
+  anthropic  messages[0].content[0].source.type = "url"
+             messages[0].content[0].source.url = "https://docs.example/7"
+             messages[0].content[0].type = "document"
+             messages[0].content[1].text = "Sum it up."
+             messages[0].content[1].type = "text"
+             messages[0].content[0].text is gone
+  gemini     contents[0].parts[0].fileData.fileUri = "https://docs.example/7"
+             contents[0].parts[1].text = "Sum it up."
+             contents[0].parts[0].text is gone
+  bedrock    RZ-AI-002: input[0].content[0].file_url names a file elsewhere, and dialect bedrock takes none
+  mistral    messages[0].content[0].document_url = "https://docs.example/7"
+             messages[0].content[0].type = "document_url"
+             messages[0].content[1].text = "Sum it up."
+             messages[0].content[1].type = "text"
+             messages[0].content is gone
+  ollama     RZ-AI-002: input[0].content[0] has no counterpart in dialect ollama
+  answer     nothing
+
+file on the web and in the body
+  openai     input[0].content[0].file_data = "data:text/csv;base64,YSxiCg=="
+             input[0].content[0].file_url = "https://docs.example/7"
+             input[0].content[0].type = "input_file"
+             input[0].type = "message"
+             input[0].content is gone
+  anthropic  RZ-AI-002: input[0].content[0].file_data is a second source of the same part
+  gemini     RZ-AI-002: input[0].content[0].file_data is a second source of the same part
+  bedrock    RZ-AI-002: input[0].content[0].file_data is a second source of the same part
+  mistral    RZ-AI-002: input[0].content[0].file_data is a second source of the same part
+  ollama     RZ-AI-002: input[0].content[0].file_data is a second source of the same part
+
+file by its ID
+  openai     input[0].content[0].file_id = "file-1"
+             input[0].content[0].type = "input_file"
+             input[0].type = "message"
+             input[0].content is gone
+  anthropic  RZ-AI-002: input[0].content[0].file_id has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: input[0].content[0].file_id has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: input[0].content[0].file_id has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: input[0].content[0].file_id has no counterpart in dialect mistral
+  ollama     RZ-AI-002: input[0].content[0].file_id has no counterpart in dialect ollama
+
+video
+  openai     input[0].content[0].type = "input_video_reference"
+             input[0].content[0].video_id = "video_1"
+             input[0].type = "message"
+             input[0].content is gone
+  anthropic  RZ-AI-002: input[0].content[0] is of type input_video_reference, which has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: input[0].content[0] is of type input_video_reference, which has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: input[0].content[0] is of type input_video_reference, which has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: input[0].content[0] is of type input_video_reference, which has no counterpart in dialect mistral
+  ollama     RZ-AI-002: input[0].content[0] is of type input_video_reference, which has no counterpart in dialect ollama
+
+part of an unknown type
+  openai     input[0].content[0].smell = "rose"
+             input[0].content[0].type = "input_smell"
+             input[0].type = "message"
+             input[0].content is gone
+  anthropic  RZ-AI-002: input[0].content[0] has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: input[0].content[0] has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: input[0].content[0] has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: input[0].content[0] has no counterpart in dialect mistral
+  ollama     RZ-AI-002: input[0].content[0] has no counterpart in dialect ollama
+
+cache_control of a text
+  openai     input[0].content[0].text = "Hi"
+             input[0].content[0].type = "input_text"
+             input[0].type = "message"
+             input[0].content is gone
+             1 markers dropped
+  anthropic  messages[0].content[0].cache_control.ttl = "1h"
+             messages[0].content[0].cache_control.type = "ephemeral"
+  gemini     nothing
+             1 markers dropped
+  bedrock    messages[0].content[1].cachePoint.ttl = "1h"
+             messages[0].content[1].cachePoint.type = "default"
+  mistral    nothing
+             1 markers dropped
+  ollama     nothing
+             1 markers dropped
+  answer     nothing
+
+cache_control of an instruction
+  openai     input[0].content[0].text = "Be kind."
+             input[0].content[0].type = "input_text"
+             input[0].role = "system"
+             input[1].content = "Hi"
+             input[1].role = "user"
+             input[0].content is gone
+             1 markers dropped
+  anthropic  system[0].cache_control.type = "ephemeral"
+             system[0].text = "Be kind."
+             system[0].type = "text"
+  gemini     systemInstruction.parts[0].text = "Be kind."
+             1 markers dropped
+  bedrock    system[0].text = "Be kind."
+             system[1].cachePoint.type = "default"
+  mistral    messages[0].content = "Be kind."
+             messages[0].role = "system"
+             messages[1].content = "Hi"
+             messages[1].role = "user"
+             1 markers dropped
+  ollama     messages[0].content = "Be kind."
+             messages[0].role = "system"
+             messages[1].content = "Hi"
+             messages[1].role = "user"
+             1 markers dropped
+  answer     nothing
+
+cache_control of an image
+  openai     input[0].content[0].image_url = "data:image/png;base64,iVBORw0KGgo="
+             input[0].content[0].type = "input_image"
+             input[0].type = "message"
+             input[0].content is gone
+             1 markers dropped
+  anthropic  messages[0].content[0].cache_control.type = "ephemeral"
+             messages[0].content[0].source.data = "iVBORw0KGgo="
+             messages[0].content[0].source.media_type = "image/png"
+             messages[0].content[0].source.type = "base64"
+             messages[0].content[0].type = "image"
+             messages[0].content[0].text is gone
+  gemini     contents[0].parts[0].inlineData.data = "iVBORw0KGgo="
+             contents[0].parts[0].inlineData.mimeType = "image/png"
+             contents[0].parts[0].text is gone
+             1 markers dropped
+  bedrock    messages[0].content[0].image.format = "png"
+             messages[0].content[0].image.source.bytes = "iVBORw0KGgo="
+             messages[0].content[1].cachePoint.type = "default"
+             messages[0].content[0].text is gone
+  mistral    messages[0].content[0].image_url.url = "data:image/png;base64,iVBORw0KGgo="
+             messages[0].content[0].type = "image_url"
+             messages[0].content is gone
+             1 markers dropped
+  ollama     messages[0].content[0].image_url.url = "data:image/png;base64,iVBORw0KGgo="
+             messages[0].content[0].type = "image_url"
+             messages[0].content is gone
+             1 markers dropped
+  answer     nothing
+
+cache_control of the result of a function, beside tools
+  openai     input[1].arguments = "{\"a\":\"b\"}"
+             input[1].call_id = "call_1"
+             input[1].id = "fc_1"
+             input[1].name = "f"
+             input[1].status = "completed"
+             input[1].type = "function_call"
+             input[2].call_id = "call_1"
+             input[2].output[0].text = "a"
+             input[2].output[0].type = "input_text"
+             input[2].output[1].text = "b"
+             input[2].output[1].type = "input_text"
+             input[2].type = "function_call_output"
+             1 markers dropped
+  anthropic  messages[1].content[0].id = "call_1"
+             messages[1].content[0].input.a = "b"
+             messages[1].content[0].name = "f"
+             messages[1].content[0].type = "tool_use"
+             messages[1].role = "assistant"
+             messages[2].content[0].cache_control.type = "ephemeral"
+             messages[2].content[0].content[0].text = "a"
+             messages[2].content[0].content[0].type = "text"
+             messages[2].content[0].content[1].text = "b"
+             messages[2].content[0].content[1].type = "text"
+             messages[2].content[0].tool_use_id = "call_1"
+             messages[2].content[0].type = "tool_result"
+             messages[2].role = "user"
+  gemini     contents[1].parts[0].functionCall.args.a = "b"
+             contents[1].parts[0].functionCall.id = "call_1"
+             contents[1].parts[0].functionCall.name = "f"
+             contents[1].parts[0].thoughtSignature = "skip_thought_signature_validator"
+             contents[1].role = "model"
+             contents[2].parts[0].functionResponse.id = "call_1"
+             contents[2].parts[0].functionResponse.name = "f"
+             contents[2].parts[0].functionResponse.response.output = "ab"
+             contents[2].role = "user"
+             1 markers dropped
+  bedrock    messages[1].content[0].toolUse.input.a = "b"
+             messages[1].content[0].toolUse.name = "f"
+             messages[1].content[0].toolUse.toolUseId = "call_1"
+             messages[1].role = "assistant"
+             messages[2].content[0].toolResult.content[0].text = "a"
+             messages[2].content[0].toolResult.content[1].text = "b"
+             messages[2].content[0].toolResult.toolUseId = "call_1"
+             messages[2].content[1].cachePoint.type = "default"
+             messages[2].role = "user"
+  mistral    messages[1].role = "assistant"
+             messages[1].tool_calls[0].function.arguments = "{\"a\":\"b\"}"
+             messages[1].tool_calls[0].function.name = "f"
+             messages[1].tool_calls[0].id = "2ZxtuOiTe"
+             messages[1].tool_calls[0].type = "function"
+             messages[2].content[0].text = "a"
+             messages[2].content[0].type = "text"
+             messages[2].content[1].text = "b"
+             messages[2].content[1].type = "text"
+             messages[2].role = "tool"
+             messages[2].tool_call_id = "2ZxtuOiTe"
+             1 markers dropped
+  ollama     messages[1].role = "assistant"
+             messages[1].tool_calls[0].function.arguments = "{\"a\":\"b\"}"
+             messages[1].tool_calls[0].function.name = "f"
+             messages[1].tool_calls[0].id = "call_1"
+             messages[1].tool_calls[0].type = "function"
+             messages[2].content[0].text = "a"
+             messages[2].content[0].type = "text"
+             messages[2].content[1].text = "b"
+             messages[2].content[1].type = "text"
+             messages[2].role = "tool"
+             messages[2].tool_call_id = "call_1"
+             1 markers dropped
+  answer     nothing
+
+prompt_cache_breakpoint
+  openai     input[0].content[0].prompt_cache_breakpoint.mode = "explicit"
+             input[0].content[0].text = "Hi"
+             input[0].content[0].type = "input_text"
+             input[0].type = "message"
+             input[0].content is gone
+  anthropic  nothing
+             1 markers dropped
+  gemini     nothing
+             1 markers dropped
+  bedrock    nothing
+             1 markers dropped
+  mistral    nothing
+             1 markers dropped
+  ollama     nothing
+             1 markers dropped
+  answer     nothing
+
+function call and its result, beside tools
+  openai     input[1].arguments = "{\"a\":\"b\"}"
+             input[1].call_id = "call_1"
+             input[1].id = "fc_1"
+             input[1].name = "f"
+             input[1].status = "completed"
+             input[1].type = "function_call"
+             input[2].call_id = "call_1"
+             input[2].output = "done"
+             input[2].type = "function_call_output"
+  anthropic  messages[1].content[0].id = "call_1"
+             messages[1].content[0].input.a = "b"
+             messages[1].content[0].name = "f"
+             messages[1].content[0].type = "tool_use"
+             messages[1].role = "assistant"
+             messages[2].content[0].content = "done"
+             messages[2].content[0].tool_use_id = "call_1"
+             messages[2].content[0].type = "tool_result"
+             messages[2].role = "user"
+  gemini     contents[1].parts[0].functionCall.args.a = "b"
+             contents[1].parts[0].functionCall.id = "call_1"
+             contents[1].parts[0].functionCall.name = "f"
+             contents[1].parts[0].thoughtSignature = "skip_thought_signature_validator"
+             contents[1].role = "model"
+             contents[2].parts[0].functionResponse.id = "call_1"
+             contents[2].parts[0].functionResponse.name = "f"
+             contents[2].parts[0].functionResponse.response.output = "done"
+             contents[2].role = "user"
+  bedrock    messages[1].content[0].toolUse.input.a = "b"
+             messages[1].content[0].toolUse.name = "f"
+             messages[1].content[0].toolUse.toolUseId = "call_1"
+             messages[1].role = "assistant"
+             messages[2].content[0].toolResult.content[0].text = "done"
+             messages[2].content[0].toolResult.toolUseId = "call_1"
+             messages[2].role = "user"
+  mistral    messages[1].role = "assistant"
+             messages[1].tool_calls[0].function.arguments = "{\"a\":\"b\"}"
+             messages[1].tool_calls[0].function.name = "f"
+             messages[1].tool_calls[0].id = "2ZxtuOiTe"
+             messages[1].tool_calls[0].type = "function"
+             messages[2].content = "done"
+             messages[2].role = "tool"
+             messages[2].tool_call_id = "2ZxtuOiTe"
+  ollama     messages[1].role = "assistant"
+             messages[1].tool_calls[0].function.arguments = "{\"a\":\"b\"}"
+             messages[1].tool_calls[0].function.name = "f"
+             messages[1].tool_calls[0].id = "call_1"
+             messages[1].tool_calls[0].type = "function"
+             messages[2].content = "done"
+             messages[2].role = "tool"
+             messages[2].tool_call_id = "call_1"
+  answer     nothing
+
+function calls without tools
+  openai     input[1].arguments = "{\"a\":\"b\"}"
+             input[1].call_id = "call_1"
+             input[1].id = "fc_1"
+             input[1].name = "f"
+             input[1].status = "completed"
+             input[1].type = "function_call"
+             input[2].call_id = "call_1"
+             input[2].output = "done"
+             input[2].type = "function_call_output"
+  anthropic  messages[1].content[0].id = "call_1"
+             messages[1].content[0].input.a = "b"
+             messages[1].content[0].name = "f"
+             messages[1].content[0].type = "tool_use"
+             messages[1].role = "assistant"
+             messages[2].content[0].content = "done"
+             messages[2].content[0].tool_use_id = "call_1"
+             messages[2].content[0].type = "tool_result"
+             messages[2].role = "user"
+  gemini     contents[1].parts[0].functionCall.args.a = "b"
+             contents[1].parts[0].functionCall.id = "call_1"
+             contents[1].parts[0].functionCall.name = "f"
+             contents[1].parts[0].thoughtSignature = "skip_thought_signature_validator"
+             contents[1].role = "model"
+             contents[2].parts[0].functionResponse.id = "call_1"
+             contents[2].parts[0].functionResponse.name = "f"
+             contents[2].parts[0].functionResponse.response.output = "done"
+             contents[2].role = "user"
+  bedrock    RZ-AI-002: tools is missing in a conversation with tool calls, which has no counterpart in dialect bedrock
+  mistral    messages[1].role = "assistant"
+             messages[1].tool_calls[0].function.arguments = "{\"a\":\"b\"}"
+             messages[1].tool_calls[0].function.name = "f"
+             messages[1].tool_calls[0].id = "2ZxtuOiTe"
+             messages[1].tool_calls[0].type = "function"
+             messages[2].content = "done"
+             messages[2].role = "tool"
+             messages[2].tool_call_id = "2ZxtuOiTe"
+  ollama     messages[1].role = "assistant"
+             messages[1].tool_calls[0].function.arguments = "{\"a\":\"b\"}"
+             messages[1].tool_calls[0].function.name = "f"
+             messages[1].tool_calls[0].id = "call_1"
+             messages[1].tool_calls[0].type = "function"
+             messages[2].content = "done"
+             messages[2].role = "tool"
+             messages[2].tool_call_id = "call_1"
+  answer     nothing
+
+function calls and a tool_choice of none, beside tools
+  openai     input[1].arguments = "{\"a\":\"b\"}"
+             input[1].call_id = "call_1"
+             input[1].id = "fc_1"
+             input[1].name = "f"
+             input[1].status = "completed"
+             input[1].type = "function_call"
+             input[2].call_id = "call_1"
+             input[2].output = "done"
+             input[2].type = "function_call_output"
+             tool_choice = "none"
+  anthropic  messages[1].content[0].id = "call_1"
+             messages[1].content[0].input.a = "b"
+             messages[1].content[0].name = "f"
+             messages[1].content[0].type = "tool_use"
+             messages[1].role = "assistant"
+             messages[2].content[0].content = "done"
+             messages[2].content[0].tool_use_id = "call_1"
+             messages[2].content[0].type = "tool_result"
+             messages[2].role = "user"
+             tool_choice.type = "none"
+  gemini     contents[1].parts[0].functionCall.args.a = "b"
+             contents[1].parts[0].functionCall.id = "call_1"
+             contents[1].parts[0].functionCall.name = "f"
+             contents[1].parts[0].thoughtSignature = "skip_thought_signature_validator"
+             contents[1].role = "model"
+             contents[2].parts[0].functionResponse.id = "call_1"
+             contents[2].parts[0].functionResponse.name = "f"
+             contents[2].parts[0].functionResponse.response.output = "done"
+             contents[2].role = "user"
+             toolConfig.functionCallingConfig.mode = "NONE"
+  bedrock    RZ-AI-002: tool_choice is none in a conversation with tool calls, which has no counterpart in dialect bedrock
+  mistral    messages[1].role = "assistant"
+             messages[1].tool_calls[0].function.arguments = "{\"a\":\"b\"}"
+             messages[1].tool_calls[0].function.name = "f"
+             messages[1].tool_calls[0].id = "2ZxtuOiTe"
+             messages[1].tool_calls[0].type = "function"
+             messages[2].content = "done"
+             messages[2].role = "tool"
+             messages[2].tool_call_id = "2ZxtuOiTe"
+             tool_choice = "none"
+  ollama     messages[1].role = "assistant"
+             messages[1].tool_calls[0].function.arguments = "{\"a\":\"b\"}"
+             messages[1].tool_calls[0].function.name = "f"
+             messages[1].tool_calls[0].id = "call_1"
+             messages[1].tool_calls[0].type = "function"
+             messages[2].content = "done"
+             messages[2].role = "tool"
+             messages[2].tool_call_id = "call_1"
+             tools[0].function.description is gone
+             tools[0].function.name is gone
+             tools[0].function.parameters.properties.a.type is gone
+             tools[0].function.parameters.type is gone
+             tools[0].type is gone
+             tools[1].function.name is gone
+             tools[1].function.parameters.properties is gone
+             tools[1].function.parameters.type is gone
+             tools[1].type is gone
+  answer     tool_choice = "none"
+
+text and calls of one answer, results in another order, beside tools
+  openai     input[1].content[0].annotations = []
+             input[1].content[0].logprobs = []
+             input[1].content[0].text = "Hello"
+             input[1].content[0].type = "output_text"
+             input[1].id = "msg_1"
+             input[1].role = "assistant"
+             input[1].status = "completed"
+             input[1].type = "message"
+             input[2].arguments = "{\"a\":\"b\"}"
+             input[2].call_id = "call_1"
+             input[2].id = "fc_1"
+             input[2].name = "f"
+             input[2].status = "completed"
+             input[2].type = "function_call"
+             input[3].arguments = " {\"b\": [1, 2]} "
+             input[3].call_id = "call_2"
+             input[3].name = "g"
+             input[3].type = "function_call"
+             input[4].call_id = "call_2"
+             input[4].output = "two"
+             input[4].type = "function_call_output"
+             input[5].call_id = "call_1"
+             input[5].output[0].text = "on"
+             input[5].output[0].type = "input_text"
+             input[5].output[1].text = "e"
+             input[5].output[1].type = "input_text"
+             input[5].type = "function_call_output"
+             input[6].content = "Hi"
+             input[6].role = "user"
+  anthropic  messages[1].content[0].text = "Hello"
+             messages[1].content[0].type = "text"
+             messages[1].content[1].id = "call_1"
+             messages[1].content[1].input.a = "b"
+             messages[1].content[1].name = "f"
+             messages[1].content[1].type = "tool_use"
+             messages[1].content[2].id = "call_2"
+             messages[1].content[2].input.b[0] = 1
+             messages[1].content[2].input.b[1] = 2
+             messages[1].content[2].name = "g"
+             messages[1].content[2].type = "tool_use"
+             messages[1].role = "assistant"
+             messages[2].content[0].content = "two"
+             messages[2].content[0].tool_use_id = "call_2"
+             messages[2].content[0].type = "tool_result"
+             messages[2].content[1].content[0].text = "on"
+             messages[2].content[1].content[0].type = "text"
+             messages[2].content[1].content[1].text = "e"
+             messages[2].content[1].content[1].type = "text"
+             messages[2].content[1].tool_use_id = "call_1"
+             messages[2].content[1].type = "tool_result"
+             messages[2].content[2].text = "Hi"
+             messages[2].content[2].type = "text"
+             messages[2].role = "user"
+  gemini     contents[1].parts[0].text = "Hello"
+             contents[1].parts[1].functionCall.args.a = "b"
+             contents[1].parts[1].functionCall.id = "call_1"
+             contents[1].parts[1].functionCall.name = "f"
+             contents[1].parts[2].functionCall.args.b[0] = 1
+             contents[1].parts[2].functionCall.args.b[1] = 2
+             contents[1].parts[2].functionCall.id = "call_2"
+             contents[1].parts[2].functionCall.name = "g"
+             contents[1].role = "model"
+             contents[2].parts[0].functionResponse.id = "call_1"
+             contents[2].parts[0].functionResponse.name = "f"
+             contents[2].parts[0].functionResponse.response.output = "one"
+             contents[2].parts[1].functionResponse.id = "call_2"
+             contents[2].parts[1].functionResponse.name = "g"
+             contents[2].parts[1].functionResponse.response.output = "two"
+             contents[2].role = "user"
+             contents[3].parts[0].text = "Hi"
+             contents[3].role = "user"
+  bedrock    messages[1].content[0].text = "Hello"
+             messages[1].content[1].toolUse.input.a = "b"
+             messages[1].content[1].toolUse.name = "f"
+             messages[1].content[1].toolUse.toolUseId = "call_1"
+             messages[1].content[2].toolUse.input.b[0] = 1
+             messages[1].content[2].toolUse.input.b[1] = 2
+             messages[1].content[2].toolUse.name = "g"
+             messages[1].content[2].toolUse.toolUseId = "call_2"
+             messages[1].role = "assistant"
+             messages[2].content[0].toolResult.content[0].text = "two"
+             messages[2].content[0].toolResult.toolUseId = "call_2"
+             messages[2].content[1].toolResult.content[0].text = "on"
+             messages[2].content[1].toolResult.content[1].text = "e"
+             messages[2].content[1].toolResult.toolUseId = "call_1"
+             messages[2].content[2].text = "Hi"
+             messages[2].role = "user"
+  mistral    messages[1].content = "Hello"
+             messages[1].role = "assistant"
+             messages[1].tool_calls[0].function.arguments = "{\"a\":\"b\"}"
+             messages[1].tool_calls[0].function.name = "f"
+             messages[1].tool_calls[0].id = "2ZxtuOiTe"
+             messages[1].tool_calls[0].type = "function"
+             messages[1].tool_calls[1].function.arguments = " {\"b\": [1, 2]} "
+             messages[1].tool_calls[1].function.name = "g"
+             messages[1].tool_calls[1].id = "bqABnGy05"
+             messages[1].tool_calls[1].type = "function"
+             messages[2].content = "two"
+             messages[2].role = "tool"
+             messages[2].tool_call_id = "bqABnGy05"
+             messages[3].content[0].text = "on"
+             messages[3].content[0].type = "text"
+             messages[3].content[1].text = "e"
+             messages[3].content[1].type = "text"
+             messages[3].role = "tool"
+             messages[3].tool_call_id = "2ZxtuOiTe"
+             messages[4].content = "Hi"
+             messages[4].role = "user"
+  ollama     messages[1].content = "Hello"
+             messages[1].role = "assistant"
+             messages[1].tool_calls[0].function.arguments = "{\"a\":\"b\"}"
+             messages[1].tool_calls[0].function.name = "f"
+             messages[1].tool_calls[0].id = "call_1"
+             messages[1].tool_calls[0].type = "function"
+             messages[1].tool_calls[1].function.arguments = " {\"b\": [1, 2]} "
+             messages[1].tool_calls[1].function.name = "g"
+             messages[1].tool_calls[1].id = "call_2"
+             messages[1].tool_calls[1].type = "function"
+             messages[2].content = "two"
+             messages[2].role = "tool"
+             messages[2].tool_call_id = "call_2"
+             messages[3].content[0].text = "on"
+             messages[3].content[0].type = "text"
+             messages[3].content[1].text = "e"
+             messages[3].content[1].type = "text"
+             messages[3].role = "tool"
+             messages[3].tool_call_id = "call_1"
+             messages[4].content = "Hi"
+             messages[4].role = "user"
+  answer     nothing
+
+text behind a call, beside tools
+  openai     input[1].arguments = "{\"a\":\"b\"}"
+             input[1].call_id = "call_1"
+             input[1].id = "fc_1"
+             input[1].name = "f"
+             input[1].status = "completed"
+             input[1].type = "function_call"
+             input[2].content[0].annotations = []
+             input[2].content[0].logprobs = []
+             input[2].content[0].text = "Hello"
+             input[2].content[0].type = "output_text"
+             input[2].id = "msg_1"
+             input[2].role = "assistant"
+             input[2].status = "completed"
+             input[2].type = "message"
+             input[3].call_id = "call_1"
+             input[3].output = "done"
+             input[3].type = "function_call_output"
+  anthropic  messages[1].content[0].id = "call_1"
+             messages[1].content[0].input.a = "b"
+             messages[1].content[0].name = "f"
+             messages[1].content[0].type = "tool_use"
+             messages[1].content[1].text = "Hello"
+             messages[1].content[1].type = "text"
+             messages[1].role = "assistant"
+             messages[2].content[0].content = "done"
+             messages[2].content[0].tool_use_id = "call_1"
+             messages[2].content[0].type = "tool_result"
+             messages[2].role = "user"
+  gemini     contents[1].parts[0].functionCall.args.a = "b"
+             contents[1].parts[0].functionCall.id = "call_1"
+             contents[1].parts[0].functionCall.name = "f"
+             contents[1].parts[0].thoughtSignature = "skip_thought_signature_validator"
+             contents[1].parts[1].text = "Hello"
+             contents[1].role = "model"
+             contents[2].parts[0].functionResponse.id = "call_1"
+             contents[2].parts[0].functionResponse.name = "f"
+             contents[2].parts[0].functionResponse.response.output = "done"
+             contents[2].role = "user"
+  bedrock    messages[1].content[0].toolUse.input.a = "b"
+             messages[1].content[0].toolUse.name = "f"
+             messages[1].content[0].toolUse.toolUseId = "call_1"
+             messages[1].content[1].text = "Hello"
+             messages[1].role = "assistant"
+             messages[2].content[0].toolResult.content[0].text = "done"
+             messages[2].content[0].toolResult.toolUseId = "call_1"
+             messages[2].role = "user"
+  mistral    messages[1].content = "Hello"
+             messages[1].role = "assistant"
+             messages[1].tool_calls[0].function.arguments = "{\"a\":\"b\"}"
+             messages[1].tool_calls[0].function.name = "f"
+             messages[1].tool_calls[0].id = "2ZxtuOiTe"
+             messages[1].tool_calls[0].type = "function"
+             messages[2].content = "done"
+             messages[2].role = "tool"
+             messages[2].tool_call_id = "2ZxtuOiTe"
+  ollama     messages[1].content = "Hello"
+             messages[1].role = "assistant"
+             messages[1].tool_calls[0].function.arguments = "{\"a\":\"b\"}"
+             messages[1].tool_calls[0].function.name = "f"
+             messages[1].tool_calls[0].id = "call_1"
+             messages[1].tool_calls[0].type = "function"
+             messages[2].content = "done"
+             messages[2].role = "tool"
+             messages[2].tool_call_id = "call_1"
+  answer     nothing
+
+function call with an ID of the façade, beside tools
+  openai     input[1].arguments = "{}"
+             input[1].call_id = "call_ruralz_AAAABBBBCCCCDDDD_0"
+             input[1].name = "f"
+             input[1].status = "completed"
+             input[1].type = "function_call"
+             input[2].call_id = "call_ruralz_AAAABBBBCCCCDDDD_0"
+             input[2].output = "done"
+             input[2].type = "function_call_output"
+  anthropic  messages[1].content[0].id = "call_ruralz_AAAABBBBCCCCDDDD_0"
+             messages[1].content[0].input = {}
+             messages[1].content[0].name = "f"
+             messages[1].content[0].type = "tool_use"
+             messages[1].role = "assistant"
+             messages[2].content[0].content = "done"
+             messages[2].content[0].tool_use_id = "call_ruralz_AAAABBBBCCCCDDDD_0"
+             messages[2].content[0].type = "tool_result"
+             messages[2].role = "user"
+  gemini     contents[1].parts[0].functionCall.args = {}
+             contents[1].parts[0].functionCall.name = "f"
+             contents[1].parts[0].thoughtSignature = "skip_thought_signature_validator"
+             contents[1].role = "model"
+             contents[2].parts[0].functionResponse.name = "f"
+             contents[2].parts[0].functionResponse.response.output = "done"
+             contents[2].role = "user"
+  bedrock    messages[1].content[0].toolUse.input = {}
+             messages[1].content[0].toolUse.name = "f"
+             messages[1].content[0].toolUse.toolUseId = "call_ruralz_AAAABBBBCCCCDDDD_0"
+             messages[1].role = "assistant"
+             messages[2].content[0].toolResult.content[0].text = "done"
+             messages[2].content[0].toolResult.toolUseId = "call_ruralz_AAAABBBBCCCCDDDD_0"
+             messages[2].role = "user"
+  mistral    messages[1].role = "assistant"
+             messages[1].tool_calls[0].function.arguments = "{}"
+             messages[1].tool_calls[0].function.name = "f"
+             messages[1].tool_calls[0].id = "rOd6esR53"
+             messages[1].tool_calls[0].type = "function"
+             messages[2].content = "done"
+             messages[2].role = "tool"
+             messages[2].tool_call_id = "rOd6esR53"
+  ollama     messages[1].role = "assistant"
+             messages[1].tool_calls[0].function.arguments = "{}"
+             messages[1].tool_calls[0].function.name = "f"
+             messages[1].tool_calls[0].id = "call_ruralz_AAAABBBBCCCCDDDD_0"
+             messages[1].tool_calls[0].type = "function"
+             messages[2].content = "done"
+             messages[2].role = "tool"
+             messages[2].tool_call_id = "call_ruralz_AAAABBBBCCCCDDDD_0"
+  answer     nothing
+
+function call without a call_id, beside tools
+  openai     input[1].arguments = "{}"
+             input[1].name = "f"
+             input[1].type = "function_call"
+  anthropic  RZ-AI-002: input[1] is a call without a call_id
+  gemini     RZ-AI-002: input[1] is a call without a call_id
+  bedrock    RZ-AI-002: input[1] is a call without a call_id
+  mistral    RZ-AI-002: input[1] is a call without a call_id
+  ollama     RZ-AI-002: input[1] is a call without a call_id
+
+function call with arguments that are no object, beside tools
+  openai     input[1].arguments = "[1]"
+             input[1].call_id = "call_1"
+             input[1].name = "f"
+             input[1].type = "function_call"
+             input[2].call_id = "call_1"
+             input[2].output = "done"
+             input[2].type = "function_call_output"
+  anthropic  RZ-AI-002: input[1].arguments is not the strict JSON of an object
+  gemini     RZ-AI-002: input[1].arguments is not the strict JSON of an object
+  bedrock    RZ-AI-002: input[1].arguments is not the strict JSON of an object
+  mistral    RZ-AI-002: input[1].arguments is not the strict JSON of an object
+  ollama     RZ-AI-002: input[1].arguments is not the strict JSON of an object
+
+function call that a program has made, beside tools
+  openai     input[1].arguments = "{}"
+             input[1].call_id = "call_1"
+             input[1].caller.caller_id = "prog_1"
+             input[1].caller.type = "program"
+             input[1].name = "f"
+             input[1].type = "function_call"
+             input[2].call_id = "call_1"
+             input[2].output = "done"
+             input[2].type = "function_call_output"
+  anthropic  RZ-AI-002: input[1].caller.type has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: input[1].caller.type has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: input[1].caller.type has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: input[1].caller.type has no counterpart in dialect mistral
+  ollama     RZ-AI-002: input[1].caller.type has no counterpart in dialect ollama
+
+function call that the model has made itself, beside tools
+  openai     input[1].arguments = "{}"
+             input[1].async = false
+             input[1].call_id = "call_1"
+             input[1].caller.type = "direct"
+             input[1].name = "f"
+             input[1].type = "function_call"
+             input[2].call_id = "call_1"
+             input[2].caller.type = "direct"
+             input[2].name = "f"
+             input[2].output = "done"
+             input[2].type = "function_call_output"
+  anthropic  messages[1].content[0].id = "call_1"
+             messages[1].content[0].input = {}
+             messages[1].content[0].name = "f"
+             messages[1].content[0].type = "tool_use"
+             messages[1].role = "assistant"
+             messages[2].content[0].content = "done"
+             messages[2].content[0].tool_use_id = "call_1"
+             messages[2].content[0].type = "tool_result"
+             messages[2].role = "user"
+  gemini     contents[1].parts[0].functionCall.args = {}
+             contents[1].parts[0].functionCall.id = "call_1"
+             contents[1].parts[0].functionCall.name = "f"
+             contents[1].parts[0].thoughtSignature = "skip_thought_signature_validator"
+             contents[1].role = "model"
+             contents[2].parts[0].functionResponse.id = "call_1"
+             contents[2].parts[0].functionResponse.name = "f"
+             contents[2].parts[0].functionResponse.response.output = "done"
+             contents[2].role = "user"
+  bedrock    messages[1].content[0].toolUse.input = {}
+             messages[1].content[0].toolUse.name = "f"
+             messages[1].content[0].toolUse.toolUseId = "call_1"
+             messages[1].role = "assistant"
+             messages[2].content[0].toolResult.content[0].text = "done"
+             messages[2].content[0].toolResult.toolUseId = "call_1"
+             messages[2].role = "user"
+  mistral    messages[1].role = "assistant"
+             messages[1].tool_calls[0].function.arguments = "{}"
+             messages[1].tool_calls[0].function.name = "f"
+             messages[1].tool_calls[0].id = "2ZxtuOiTe"
+             messages[1].tool_calls[0].type = "function"
+             messages[2].content = "done"
+             messages[2].name = "f"
+             messages[2].role = "tool"
+             messages[2].tool_call_id = "2ZxtuOiTe"
+  ollama     messages[1].role = "assistant"
+             messages[1].tool_calls[0].function.arguments = "{}"
+             messages[1].tool_calls[0].function.name = "f"
+             messages[1].tool_calls[0].id = "call_1"
+             messages[1].tool_calls[0].type = "function"
+             messages[2].content = "done"
+             messages[2].name = "f"
+             messages[2].role = "tool"
+             messages[2].tool_call_id = "call_1"
+  answer     nothing
+
+function call that is answered later, beside tools
+  openai     input[1].arguments = "{}"
+             input[1].async = true
+             input[1].call_id = "call_1"
+             input[1].name = "f"
+             input[1].type = "function_call"
+             input[2].call_id = "call_1"
+             input[2].output = "done"
+             input[2].type = "function_call_output"
+  anthropic  RZ-AI-002: input[1].async has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: input[1].async has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: input[1].async has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: input[1].async has no counterpart in dialect mistral
+  ollama     RZ-AI-002: input[1].async has no counterpart in dialect ollama
+
+function call of a namespace, beside tools
+  openai     input[1].arguments = "{}"
+             input[1].call_id = "call_1"
+             input[1].name = "f"
+             input[1].namespace = "n"
+             input[1].type = "function_call"
+             input[2].call_id = "call_1"
+             input[2].output = "done"
+             input[2].type = "function_call_output"
+  anthropic  RZ-AI-002: input[1].namespace has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: input[1].namespace has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: input[1].namespace has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: input[1].namespace has no counterpart in dialect mistral
+  ollama     RZ-AI-002: input[1].namespace has no counterpart in dialect ollama
+
+result of nothing, beside tools
+  openai     input[1].arguments = "{\"a\":\"b\"}"
+             input[1].call_id = "call_1"
+             input[1].id = "fc_1"
+             input[1].name = "f"
+             input[1].status = "completed"
+             input[1].type = "function_call"
+             input[2].call_id = "call_1"
+             input[2].output = ""
+             input[2].type = "function_call_output"
+  anthropic  messages[1].content[0].id = "call_1"
+             messages[1].content[0].input.a = "b"
+             messages[1].content[0].name = "f"
+             messages[1].content[0].type = "tool_use"
+             messages[1].role = "assistant"
+             messages[2].content[0].tool_use_id = "call_1"
+             messages[2].content[0].type = "tool_result"
+             messages[2].role = "user"
+  gemini     contents[1].parts[0].functionCall.args.a = "b"
+             contents[1].parts[0].functionCall.id = "call_1"
+             contents[1].parts[0].functionCall.name = "f"
+             contents[1].parts[0].thoughtSignature = "skip_thought_signature_validator"
+             contents[1].role = "model"
+             contents[2].parts[0].functionResponse.id = "call_1"
+             contents[2].parts[0].functionResponse.name = "f"
+             contents[2].parts[0].functionResponse.response.output = ""
+             contents[2].role = "user"
+  bedrock    messages[1].content[0].toolUse.input.a = "b"
+             messages[1].content[0].toolUse.name = "f"
+             messages[1].content[0].toolUse.toolUseId = "call_1"
+             messages[1].role = "assistant"
+             messages[2].content[0].toolResult.content = []
+             messages[2].content[0].toolResult.toolUseId = "call_1"
+             messages[2].role = "user"
+  mistral    messages[1].role = "assistant"
+             messages[1].tool_calls[0].function.arguments = "{\"a\":\"b\"}"
+             messages[1].tool_calls[0].function.name = "f"
+             messages[1].tool_calls[0].id = "2ZxtuOiTe"
+             messages[1].tool_calls[0].type = "function"
+             messages[2].content = ""
+             messages[2].role = "tool"
+             messages[2].tool_call_id = "2ZxtuOiTe"
+  ollama     messages[1].role = "assistant"
+             messages[1].tool_calls[0].function.arguments = "{\"a\":\"b\"}"
+             messages[1].tool_calls[0].function.name = "f"
+             messages[1].tool_calls[0].id = "call_1"
+             messages[1].tool_calls[0].type = "function"
+             messages[2].content = ""
+             messages[2].role = "tool"
+             messages[2].tool_call_id = "call_1"
+  answer     nothing
+
+result of an unknown call, beside tools
+  openai     input[1].arguments = "{\"a\":\"b\"}"
+             input[1].call_id = "call_1"
+             input[1].id = "fc_1"
+             input[1].name = "f"
+             input[1].status = "completed"
+             input[1].type = "function_call"
+             input[2].call_id = "call_2"
+             input[2].output = "x"
+             input[2].type = "function_call_output"
+  anthropic  RZ-AI-002: input[2] names no call before it that it answers
+  gemini     RZ-AI-002: input[2] names no call before it that it answers
+  bedrock    RZ-AI-002: input[2] names no call before it that it answers
+  mistral    RZ-AI-002: input[2] names no call before it that it answers
+  ollama     RZ-AI-002: input[2] names no call before it that it answers
+
+result without a call_id, beside tools
+  openai     input[1].arguments = "{\"a\":\"b\"}"
+             input[1].call_id = "call_1"
+             input[1].id = "fc_1"
+             input[1].name = "f"
+             input[1].status = "completed"
+             input[1].type = "function_call"
+             input[2].output = "x"
+             input[2].type = "function_call_output"
+  anthropic  RZ-AI-002: input[2] is a result without a call_id
+  gemini     RZ-AI-002: input[2] is a result without a call_id
+  bedrock    RZ-AI-002: input[2] is a result without a call_id
+  mistral    RZ-AI-002: input[2] is a result without a call_id
+  ollama     RZ-AI-002: input[2] is a result without a call_id
+
+result with an image, beside tools
+  openai     input[1].arguments = "{\"a\":\"b\"}"
+             input[1].call_id = "call_1"
+             input[1].id = "fc_1"
+             input[1].name = "f"
+             input[1].status = "completed"
+             input[1].type = "function_call"
+             input[2].call_id = "call_1"
+             input[2].output[0].text = "See:"
+             input[2].output[0].type = "input_text"
+             input[2].output[1].image_url = "data:image/png;base64,iVBORw0KGgo="
+             input[2].output[1].type = "input_image"
+             input[2].type = "function_call_output"
+  anthropic  messages[1].content[0].id = "call_1"
+             messages[1].content[0].input.a = "b"
+             messages[1].content[0].name = "f"
+             messages[1].content[0].type = "tool_use"
+             messages[1].role = "assistant"
+             messages[2].content[0].content[0].text = "See:"
+             messages[2].content[0].content[0].type = "text"
+             messages[2].content[0].content[1].source.data = "iVBORw0KGgo="
+             messages[2].content[0].content[1].source.media_type = "image/png"
+             messages[2].content[0].content[1].source.type = "base64"
+             messages[2].content[0].content[1].type = "image"
+             messages[2].content[0].tool_use_id = "call_1"
+             messages[2].content[0].type = "tool_result"
+             messages[2].role = "user"
+  gemini     contents[1].parts[0].functionCall.args.a = "b"
+             contents[1].parts[0].functionCall.id = "call_1"
+             contents[1].parts[0].functionCall.name = "f"
+             contents[1].parts[0].thoughtSignature = "skip_thought_signature_validator"
+             contents[1].role = "model"
+             contents[2].parts[0].functionResponse.id = "call_1"
+             contents[2].parts[0].functionResponse.name = "f"
+             contents[2].parts[0].functionResponse.parts[0].inlineData.data = "iVBORw0KGgo="
+             contents[2].parts[0].functionResponse.parts[0].inlineData.mimeType = "image/png"
+             contents[2].parts[0].functionResponse.response.output = "See:"
+             contents[2].role = "user"
+  bedrock    messages[1].content[0].toolUse.input.a = "b"
+             messages[1].content[0].toolUse.name = "f"
+             messages[1].content[0].toolUse.toolUseId = "call_1"
+             messages[1].role = "assistant"
+             messages[2].content[0].toolResult.content[0].text = "See:"
+             messages[2].content[0].toolResult.content[1].image.format = "png"
+             messages[2].content[0].toolResult.content[1].image.source.bytes = "iVBORw0KGgo="
+             messages[2].content[0].toolResult.toolUseId = "call_1"
+             messages[2].role = "user"
+  mistral    messages[1].role = "assistant"
+             messages[1].tool_calls[0].function.arguments = "{\"a\":\"b\"}"
+             messages[1].tool_calls[0].function.name = "f"
+             messages[1].tool_calls[0].id = "2ZxtuOiTe"
+             messages[1].tool_calls[0].type = "function"
+             messages[2].content[0].text = "See:"
+             messages[2].content[0].type = "text"
+             messages[2].content[1].image_url.url = "data:image/png;base64,iVBORw0KGgo="
+             messages[2].content[1].type = "image_url"
+             messages[2].role = "tool"
+             messages[2].tool_call_id = "2ZxtuOiTe"
+  ollama     messages[1].role = "assistant"
+             messages[1].tool_calls[0].function.arguments = "{\"a\":\"b\"}"
+             messages[1].tool_calls[0].function.name = "f"
+             messages[1].tool_calls[0].id = "call_1"
+             messages[1].tool_calls[0].type = "function"
+             messages[2].content[0].text = "See:"
+             messages[2].content[0].type = "text"
+             messages[2].content[1].image_url.url = "data:image/png;base64,iVBORw0KGgo="
+             messages[2].content[1].type = "image_url"
+             messages[2].role = "tool"
+             messages[2].tool_call_id = "call_1"
+  answer     nothing
+
+result that is an image on the web, beside tools
+  openai     input[1].arguments = "{\"a\":\"b\"}"
+             input[1].call_id = "call_1"
+             input[1].id = "fc_1"
+             input[1].name = "f"
+             input[1].status = "completed"
+             input[1].type = "function_call"
+             input[2].call_id = "call_1"
+             input[2].output[0].image_url = "https://images.example/a.png"
+             input[2].output[0].type = "input_image"
+             input[2].type = "function_call_output"
+  anthropic  messages[1].content[0].id = "call_1"
+             messages[1].content[0].input.a = "b"
+             messages[1].content[0].name = "f"
+             messages[1].content[0].type = "tool_use"
+             messages[1].role = "assistant"
+             messages[2].content[0].content[0].source.type = "url"
+             messages[2].content[0].content[0].source.url = "https://images.example/a.png"
+             messages[2].content[0].content[0].type = "image"
+             messages[2].content[0].tool_use_id = "call_1"
+             messages[2].content[0].type = "tool_result"
+             messages[2].role = "user"
+  gemini     contents[1].parts[0].functionCall.args.a = "b"
+             contents[1].parts[0].functionCall.id = "call_1"
+             contents[1].parts[0].functionCall.name = "f"
+             contents[1].parts[0].thoughtSignature = "skip_thought_signature_validator"
+             contents[1].role = "model"
+             contents[2].parts[0].functionResponse.id = "call_1"
+             contents[2].parts[0].functionResponse.name = "f"
+             contents[2].parts[0].functionResponse.parts[0].fileData.fileUri = "https://images.example/a.png"
+             contents[2].parts[0].functionResponse.parts[0].fileData.mimeType = "image/png"
+             contents[2].parts[0].functionResponse.response.output = ""
+             contents[2].role = "user"
+  bedrock    RZ-AI-002: input[2].output[0].image_url is no data URL, and dialect bedrock takes no other
+  mistral    messages[1].role = "assistant"
+             messages[1].tool_calls[0].function.arguments = "{\"a\":\"b\"}"
+             messages[1].tool_calls[0].function.name = "f"
+             messages[1].tool_calls[0].id = "2ZxtuOiTe"
+             messages[1].tool_calls[0].type = "function"
+             messages[2].content[0].image_url.url = "https://images.example/a.png"
+             messages[2].content[0].type = "image_url"
+             messages[2].role = "tool"
+             messages[2].tool_call_id = "2ZxtuOiTe"
+  ollama     RZ-AI-002: input[2].output[0].image_url is no data URL, and dialect ollama takes no other
+  answer     nothing
+
+result with a PDF, beside tools
+  openai     input[1].arguments = "{\"a\":\"b\"}"
+             input[1].call_id = "call_1"
+             input[1].id = "fc_1"
+             input[1].name = "f"
+             input[1].status = "completed"
+             input[1].type = "function_call"
+             input[2].call_id = "call_1"
+             input[2].output[0].file_data = "data:application/pdf;base64,JVBERi0="
+             input[2].output[0].filename = "a.pdf"
+             input[2].output[0].type = "input_file"
+             input[2].type = "function_call_output"
+  anthropic  messages[1].content[0].id = "call_1"
+             messages[1].content[0].input.a = "b"
+             messages[1].content[0].name = "f"
+             messages[1].content[0].type = "tool_use"
+             messages[1].role = "assistant"
+             messages[2].content[0].content[0].source.data = "JVBERi0="
+             messages[2].content[0].content[0].source.media_type = "application/pdf"
+             messages[2].content[0].content[0].source.type = "base64"
+             messages[2].content[0].content[0].title = "a.pdf"
+             messages[2].content[0].content[0].type = "document"
+             messages[2].content[0].tool_use_id = "call_1"
+             messages[2].content[0].type = "tool_result"
+             messages[2].role = "user"
+  gemini     contents[1].parts[0].functionCall.args.a = "b"
+             contents[1].parts[0].functionCall.id = "call_1"
+             contents[1].parts[0].functionCall.name = "f"
+             contents[1].parts[0].thoughtSignature = "skip_thought_signature_validator"
+             contents[1].role = "model"
+             contents[2].parts[0].functionResponse.id = "call_1"
+             contents[2].parts[0].functionResponse.name = "f"
+             contents[2].parts[0].functionResponse.parts[0].inlineData.data = "JVBERi0="
+             contents[2].parts[0].functionResponse.parts[0].inlineData.mimeType = "application/pdf"
+             contents[2].parts[0].functionResponse.response.output = ""
+             contents[2].role = "user"
+  bedrock    messages[1].content[0].toolUse.input.a = "b"
+             messages[1].content[0].toolUse.name = "f"
+             messages[1].content[0].toolUse.toolUseId = "call_1"
+             messages[1].role = "assistant"
+             messages[2].content[0].toolResult.content[0].document.format = "pdf"
+             messages[2].content[0].toolResult.content[0].document.name = "document-1"
+             messages[2].content[0].toolResult.content[0].document.source.bytes = "JVBERi0="
+             messages[2].content[0].toolResult.toolUseId = "call_1"
+             messages[2].role = "user"
+  mistral    messages[1].role = "assistant"
+             messages[1].tool_calls[0].function.arguments = "{\"a\":\"b\"}"
+             messages[1].tool_calls[0].function.name = "f"
+             messages[1].tool_calls[0].id = "2ZxtuOiTe"
+             messages[1].tool_calls[0].type = "function"
+             messages[2].content[0].document_name = "a.pdf"
+             messages[2].content[0].document_url = "data:application/pdf;base64,JVBERi0="
+             messages[2].content[0].type = "document_url"
+             messages[2].role = "tool"
+             messages[2].tool_call_id = "2ZxtuOiTe"
+  ollama     RZ-AI-002: input[2].output[0] has no counterpart in dialect ollama
+  answer     nothing
+
+result with a file on the web, beside tools
+  openai     input[1].arguments = "{\"a\":\"b\"}"
+             input[1].call_id = "call_1"
+             input[1].id = "fc_1"
+             input[1].name = "f"
+             input[1].status = "completed"
+             input[1].type = "function_call"
+             input[2].call_id = "call_1"
+             input[2].output[0].file_url = "https://docs.example/a.pdf"
+             input[2].output[0].type = "input_file"
+             input[2].type = "function_call_output"
+  anthropic  messages[1].content[0].id = "call_1"
+             messages[1].content[0].input.a = "b"
+             messages[1].content[0].name = "f"
+             messages[1].content[0].type = "tool_use"
+             messages[1].role = "assistant"
+             messages[2].content[0].content[0].source.type = "url"
+             messages[2].content[0].content[0].source.url = "https://docs.example/a.pdf"
+             messages[2].content[0].content[0].type = "document"
+             messages[2].content[0].tool_use_id = "call_1"
+             messages[2].content[0].type = "tool_result"
+             messages[2].role = "user"
+  gemini     contents[1].parts[0].functionCall.args.a = "b"
+             contents[1].parts[0].functionCall.id = "call_1"
+             contents[1].parts[0].functionCall.name = "f"
+             contents[1].parts[0].thoughtSignature = "skip_thought_signature_validator"
+             contents[1].role = "model"
+             contents[2].parts[0].functionResponse.id = "call_1"
+             contents[2].parts[0].functionResponse.name = "f"
+             contents[2].parts[0].functionResponse.parts[0].fileData.fileUri = "https://docs.example/a.pdf"
+             contents[2].parts[0].functionResponse.parts[0].fileData.mimeType = "application/pdf"
+             contents[2].parts[0].functionResponse.response.output = ""
+             contents[2].role = "user"
+  bedrock    RZ-AI-002: input[2].output[0].file_url names a file elsewhere, and dialect bedrock takes none
+  mistral    messages[1].role = "assistant"
+             messages[1].tool_calls[0].function.arguments = "{\"a\":\"b\"}"
+             messages[1].tool_calls[0].function.name = "f"
+             messages[1].tool_calls[0].id = "2ZxtuOiTe"
+             messages[1].tool_calls[0].type = "function"
+             messages[2].content[0].document_url = "https://docs.example/a.pdf"
+             messages[2].content[0].type = "document_url"
+             messages[2].role = "tool"
+             messages[2].tool_call_id = "2ZxtuOiTe"
+  ollama     RZ-AI-002: input[2].output[0] has no counterpart in dialect ollama
+  answer     nothing
+
+result with a sound, beside tools
+  openai     input[1].arguments = "{\"a\":\"b\"}"
+             input[1].call_id = "call_1"
+             input[1].id = "fc_1"
+             input[1].name = "f"
+             input[1].status = "completed"
+             input[1].type = "function_call"
+             input[2].call_id = "call_1"
+             input[2].output[0].audio_url = "data:audio/wav;base64,UklGRg=="
+             input[2].output[0].type = "input_audio"
+             input[2].type = "function_call_output"
+  anthropic  RZ-AI-002: input[2].output[0] is of type input_audio, which has no counterpart in dialect anthropic
+  gemini     contents[1].parts[0].functionCall.args.a = "b"
+             contents[1].parts[0].functionCall.id = "call_1"
+             contents[1].parts[0].functionCall.name = "f"
+             contents[1].parts[0].thoughtSignature = "skip_thought_signature_validator"
+             contents[1].role = "model"
+             contents[2].parts[0].functionResponse.id = "call_1"
+             contents[2].parts[0].functionResponse.name = "f"
+             contents[2].parts[0].functionResponse.parts[0].inlineData.data = "UklGRg=="
+             contents[2].parts[0].functionResponse.parts[0].inlineData.mimeType = "audio/wav"
+             contents[2].parts[0].functionResponse.response.output = ""
+             contents[2].role = "user"
+  bedrock    RZ-AI-002: input[2].output[0] has no counterpart in dialect bedrock
+  mistral    messages[1].role = "assistant"
+             messages[1].tool_calls[0].function.arguments = "{\"a\":\"b\"}"
+             messages[1].tool_calls[0].function.name = "f"
+             messages[1].tool_calls[0].id = "2ZxtuOiTe"
+             messages[1].tool_calls[0].type = "function"
+             messages[2].content[0].input_audio = "UklGRg=="
+             messages[2].content[0].type = "input_audio"
+             messages[2].role = "tool"
+             messages[2].tool_call_id = "2ZxtuOiTe"
+  ollama     messages[1].role = "assistant"
+             messages[1].tool_calls[0].function.arguments = "{\"a\":\"b\"}"
+             messages[1].tool_calls[0].function.name = "f"
+             messages[1].tool_calls[0].id = "call_1"
+             messages[1].tool_calls[0].type = "function"
+             messages[2].content[0].input_audio.data = "UklGRg=="
+             messages[2].content[0].input_audio.format = "wav"
+             messages[2].content[0].type = "input_audio"
+             messages[2].role = "tool"
+             messages[2].tool_call_id = "call_1"
+  answer     nothing
+
+item_reference
+  openai     input[1].id = "msg_1"
+             input[1].type = "item_reference"
+  anthropic  RZ-AI-002: input[1] is of type item_reference, which has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: input[1] is of type item_reference, which has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: input[1] is of type item_reference, which has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: input[1] is of type item_reference, which has no counterpart in dialect mistral
+  ollama     RZ-AI-002: input[1] is of type item_reference, which has no counterpart in dialect ollama
+
+item_reference without a type
+  openai     input[1].id = "msg_1"
+  anthropic  RZ-AI-002: input[1] is an item_reference, which has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: input[1] is an item_reference, which has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: input[1] is an item_reference, which has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: input[1] is an item_reference, which has no counterpart in dialect mistral
+  ollama     RZ-AI-002: input[1] is an item_reference, which has no counterpart in dialect ollama
+
+item_reference with an ID of the façade
+  openai     RZ-AI-002: input[1].id is an ID that this gateway has made, under which nobody has anything in store
+  anthropic  RZ-AI-002: input[1].id is an ID that this gateway has made, under which nobody has anything in store
+  gemini     RZ-AI-002: input[1].id is an ID that this gateway has made, under which nobody has anything in store
+  bedrock    RZ-AI-002: input[1].id is an ID that this gateway has made, under which nobody has anything in store
+  mistral    RZ-AI-002: input[1].id is an ID that this gateway has made, under which nobody has anything in store
+  ollama     RZ-AI-002: input[1].id is an ID that this gateway has made, under which nobody has anything in store
+
+compaction
+  openai     input[1].encrypted_content = "gAAA"
+             input[1].id = "cmp_1"
+             input[1].type = "compaction"
+  anthropic  RZ-AI-002: input[1] is of type compaction, which has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: input[1] is of type compaction, which has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: input[1] is of type compaction, which has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: input[1] is of type compaction, which has no counterpart in dialect mistral
+  ollama     RZ-AI-002: input[1] is of type compaction, which has no counterpart in dialect ollama
+
+call of a custom tool
+  openai     input[1].call_id = "call_1"
+             input[1].input = "x"
+             input[1].name = "f"
+             input[1].type = "custom_tool_call"
+  anthropic  RZ-AI-002: input[1] is of type custom_tool_call, which has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: input[1] is of type custom_tool_call, which has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: input[1] is of type custom_tool_call, which has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: input[1] is of type custom_tool_call, which has no counterpart in dialect mistral
+  ollama     RZ-AI-002: input[1] is of type custom_tool_call, which has no counterpart in dialect ollama
+
+web search of an earlier answer
+  openai     input[1].action.query = "x"
+             input[1].action.type = "search"
+             input[1].id = "ws_1"
+             input[1].status = "completed"
+             input[1].type = "web_search_call"
+  anthropic  RZ-AI-002: input[1] is of type web_search_call, which has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: input[1] is of type web_search_call, which has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: input[1] is of type web_search_call, which has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: input[1] is of type web_search_call, which has no counterpart in dialect mistral
+  ollama     RZ-AI-002: input[1] is of type web_search_call, which has no counterpart in dialect ollama
+
+item of an unknown type
+  openai     input[1].text = "x"
+             input[1].type = "prophecy"
+  anthropic  RZ-AI-002: input[1] has no counterpart in dialect anthropic
+  gemini     RZ-AI-002: input[1] has no counterpart in dialect gemini
+  bedrock    RZ-AI-002: input[1] has no counterpart in dialect bedrock
+  mistral    RZ-AI-002: input[1] has no counterpart in dialect mistral
+  ollama     RZ-AI-002: input[1] has no counterpart in dialect ollama
+
+reasoning of OpenAI
+  openai     input[1].encrypted_content = "gAAAAABo"
+             input[1].id = "rs_1"
+             input[1].summary[0].text = "Think."
+             input[1].summary[0].type = "summary_text"
+             input[1].type = "reasoning"
+             input[2].content[0].annotations = []
+             input[2].content[0].logprobs = []
+             input[2].content[0].text = "Hello"
+             input[2].content[0].type = "output_text"
+             input[2].id = "msg_1"
+             input[2].role = "assistant"
+             input[2].status = "completed"
+             input[2].type = "message"
+             input[3].content = "Hi"
+             input[3].role = "user"
+  anthropic  messages[1].content[0].text = "Hello"
+             messages[1].content[0].type = "text"
+             messages[1].role = "assistant"
+             messages[2].content[0].text = "Hi"
+             messages[2].content[0].type = "text"
+             messages[2].role = "user"
+  gemini     contents[1].parts[0].text = "Hello"
+             contents[1].role = "model"
+             contents[2].parts[0].text = "Hi"
+             contents[2].role = "user"
+  bedrock    messages[1].content[0].text = "Hello"
+             messages[1].role = "assistant"
+             messages[2].content[0].text = "Hi"
+             messages[2].role = "user"
+  mistral    messages[1].content = "Hello"
+             messages[1].role = "assistant"
+             messages[2].content = "Hi"
+             messages[2].role = "user"
+  ollama     messages[1].content = "Hello"
+             messages[1].role = "assistant"
+             messages[2].content = "Hi"
+             messages[2].role = "user"
+  answer     input_transformations[0].action = "removed"
+             input_transformations[0].id = "rs_1"
+             input_transformations[0].reason = "model_mismatch"
+             input_transformations[0].type = "reasoning"
+
+reasoning that OpenAI has in store
+  openai     input[1].id = "rs_1"
+             input[1].summary = []
+             input[1].type = "reasoning"
+             input[2].content[0].annotations = []
+             input[2].content[0].logprobs = []
+             input[2].content[0].text = "Hello"
+             input[2].content[0].type = "output_text"
+             input[2].id = "msg_1"
+             input[2].role = "assistant"
+             input[2].status = "completed"
+             input[2].type = "message"
+             input[3].content = "Hi"
+             input[3].role = "user"
+  anthropic  messages[1].content[0].text = "Hello"
+             messages[1].content[0].type = "text"
+             messages[1].role = "assistant"
+             messages[2].content[0].text = "Hi"
+             messages[2].content[0].type = "text"
+             messages[2].role = "user"
+  gemini     contents[1].parts[0].text = "Hello"
+             contents[1].role = "model"
+             contents[2].parts[0].text = "Hi"
+             contents[2].role = "user"
+  bedrock    messages[1].content[0].text = "Hello"
+             messages[1].role = "assistant"
+             messages[2].content[0].text = "Hi"
+             messages[2].role = "user"
+  mistral    messages[1].content = "Hello"
+             messages[1].role = "assistant"
+             messages[2].content = "Hi"
+             messages[2].role = "user"
+  ollama     messages[1].content = "Hello"
+             messages[1].role = "assistant"
+             messages[2].content = "Hi"
+             messages[2].role = "user"
+  answer     nothing
+
+reasoning with a text
+  openai     input[1].content[0].text = "Hm."
+             input[1].content[0].type = "reasoning_text"
+             input[1].id = "rs_1"
+             input[1].status = "completed"
+             input[1].summary = []
+             input[1].type = "reasoning"
+             input[2].content[0].annotations = []
+             input[2].content[0].logprobs = []
+             input[2].content[0].text = "Hello"
+             input[2].content[0].type = "output_text"
+             input[2].id = "msg_1"
+             input[2].role = "assistant"
+             input[2].status = "completed"
+             input[2].type = "message"
+             input[3].content = "Hi"
+             input[3].role = "user"
+  anthropic  messages[1].content[0].text = "Hello"
+             messages[1].content[0].type = "text"
+             messages[1].role = "assistant"
+             messages[2].content[0].text = "Hi"
+             messages[2].content[0].type = "text"
+             messages[2].role = "user"
+  gemini     contents[1].parts[0].text = "Hello"
+             contents[1].role = "model"
+             contents[2].parts[0].text = "Hi"
+             contents[2].role = "user"
+  bedrock    messages[1].content[0].text = "Hello"
+             messages[1].role = "assistant"
+             messages[2].content[0].text = "Hi"
+             messages[2].role = "user"
+  mistral    messages[1].content = "Hello"
+             messages[1].role = "assistant"
+             messages[2].content = "Hi"
+             messages[2].role = "user"
+  ollama     messages[1].content = "Hello"
+             messages[1].role = "assistant"
+             messages[2].content = "Hi"
+             messages[2].role = "user"
+  answer     nothing

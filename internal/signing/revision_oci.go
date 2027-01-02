@@ -8,12 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
 
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/pinned"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // The layout of an OCI Revision (docs/architecture/08-security-and-
@@ -215,7 +215,8 @@ func (p *PulledRevision) Pinned() pinned.Source {
 }
 
 // pullFiles fetches layers, the files of an OCI Revision, each of which
-// content pins.
+// content pins. A panic of a fetch ends the others and goes on in pullFiles
+// (docs/architecture/03-data-plane.md "Goroutines").
 func pullFiles(ctx context.Context, repo *Repository, content []byte, layers []LayerDescriptor) ([]hub.PinnedFile, error) {
 	if len(layers) == 0 {
 		return nil, nil
@@ -238,12 +239,12 @@ func pullFiles(ctx context.Context, repo *Repository, content []byte, layers []L
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	var wg sync.WaitGroup
+	fetches, fetching := goroutine.NewGroup(ctx)
 	next := make(chan int)
 	for range min(maxFileFetches, len(layers)) {
-		wg.Go(func() {
+		fetches.Go(func() {
 			for i := range next {
-				data, err := fetchLayer(ctx, repo, layers[i].Descriptor)
+				data, err := fetchLayer(fetching, repo, layers[i].Descriptor)
 				if err != nil {
 					cancel(contentFailure(fmt.Errorf("pinned file %q: %w", out[i].Path, err)))
 					return
@@ -255,11 +256,11 @@ func pullFiles(ctx context.Context, repo *Repository, content []byte, layers []L
 	for i := range layers {
 		select {
 		case next <- i:
-		case <-ctx.Done():
+		case <-fetching.Done():
 		}
 	}
 	close(next)
-	wg.Wait()
+	fetches.Wait()
 	if ctx.Err() != nil {
 		return nil, context.Cause(ctx)
 	}

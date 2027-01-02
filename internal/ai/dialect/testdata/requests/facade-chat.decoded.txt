@@ -2,6 +2,10 @@ Chat Completions generate, model "assistant", stream true, usage chunk true
 cap 4000, choices 1, cache key "" false, extended cache false, 3 markers
 approximate false
 tool function "look_up" at tools[0]
+for the façade alone: "cache_control": {"type": "ephemeral"}
+for the façade alone: "cache_control": {"type": "ephemeral", "ttl": "1h"}
+for the façade alone: "cache_control": {"type": "ephemeral"}
+for the façade alone: "extra_content": {"google": {"thought_signature": "CgYIARIAGgA="}}
 0.0 system text text at messages[0].content[0].text
 	text "Answer in one sentence."
 1.0 user text text at messages[1].content[0].text

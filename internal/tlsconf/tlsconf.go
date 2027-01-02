@@ -8,7 +8,8 @@
 //   - Server: https listeners, TLS 1.3 by default and 1.2 on request with
 //     exactly the six ECDHE AEAD suites, ALPN h2 and http/1.1, certificate
 //     choice by SNI from a CertIndex that follows secret rotations, and the
-//     client-certificate request mode of auth.mtls;
+//     client-certificate request mode of auth.mtls; mqtts listeners the same
+//     with ALPN mqtt alone;
 //   - QUICServer: the HTTP/3 side of those listeners, the same certificates
 //     and request mode under TLS 1.3 with ALPN h3;
 //   - Upstream and OTLP: TLS 1.2 or newer, server always verified against
@@ -46,7 +47,8 @@ const (
 	Version13 = "1.3"
 )
 
-// ALPN protocol identifiers served on https listeners.
+// ALPN protocol identifiers that the listeners serve: an https listener the three of HTTP,
+// an mqtts listener MQTT alone.
 const (
 	// ProtoH3 is HTTP/3, over QUIC only.
 	ProtoH3 = "h3"
@@ -54,6 +56,8 @@ const (
 	ProtoH2 = "h2"
 	// ProtoHTTP11 is HTTP/1.1.
 	ProtoHTTP11 = "http/1.1"
+	// ProtoMQTT is MQTT, whatever its version.
+	ProtoMQTT = "mqtt"
 )
 
 // Codes returned by the builders.

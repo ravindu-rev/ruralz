@@ -1,0 +1,1 @@
+ruralz.yaml:23:14 error RZ-CFG-005 Upstream/events spec.messaging.credentials.token: messaging.credentials.token applies to protocol nats only, and this Upstream has protocol kafka

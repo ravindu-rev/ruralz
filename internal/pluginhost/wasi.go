@@ -13,6 +13,7 @@ import (
 const (
 	wasiSuccess int32 = 0
 	wasiBadf    int32 = 8
+	wasiFault   int32 = 21
 	wasiInval   int32 = 28
 	wasiNosys   int32 = 52
 )
@@ -30,7 +31,8 @@ const (
 // clock under clock.read; random_get reads the host random source under
 // random.read; proc_exit traps (RZ-PLG-001); every other fd_* returns
 // EBADF and path_*, sock_* and poll_oneoff return ENOSYS. An import of any
-// other WASI name fails activation (RZ-CFG-028).
+// other WASI name fails activation (RZ-CFG-028). A function that gets a pointer
+// outside guest memory does nothing and returns EFAULT.
 func wasiFuncs() []hostFunc {
 	all := allPhases()
 	none := func(name string, params []api.ValueType, fn func(*call, api.Memory, []uint64) int32) hostFunc {
@@ -86,15 +88,33 @@ func wasiFuncs() []hostFunc {
 	}
 }
 
-// wasiNoArgs is args_get and environ_get: zero entries, nothing to write.
+// nativeWASIFuncs returns the WASI shim of a guest of Plugin ABI v1, which a pointer
+// outside its memory traps here as in every Host Function.
+func nativeWASIFuncs() []hostFunc {
+	funcs := wasiFuncs()
+	for i, f := range funcs {
+		funcs[i].fn = func(c *call, m api.Memory, stack []uint64) int32 {
+			errno := f.fn(c, m, stack)
+			if errno == wasiFault {
+				panic(errOutOfBounds)
+			}
+			return errno
+		}
+	}
+	return funcs
+}
+
+// wasiNoArgs is args_get and environ_get: zero entries, nothing to write; and, for a
+// filter, sched_yield.
 func wasiNoArgs(*call, api.Memory, []uint64) int32 { return wasiSuccess }
 
 // wasiZeroSizes is args_sizes_get and environ_sizes_get: zero entries of
 // zero bytes.
 func wasiZeroSizes(_ *call, m api.Memory, stack []uint64) int32 {
 	countOut, sizeOut := u32(stack, 0), u32(stack, 1)
-	checkRange(m, countOut, 4)
-	checkRange(m, sizeOut, 4)
+	if !inside(m, 4, countOut, sizeOut) {
+		return wasiFault
+	}
 	m.WriteUint32Le(countOut, 0)
 	m.WriteUint32Le(sizeOut, 0)
 	return wasiSuccess
@@ -107,14 +127,16 @@ func wasiClockRes(_ *call, m api.Memory, stack []uint64) int32 {
 	if id != wasiClockRealtime && id != wasiClockMonotonic {
 		return wasiInval
 	}
-	checkRange(m, out, 8)
-	m.WriteUint64Le(out, 1)
+	if !m.WriteUint64Le(out, 1) {
+		return wasiFault
+	}
 	return wasiSuccess
 }
 
 // wasiClockTime is clock_time_get: the host clock in Unix nanoseconds for
 // the realtime clock, and nanoseconds since the engine started for the
-// monotonic one.
+// monotonic one, counted from 1: the runtime of Go takes a 0 for a clock
+// that does not run and ends the guest.
 func wasiClockTime(c *call, m api.Memory, stack []uint64) int32 {
 	id, out := u32(stack, 0), u32(stack, 2)
 	var ns int64
@@ -122,53 +144,76 @@ func wasiClockTime(c *call, m api.Memory, stack []uint64) int32 {
 	case wasiClockRealtime:
 		ns = c.e.clk.Now().UnixNano()
 	case wasiClockMonotonic:
-		ns = int64(c.e.clk.Since(c.e.started))
+		ns = int64(c.e.clk.Since(c.e.started)) + 1
 	default:
 		return wasiInval
 	}
-	checkRange(m, out, 8)
-	m.WriteUint64Le(out, uint64(ns))
+	if !m.WriteUint64Le(out, uint64(ns)) {
+		return wasiFault
+	}
 	return wasiSuccess
 }
 
 // wasiFdWrite is fd_write: to fd 1 or 2, the iovecs' bytes are one guest
-// log line (info for stdout, error for stderr); any other fd is EBADF.
+// log line (info for stdout, error for stderr), of which it reads what a line
+// holds; any other fd is EBADF.
 func wasiFdWrite(c *call, m api.Memory, stack []uint64) int32 {
-	fd, iovs, n, out := u32(stack, 0), u32(stack, 1), u32(stack, 2), u32(stack, 3)
-	if fd != 1 && fd != 2 {
-		return wasiBadf
+	line, total, errno := c.written(m, stack, logMessageBytes)
+	if errno == wasiSuccess {
+		c.guestLog(c.reqCtx, outputLevel(u32(stack, 0)), line, total > logMessageBytes)
 	}
-	if uint64(n)*8 > uint64(m.Size()) {
-		panic(errOutOfBounds)
+	return errno
+}
+
+// written returns what an fd_write to fd 1 or 2 writes, the first bytes of
+// it up to most, and its length, which it tells the guest. Any other fd is
+// EBADF, and a pointer outside guest memory EFAULT.
+func (c *call) written(m api.Memory, stack []uint64, most int) (text []byte, total uint64, errno int32) {
+	fd, iovs, n, out := u32(stack, 0), u32(stack, 1), u32(stack, 2), u32(stack, 3)
+	if !isOutput(fd) {
+		return nil, 0, wasiBadf
+	}
+	if uint64(n)*8 > uint64(m.Size()) || !inside(m, n*8, iovs) {
+		return nil, 0, wasiFault
 	}
 	table := view(m, iovs, n*8)
-	var line []byte
-	var total uint64
 	for i := range n {
 		p := binary.LittleEndian.Uint32(table[i*8:])
 		l := binary.LittleEndian.Uint32(table[i*8+4:])
-		checkRange(m, p, l)
-		total += uint64(l)
-		if len(line) < logMessageBytes+1 {
-			chunk := view(m, p, min(l, uint32(logMessageBytes+1-len(line)))) //nolint:gosec // G115: the remaining room is below the message cap.
-			line = append(line, chunk...)
+		if !inside(m, l, p) {
+			return nil, 0, wasiFault
 		}
+		total += uint64(l)
+		piece := view(m, p, min(l, uint32(most-len(text)))) //nolint:gosec // G115: text is no longer than most.
+		c.work(8 + len(piece))
+		text = append(text, piece...)
 	}
-	checkRange(m, out, 4)
-	level := levelInfo
+	if !m.WriteUint32Le(out, uint32(min(total, 1<<32-1))) {
+		return nil, 0, wasiFault
+	}
+	return text, total, wasiSuccess
+}
+
+// isOutput reports whether fd is the standard output or the standard error, whose text
+// goes to the guest log.
+func isOutput(fd uint32) bool { return fd == 1 || fd == 2 }
+
+// outputLevel is the level of the guest log for the text on fd: info for the
+// standard output and error for the standard error.
+func outputLevel(fd uint32) int32 {
 	if fd == 2 {
-		level = levelError
+		return levelError
 	}
-	c.guestLog(level, line, total)
-	m.WriteUint32Le(out, uint32(min(total, 1<<32-1)))
-	return wasiSuccess
+	return levelInfo
 }
 
 // wasiRandom is random_get: bytes from the host random source.
 func wasiRandom(c *call, m api.Memory, stack []uint64) int32 {
 	buf, n := u32(stack, 0), u32(stack, 1)
-	checkRange(m, buf, n)
-	c.e.randomBytes(view(m, buf, n))
+	if !inside(m, n, buf) {
+		return wasiFault
+	}
+	c.random(view(m, buf, n))
 	return wasiSuccess
 }
 

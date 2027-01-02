@@ -90,8 +90,8 @@ func (u *unit) providerCredentials(sp *v1alpha1.AIProviderSpec) {
 
 // allowedBetas checks the beta values a client may send: only a dialect whose
 // requests name some, in a header or, on bedrock, in the anthropic_beta of a
-// Converse body, has any, and each entry is one value, as a member of the
-// header's comma-separated list is.
+// Converse or InvokeModel body, has any, and each entry is one value, as a member
+// of the header's comma-separated list is.
 func (u *unit) allowedBetas(sp *v1alpha1.AIProviderSpec) {
 	if len(sp.AllowedBetas) == 0 {
 		return

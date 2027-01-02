@@ -123,6 +123,17 @@ func TestARequestNeedsAnEnrolledNode(t *testing.T) {
 			t.Errorf("a revoked Node asks for %s: %d %s, want 401 with %s", p, resp.StatusCode, b, controlstream.CodeIdentity)
 		}
 	}
+	// Of a Node that it cannot judge the replica or relay says so, and the Node's
+	// pull is tried again.
+	for _, cannot := range []error{errcode.Errorf(controlstream.CodeNoLeader, "this regional relay does not serve Cluster other"), errors.New("its record does not decode")} {
+		h.revoked.Store(&cannot)
+		for _, p := range []string{path, Prefix} {
+			resp := do(t, h.relay, http.MethodGet, p)
+			if b := resp.body; resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(b, `"UNAVAILABLE"`) || !strings.Contains(b, cannot.Error()) {
+				t.Errorf("a Node asks for %s that cannot be judged: %d %s, want 503 UNAVAILABLE with %q", p, resp.StatusCode, b, cannot)
+			}
+		}
+	}
 	if n := len(h.upstream.Requests()); n != before {
 		t.Errorf("refused requests made the relay ask the registry %d times", n-before)
 	}
@@ -637,6 +648,42 @@ func TestPullAPI(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestBasePathSaysWhetherAStreamWouldStay: the base path answers a Node that
+// asks before it changes its address with 503 while the replica would keep no
+// stream, which ends no pull; a Node the replica refuses learns that first.
+func TestBasePathSaysWhetherAStreamWouldStay(t *testing.T) {
+	h := newHarness(t)
+	ref := h.plugin("module", true)
+	h.store.record("prod", "one", ref)
+	blob := h.path("blobs", h.layerOf(ref))
+	check := func(when string, base, pull int) {
+		t.Helper()
+		got := do(t, h.relay, http.MethodGet, Prefix)
+		if got.StatusCode != base {
+			t.Errorf("%s the base path answers %d %s, want %d", when, got.StatusCode, got.body, base)
+		}
+		if base == http.StatusServiceUnavailable && (!strings.Contains(got.body, `"UNAVAILABLE"`) || !strings.Contains(got.body, "no leader")) {
+			t.Errorf("%s the base path answers %s, want UNAVAILABLE and why", when, got.body)
+		}
+		if got := do(t, h.relay, http.MethodGet, blob); got.StatusCode != pull {
+			t.Errorf("%s a pull answers %d %s, want %d", when, got.StatusCode, got.body, pull)
+		}
+	}
+	check("while it serves", http.StatusOK, http.StatusOK)
+	stale := errors.New("the replica heard no leader for too long")
+	h.unserving.Store(&stale)
+	check("while it would keep no stream", http.StatusServiceUnavailable, http.StatusOK)
+	revoked := errcode.Errorf(controlstream.CodeIdentity, "the Node is revoked")
+	h.revoked.Store(&revoked)
+	check("for a revoked Node", http.StatusUnauthorized, http.StatusUnauthorized)
+	h.revoked.Store(nil)
+	h.unserving.Store(nil)
+	check("once it serves again", http.StatusOK, http.StatusOK)
+
+	h.relay.o.Serving = nil
+	check("of a replica that always serves", http.StatusOK, http.StatusOK)
 }
 
 // TestRoute covers repositories with components that are the API's own

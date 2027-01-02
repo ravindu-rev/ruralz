@@ -58,6 +58,8 @@ func says(t *testing.T, h, want http.Header) {
 		t.Error("the client does not learn the type of the body")
 	}
 	delete(got, "Content-Type")
+	// What the chunks of a stream of InvokeModel hold.
+	delete(got, "X-Amzn-Bedrock-Content-Type")
 	if want == nil {
 		want = http.Header{}
 	}
@@ -155,6 +157,13 @@ func TestHeaderOfAnAnswer(t *testing.T) {
 				want := identity("acme")
 				if !tc.native && tc.dialect != v1alpha1.AIDialectOpenAI {
 					want = nil
+				}
+				if tc.name == "native, invoke" {
+					// Bedrock repeats there what it has counted for a document.
+					maps.Copy(want, http.Header{
+						"X-Amzn-Bedrock-Input-Token-Count": {"2"}, "X-Amzn-Bedrock-Output-Token-Count": {"0"}, "X-Amzn-Bedrock-Invocation-Latency": {"42"},
+						"X-Amzn-Bedrock-Cache-Read-Input-Token-Count": {"0"}, "X-Amzn-Bedrock-Cache-Write-Input-Token-Count": {"0"},
+					})
 				}
 				says(t, s.u.Header, want)
 			})

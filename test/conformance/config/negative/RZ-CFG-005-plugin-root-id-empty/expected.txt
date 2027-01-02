@@ -1,0 +1,1 @@
+ruralz.yaml:18:11 error RZ-CFG-005 Plugin/filters spec.rootId: must not be empty

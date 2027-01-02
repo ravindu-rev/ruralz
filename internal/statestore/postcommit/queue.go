@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -253,12 +254,14 @@ type Queue struct {
 	idle         chan struct{} // pending reached 0 while flushing
 	stop         context.CancelFunc
 	wg           sync.WaitGroup
+	// fault hears of a panic that ends a writer.
+	fault func(goroutine.Fault)
 }
 
 // New returns a queue and starts its writers, which Close stops. ctx
 // supplies values only: the writers outlive its cancellation. deps gives
-// the clock, the State Store metrics and the logger; zero Limits fields
-// take the defaults.
+// the clock, the State Store metrics, the logger and the owner of the writers'
+// faults; zero Limits fields take the defaults.
 func New(ctx context.Context, deps statestore.Deps, lim Limits) *Queue {
 	q := newQueue(deps, lim)
 	q.start(ctx)
@@ -277,7 +280,7 @@ func newQueue(deps statestore.Deps, lim Limits) *Queue {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	q := &Queue{
-		clk: clk, metrics: deps.Metrics, log: logger, lim: lim,
+		clk: clk, metrics: deps.Metrics, log: logger, lim: lim, fault: deps.Faulted,
 		finished: make(chan struct{}), wake: make(chan struct{}, 1), wakeSemantic: make(chan struct{}, 1), idle: make(chan struct{}, 1),
 	}
 	for i := range q.classes {
@@ -292,9 +295,15 @@ func (q *Queue) start(ctx context.Context) {
 	wctx, stop := context.WithCancel(context.WithoutCancel(ctx))
 	q.stop = stop
 	for range q.lim.Writers {
-		q.wg.Go(func() { q.run(wctx, q.lim.Batch, q.wake, q.next) })
+		q.wg.Go(func() {
+			defer goroutine.Catch(q.fault)
+			q.run(wctx, q.lim.Batch, q.wake, q.next)
+		})
 	}
-	q.wg.Go(func() { q.run(wctx, q.lim.SemanticBatch, q.wakeSemantic, q.nextSemantic) })
+	q.wg.Go(func() {
+		defer goroutine.Catch(q.fault)
+		q.run(wctx, q.lim.SemanticBatch, q.wakeSemantic, q.nextSemantic)
+	})
 }
 
 // Bind returns the Enqueuer of writes for t.
@@ -440,15 +449,20 @@ func (q *Queue) discard(ctx context.Context) int {
 				break
 			}
 			for j := range n {
-				buf[j].w.Err = statestore.ErrNotAttempted
-				q.dropped(buf[j].w.Kind.WriteLabel())
-				q.observe(ctx, buf[j].w)
-				buf[j].b.t.Release()
+				q.drop(ctx, buf[j])
 			}
 			clear(buf[:n])
-			q.done(int64(n))
 			total += n
 		}
 	}
 	return total
+}
+
+// drop ends the pending write it, which no writer writes, and counts it.
+func (q *Queue) drop(ctx context.Context, it item) {
+	it.w.Err = statestore.ErrNotAttempted
+	q.dropped(it.w.Kind.WriteLabel())
+	q.observe(ctx, it.w)
+	it.b.t.Release()
+	q.done(1)
 }

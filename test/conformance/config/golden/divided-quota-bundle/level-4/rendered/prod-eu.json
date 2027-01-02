@@ -1,0 +1,272 @@
+[
+  {
+    "apiVersion": "ruralz/v1beta1",
+    "kind": "Gateway",
+    "metadata": {
+      "name": "edge"
+    },
+    "spec": {
+      "listeners": [
+        {
+          "name": "http",
+          "protocol": "http",
+          "port": 8080
+        }
+      ],
+      "trustedProxies": [
+        "10.0.0.0/8"
+      ],
+      "admin": {
+        "port": 9901
+      },
+      "stateStore": {
+        "driver": "redis",
+        "url": {
+          "secretRef": {
+            "provider": "env",
+            "name": "RURALZ_STATE_STORE_URL"
+          }
+        },
+        "timeout": "50ms"
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1beta1",
+    "kind": "Upstream",
+    "metadata": {
+      "name": "llm"
+    },
+    "spec": {
+      "protocol": "ai",
+      "ai": {
+        "surface": "openai",
+        "models": [
+          {
+            "name": "support-chat"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1beta1",
+    "kind": "Upstream",
+    "metadata": {
+      "name": "orders"
+    },
+    "spec": {
+      "protocol": "http",
+      "endpoints": [
+        {
+          "address": "orders.shop.svc:8080"
+        }
+      ],
+      "retries": {
+        "attempts": 3,
+        "perTryTimeout": "1s"
+      },
+      "circuitBreaker": {
+        "consecutiveFailures": 10,
+        "openDuration": "30s"
+      },
+      "timeout": "3s"
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1beta1",
+    "kind": "Policy",
+    "metadata": {
+      "name": "apikey-partner"
+    },
+    "spec": {
+      "type": "auth.api-key",
+      "config": {
+        "header": "x-api-key"
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1beta1",
+    "kind": "Policy",
+    "metadata": {
+      "name": "quota-partner-daily"
+    },
+    "spec": {
+      "type": "quota",
+      "config": {
+        "consumerQuota": "daily-requests"
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1beta1",
+    "kind": "Policy",
+    "metadata": {
+      "name": "token-budget-partner"
+    },
+    "spec": {
+      "type": "ai.token-budget",
+      "failureMode": "closed",
+      "stateStoreTimeout": "30ms",
+      "config": {
+        "consumerQuota": "daily-tokens"
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1beta1",
+    "kind": "Consumer",
+    "metadata": {
+      "name": "partner-acme",
+      "labels": {
+        "partner": "acme"
+      }
+    },
+    "spec": {
+      "tier": "gold",
+      "credentials": {
+        "apiKeys": [
+          {
+            "name": "primary",
+            "hash": "sha256:d1bec0f9342e5607570b2636ed0256023b13be7d7d4bb45e1bed3cfee80dc1b6"
+          }
+        ],
+        "jwt": [
+          {
+            "issuer": "https://login.acme.example",
+            "subject": "acme-integration"
+          }
+        ]
+      },
+      "quotas": [
+        {
+          "name": "daily-tokens",
+          "unit": "tokens",
+          "limit": 2000000,
+          "window": "24h"
+        },
+        {
+          "name": "daily-requests",
+          "unit": "requests",
+          "limit": 600000,
+          "window": "24h"
+        }
+      ],
+      "tags": [
+        "partner",
+        "eu"
+      ]
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1beta1",
+    "kind": "AIProvider",
+    "metadata": {
+      "name": "anthropic-prod"
+    },
+    "spec": {
+      "dialect": "anthropic",
+      "credentials": {
+        "apiKey": {
+          "secretRef": {
+            "provider": "env",
+            "name": "RURALZ_SECRET_ANTHROPIC_KEY"
+          }
+        }
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1beta1",
+    "kind": "AIModel",
+    "metadata": {
+      "name": "support-chat"
+    },
+    "spec": {
+      "strategy": "fallback",
+      "candidates": [
+        {
+          "name": "primary",
+          "provider": "anthropic-prod",
+          "model": "claude-sonnet-4-5"
+        }
+      ],
+      "limits": {
+        "maxInputTokens": 32000,
+        "maxOutputTokens": 2048
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1beta1",
+    "kind": "Route",
+    "metadata": {
+      "name": "partner-orders"
+    },
+    "spec": {
+      "match": {
+        "hosts": [
+          "api.shop.example"
+        ],
+        "path": {
+          "template": "/partner/v1/orders/{orderId}"
+        },
+        "methods": [
+          "GET"
+        ]
+      },
+      "policies": [
+        {
+          "name": "apikey-partner"
+        },
+        {
+          "name": "quota-partner-daily"
+        }
+      ],
+      "upstreams": [
+        {
+          "name": "orders"
+        }
+      ],
+      "timeout": "5s"
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1beta1",
+    "kind": "Route",
+    "metadata": {
+      "name": "support-chat"
+    },
+    "spec": {
+      "match": {
+        "hosts": [
+          "api.shop.example"
+        ],
+        "path": {
+          "exact": "/v1/chat/completions"
+        },
+        "methods": [
+          "POST"
+        ]
+      },
+      "policies": [
+        {
+          "name": "apikey-partner"
+        },
+        {
+          "name": "quota-partner-daily"
+        },
+        {
+          "name": "token-budget-partner"
+        }
+      ],
+      "upstreams": [
+        {
+          "name": "llm"
+        }
+      ],
+      "timeout": "120s"
+    }
+  }
+]

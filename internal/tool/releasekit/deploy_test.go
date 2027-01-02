@@ -280,6 +280,7 @@ func TestSystemdEnvFile(t *testing.T) {
 		"RURALZ_ADMIN_URL",      // read by the CLI only
 		control.EnvAdvertise,    // read by ruralz-control only
 		setting.EnvBindLoopback, // for development: ruralz dev run sets it
+		setting.EnvTestMessages, // for the Node of ruralz test run, which sets it
 	}
 	want := slices.DeleteFunc(processSettings(t), func(s string) bool { return slices.Contains(without, s) })
 	if !slices.Equal(named, want) {

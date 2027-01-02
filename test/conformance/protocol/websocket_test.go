@@ -8,6 +8,7 @@ package protocol
 import (
 	"bytes"
 	"compress/flate"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -97,6 +98,8 @@ func messagesGuest() []byte {
 //   - /pages/<ws or wss>/ with the Policy app-pages, a cors Policy for the pages of
 //     pageOrigin, /members/<ws or wss>/ with app-members, which allows them credentials
 //     too, and /forms/<ws or wss>/ with app-forms, which allows them POST alone;
+//   - /signed/<ws or wss>/ with app-pages, behind an auth.api-key Policy that the key
+//     apiKey passes;
 //   - /limited/ and /quota/, whose Policy admits sessionLimit sessions, the
 //     latter those of the Consumer that has apiKey;
 //   - /brief/ with a timeout of briefTimeout.
@@ -255,6 +258,7 @@ spec:
 		for _, rule := range []string{"pages", "members", "forms"} {
 			route(rule+"-"+name, "/"+rule+"/"+name+"/", name, "{name: app-"+rule+"}", liveTimeout)
 		}
+		route("signed-"+name, "/signed/"+name+"/", name, "{name: app-pages}, {name: api-key}", liveTimeout)
 	}
 	route("open", "/open/", "ws", "{name: mark-open}", liveTimeout)
 	route("headers", "/headers/", "wss", "{name: fields}", liveTimeout)
@@ -522,6 +526,7 @@ func TestWebSockets(t *testing.T) {
 		{"the opening handshake", caseHandshake},
 		{"a transform.request runs on the upgrade", caseRewritten},
 		{"the pages of other origins", casePages},
+		{"the credential of a page", casePageCredential},
 		{"a request that opens no session", caseNoHandshake},
 		{"extended CONNECT", caseExtendedConnect},
 		{"an Upstream that opens no session", caseNoSession},
@@ -666,6 +671,57 @@ func casePages(t *testing.T, g *sessions) {
 			t.Log(tt.name)
 			s := g.newSession(t)
 			s.refused(p, "/"+tt.route+"/"+upstream+"/"+bSession, tt.header)
+			if got := g.origin.requests(s.id); len(got) != 0 {
+				t.Errorf("the Upstream got %+v", got)
+			}
+		}
+	})
+}
+
+// casePageCredential checks the session of a page that sends the key of a Consumer as a
+// subprotocol, since its script can set no header field
+// (docs/architecture/08-security-and-identity.md "Credentials of a page that opens a
+// WebSocket"). The session is that Consumer's, the Upstream is offered the other
+// subprotocol alone, and the page needs no more of the cors Policy than one without a
+// credential. Without one, or with one that nobody holds, the page gets 401 in the place of
+// the 101, and the Upstream hears nothing of it.
+func casePageCredential(t *testing.T, g *sessions) {
+	offers := func(key string) http.Header {
+		return http.Header{"Origin": {pageOrigin}, "Sec-Websocket-Protocol": {"ruralz.credential." + base64.RawURLEncoding.EncodeToString([]byte(key)) + ", chat.v2"}}
+	}
+	eachHop(t, func(t *testing.T, p proto, upstream string) {
+		target := "/signed/" + upstream + "/" + bSession
+		s := g.open(t, p, target, offers(g.apiKey), http.Header{"Sec-Websocket-Protocol": {"chat.v2"}})
+		if got := g.origin.only(t, s.id).Header["Sec-Websocket-Protocol"]; !slices.Equal(got, []string{"chat.v2"}) {
+			t.Errorf("the Upstream is offered the subprotocols %q, want chat.v2 alone", got)
+		}
+		if got := s.header.Get("Sec-Websocket-Protocol"); got != "chat.v2" || s.header.Get("Access-Control-Allow-Origin") != pageOrigin {
+			t.Errorf("the 101 of the page has %v, want one for it that selects chat.v2", s.header)
+		}
+		s.works()
+		s.client.Bye(1000, "")
+		if rec := s.wantEnd(both(1000, "")); rec["consumer"] != "alice" {
+			t.Errorf("access record %v, want that of a session of alice", rec)
+		}
+		for _, tt := range []struct {
+			name, code string
+			header     http.Header
+		}{
+			{"none", "RZ-AUTH-001", http.Header{"Origin": {pageOrigin}, "Sec-Websocket-Protocol": {"chat.v2"}}},
+			{"one that nobody holds", "RZ-AUTH-002", offers("guess-0123456789abcdefghijklmnop")},
+		} {
+			t.Log(tt.name)
+			s := g.newSession(t)
+			res := s.ask(p, target, tt.header)
+			if s.client != nil {
+				t.Fatal("the page has a session")
+			}
+			body, err := io.ReadAll(res.Body)
+			_ = res.Body.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantProblem(t, &response{Proto: res.Proto, Status: res.StatusCode, Header: res.Header, Body: body}, http.StatusUnauthorized, tt.code)
 			if got := g.origin.requests(s.id); len(got) != 0 {
 				t.Errorf("the Upstream got %+v", got)
 			}

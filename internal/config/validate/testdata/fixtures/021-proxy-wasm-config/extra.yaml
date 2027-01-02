@@ -1,0 +1,90 @@
+apiVersion: ruralz/v1beta1
+kind: Plugin
+metadata:
+  name: key-field
+spec:
+  image: ghcr.io/acme/key-field:1.0.0@sha256:fc37c2971bb6e82aa12a871aed718818afcf45ab42bd093f0cf52f4ad8045435
+  abi: proxy-wasm
+  phases: [onRequestHeaders]
+  configSchema:
+    properties:
+      key: {x-ruralz-key: {algorithm: ES256, operations: [sign]}}
+---
+apiVersion: ruralz/v1beta1
+kind: Plugin
+metadata:
+  name: raw-beside-another
+spec:
+  image: ghcr.io/acme/raw-beside-another:1.0.0@sha256:fc37c2971bb6e82aa12a871aed718818afcf45ab42bd093f0cf52f4ad8045435
+  abi: proxy-wasm
+  phases: [onRequestHeaders]
+  configSchema:
+    additionalProperties: false
+    properties:
+      configuration: {type: string, x-ruralz-raw: true}
+      level: {type: string}
+---
+apiVersion: ruralz/v1beta1
+kind: Plugin
+metadata:
+  name: raw-object
+spec:
+  image: ghcr.io/acme/raw-object:1.0.0@sha256:fc37c2971bb6e82aa12a871aed718818afcf45ab42bd093f0cf52f4ad8045435
+  abi: proxy-wasm
+  phases: [onRequestHeaders]
+  configSchema:
+    additionalProperties: false
+    properties:
+      configuration: {type: object, x-ruralz-raw: true}
+---
+apiVersion: ruralz/v1beta1
+kind: Plugin
+metadata:
+  name: raw-nested
+spec:
+  image: ghcr.io/acme/raw-nested:1.0.0@sha256:fc37c2971bb6e82aa12a871aed718818afcf45ab42bd093f0cf52f4ad8045435
+  abi: proxy-wasm
+  phases: [onRequestHeaders]
+  configSchema:
+    properties:
+      filter:
+        properties:
+          configuration: {type: string, x-ruralz-raw: true}
+---
+apiVersion: ruralz/v1beta1
+kind: Plugin
+metadata:
+  name: raw-guest
+spec:
+  image: ghcr.io/acme/raw-guest:1.0.0@sha256:fc37c2971bb6e82aa12a871aed718818afcf45ab42bd093f0cf52f4ad8045435
+  abi: ruralz.plugin.v1
+  phases: [onRequestHeaders]
+  configSchema:
+    additionalProperties: false
+    properties:
+      configuration: {type: string, x-ruralz-raw: true}
+---
+apiVersion: ruralz/v1beta1
+kind: Plugin
+metadata:
+  name: accepted-secret
+spec:
+  image: ghcr.io/acme/accepted-secret:1.0.0@sha256:fc37c2971bb6e82aa12a871aed718818afcf45ab42bd093f0cf52f4ad8045435
+  abi: proxy-wasm
+  phases: [onRequestHeaders]
+  configSchema:
+    properties:
+      token: {type: string, x-ruralz-secret: true}
+---
+apiVersion: ruralz/v1beta1
+kind: Plugin
+metadata:
+  name: accepted-raw
+spec:
+  image: ghcr.io/acme/accepted-raw:1.0.0@sha256:fc37c2971bb6e82aa12a871aed718818afcf45ab42bd093f0cf52f4ad8045435
+  abi: proxy-wasm
+  phases: [onRequestHeaders]
+  configSchema:
+    additionalProperties: false
+    properties:
+      configuration: {type: string, x-ruralz-raw: true, x-ruralz-secret: true}

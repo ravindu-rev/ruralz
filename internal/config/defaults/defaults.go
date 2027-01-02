@@ -131,6 +131,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -443,7 +444,7 @@ func (s *Stage) Run(ctx context.Context, rs []*tree.Resource, files *tree.FileTa
 	var st runState
 	workers = max(1, min(workers, len(rs)))
 	var next atomic.Int64
-	var wg sync.WaitGroup
+	var wg goroutine.Group
 	for range workers {
 		wg.Go(func() {
 			w := s.newWork()
@@ -567,6 +568,9 @@ func (p *resourcePanic) Unwrap() error {
 	err, _ := p.value.(error)
 	return err
 }
+
+// Fault returns the panic value and the worker's stack (goroutine.Recovered).
+func (p *resourcePanic) Fault() (value any, stack []byte) { return p.value, p.stack }
 
 // location converts p to a diagnostic location; files nil gives line and
 // column only.

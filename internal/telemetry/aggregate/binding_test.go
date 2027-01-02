@@ -287,7 +287,7 @@ func TestBindForeignPlan(t *testing.T) {
 
 // Listener label sets retire and release like resources but never fold.
 func TestListenerRetireNeverFolds(t *testing.T) {
-	const perListener = emit.NumRequestProtocols * 5 * 3
+	const perListener = httpRequestSets
 	r, clk := newTestRegistry(t, func(o *Options) { o.Limits = Limits{Retiring: 1} })
 	_, b1 := admitBind(t, r, emit.Shape{Listeners: []string{"l1"}})
 	_, b2 := admitBind(t, r, emit.Shape{Listeners: []string{"l2"}})
@@ -613,12 +613,12 @@ func TestRetiringQueueBounded(t *testing.T) {
 	runtime.KeepAlive(pinned)
 }
 
-// listenerSeries returns the series one admitted listener exports.
+// listenerSeries returns the series one admitted http listener exports.
 func listenerSeries(r *Registry) int {
 	n := 0
 	for _, f := range r.fams {
 		if f.role == roleListener {
-			n += f.n * f.seriesPerSet()
+			n += f.kinds[requestListener].n * f.seriesPerSet()
 		}
 	}
 	return n

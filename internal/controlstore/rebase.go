@@ -13,10 +13,10 @@ import (
 // (docs/architecture/04-control-plane-and-gitops.md "Backup, restore and
 // postgres", docs/reference/01-cli-and-api-surface.md "Ruralz Control
 // replica verbs"): the root-signed anchor set holding the new online key
-// opens a higher storeEpoch before any delivery; the Raft membership
-// becomes one voter, this replica under a new server ID; old peer
-// certificates are dropped; sessions and API tokens are invalidated; and
-// the audit log gets a fork record.
+// opens a higher storeEpoch before any delivery; this replica becomes the
+// one member, a voter under a new server ID; those of the backup and its relays
+// are revoked, with their peer certificates; sessions and API tokens are
+// invalidated; and the audit log gets a fork record.
 type RestorePlan struct {
 	ServerID ServerID
 	Address  string
@@ -70,14 +70,19 @@ func (s *Snapshot) Rebase(plan RestorePlan) (*Snapshot, error) {
 	}
 	n := st.clone()
 	n.index++
-	// Drop every old peer certificate: members and pending members are
-	// revoked, so the predecessor's replicas cannot reach this one.
+	// Drop every old peer certificate: members, pending members and relays
+	// are revoked, so the predecessor's replicas and relays cannot reach this
+	// one.
 	for _, m := range n.members {
 		n.revoked[m.ServerID] = n.index
 	}
 	for id := range n.pending {
 		n.revoked[id] = n.index
 	}
+	for id := range n.buckets[BucketRelays] {
+		n.revoked[ServerID(id)] = n.index
+	}
+	delete(n.buckets, BucketRelays)
 	n.pending = map[ServerID]PendingMember{}
 	n.reports = map[ServerID]ReplicaReport{}
 	n.members = []Member{{ServerID: plan.ServerID, Address: plan.Address, Voter: true}}

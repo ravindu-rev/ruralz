@@ -117,6 +117,14 @@ spec:
               containerPort: 8443
               protocol: UDP
               {{- end }}
+            {{- if .Values.nodes.mqtt }}
+            - name: mqtt
+              containerPort: 1883
+            {{- end }}
+            {{- if .Values.nodes.mqtts }}
+            - name: mqtts
+              containerPort: 8883
+            {{- end }}
             - name: admin
               containerPort: 9901
           {{- include "ruralz.probes" $admin | trim | nindent 10 }}
@@ -164,8 +172,8 @@ spec:
             defaultMode: 288 # 0440
         {{- if eq $mode "control" }}
         # What a Node enrolls with. The pod waits for the fingerprints, which
-        # the bootstrap Job writes: without them it would not know whom to
-        # show its token to.
+        # the bootstrap Job writes, and for relays the replacement Job: without
+        # them it would not know whom to show its token to.
         - name: enrollment
           projected:
             defaultMode: 288 # 0440

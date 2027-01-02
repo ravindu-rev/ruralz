@@ -1,0 +1,4 @@
+ruralz.yaml:28:17 error RZ-CFG-005 Upstream/events spec.messaging.credentials.oauth2.extensions.auth: messaging.credentials.oauth2.extensions "auth": auth is the name of the access token itself
+ruralz.yaml:29:27 error RZ-CFG-005 Upstream/events spec.messaging.credentials.oauth2.extensions.identityPoolId: messaging.credentials.oauth2.extensions "identityPoolId": the value is empty, which a Kafka broker refuses
+ruralz.yaml:30:28 error RZ-CFG-005 Upstream/events spec.messaging.credentials.oauth2.extensions.logical-cluster: messaging.credentials.oauth2.extensions "logical-cluster": the name of a SASL extension is letters of the alphabet alone
+ruralz.yaml:49:11 error RZ-CFG-005 Upstream/payments spec.messaging.credentials.oauth2.extensions: messaging.credentials.oauth2.extensions has 17 entries, and a sign-in has at most 16 of them
