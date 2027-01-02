@@ -173,8 +173,8 @@ INTEGRATION_TIMEOUT ?= 45m
 # the same with the tag and without it, and make test-race runs them.
 TEST_FILES := {{.ImportPath}} {{.TestGoFiles}} {{.XTestGoFiles}}
 
-# Where make released puts the programs, the Helm chart and the CRDs of the
-# previous release.
+# Where make released puts the programs, the Helm chart, its document and the CRDs
+# of the previous release.
 RELEASED_DIR := $(DIST)/released
 
 # The release. NOTICES_DIR receives depgate's per-artifact NOTICE and
@@ -447,9 +447,10 @@ integration-packages: $(PROMTOOL) $(COSIGN) $(TINYGO) $(HELM) $(SCORECARD) $(H2S
 # test (docs/engineering/03-testing-and-quality-strategy.md, "Topology suite"
 # and "Helm chart suite"), from the highest vX.Y.Z tag that HEAD contains
 # besides its own: its programs, built with the version of that tag and the
-# controllable clock, its chart in chart/, and in values/ the values files
-# that tested it. A contributor's clone can lack the tags, and the upgrades are
-# skipped then; in CI that fails.
+# servers with the controllable clock, its chart in chart/, in values/ the values
+# files that tested it, and topologies.md, the document that says how to install it.
+# A contributor's clone can lack the tags, and the upgrades are skipped then; in CI
+# that fails.
 released: ## The programs of the previous release, from its tag, with the controllable clock, and its Helm chart and CRDs, for the upgrades in the topology suite and the Helm chart suite
 	rm -rf $(RELEASED_DIR)
 	tag=$$(git tag --list 'v*' --merged HEAD --no-contains HEAD --sort=-version:refname | awk '/^v[0-9]+[.][0-9]+[.][0-9]+$$/ && !n++'); \
@@ -463,8 +464,9 @@ released: ## The programs of the previous release, from its tag, with the contro
 	cp -R "$$src/$(CHART)" "$(RELEASED_DIR)/chart"; \
 	cp -R "$$src/test/integration/chart/testdata/values" "$(RELEASED_DIR)/values"; \
 	cp "$$src/deploy/crds/ruralz-crds.yaml" "$(RELEASED_DIR)/crds.yaml"; \
-	for bin in ruralzd ruralz-control ruralz; do \
-		tags=ruralz_testclock; [[ $$bin == ruralz ]] && tags=; \
+	cp "$$src/docs/operations/01-deployment-topologies.md" "$(RELEASED_DIR)/topologies.md"; \
+	for bin in ruralzd ruralz-control ruralz-control-kube ruralz; do \
+		tags=; [[ $$bin == ruralzd || $$bin == ruralz-control ]] && tags=ruralz_testclock; \
 		echo "released: build $$bin $$version"; \
 		CGO_ENABLED=0 go build -C "$$src" -trimpath -tags "$$tags" -ldflags "$(call ldflags,$$version,$$commit)" -o "$(RELEASED_DIR)/$$bin" ./cmd/$$bin; \
 	done
