@@ -216,6 +216,17 @@ func (f *Fake) BlockUntilAwaited(ctx context.Context, at time.Time) error {
 	})
 }
 
+// Awaited reports whether a goroutine waits for a time from first to last, both
+// included. As with BlockUntilAwaited, an AfterFunc timer says nothing about that. A
+// clock that moved while the goroutine read it leaves a test with such a span.
+func (f *Fake) Awaited(first, last time.Time) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.ContainsFunc(f.timers, func(ft *fakeTimer) bool {
+		return ft.ch != nil && !ft.at.Before(first) && !ft.at.After(last)
+	})
+}
+
 // blockUntil blocks until ok holds, which it asks with f.mu held after
 // every change of the armed timers, or until ctx is done.
 func (f *Fake) blockUntil(ctx context.Context, ok func() bool) error {

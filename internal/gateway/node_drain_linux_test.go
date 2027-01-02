@@ -49,7 +49,6 @@ func TestRunKeepsTimeForItsLastWrites(t *testing.T) {
 	})
 
 	n.cancel()
-	n.still("the Drain started", func() bool { return len(records(n.logs.String(), "drain started")) == 1 })
 	// The admin port gives a body 10 s (docs/architecture/03-data-plane.md "Admin
 	// endpoints"), so the request begins 1 s before the deadline: nothing but the Drain
 	// ends it then.

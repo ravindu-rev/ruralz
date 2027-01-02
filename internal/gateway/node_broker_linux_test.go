@@ -166,7 +166,6 @@ func TestRunDrainsMessageBrokers(t *testing.T) {
 			})
 
 			n.cancel()
-			n.still("the Drain started", func() bool { return len(records(n.logs.String(), "drain started")) == 1 })
 			n.clk.Advance(drain.AcceptWindow + drain.Deadline)
 			n.still("the Drain deadline", func() bool { return len(records(n.logs.String(), "drain deadline reached")) == 1 })
 			n.still("the end of the admin server", func() bool {

@@ -826,6 +826,37 @@ func TestBlockUntilAwaitedWaitsForATimerWithAChannel(t *testing.T) {
 	}
 }
 
+// Awaited finds a timer with a channel that is due in its span, the ends included, and
+// passes over an AfterFunc timer there, a stopped one and those due at other times.
+func TestAwaitedFindsATimerWithAChannel(t *testing.T) {
+	first, last := epoch().Add(time.Minute), epoch().Add(2*time.Minute)
+	nothing := func() {}
+	for _, tt := range []struct {
+		name string
+		arm  func(f *Fake)
+		want bool
+	}{
+		{"no timer", func(*Fake) {}, false},
+		{"due before the span", func(f *Fake) { f.NewTimerAt(first.Add(-1)) }, false},
+		{"due as the span begins", func(f *Fake) { f.NewTimerAt(first) }, true},
+		{"due within the span", func(f *Fake) { f.NewTimerAt(first.Add(time.Second)) }, true},
+		{"due as the span ends", func(f *Fake) { f.NewTimerAt(last) }, true},
+		{"due after the span", func(f *Fake) { f.NewTimerAt(last.Add(1)) }, false},
+		{"a callback within the span", func(f *Fake) { f.AfterFuncAt(first, nothing) }, false},
+		{"a stopped timer", func(f *Fake) { f.NewTimerAt(first).Stop() }, false},
+		{"a timer that fired", func(f *Fake) { f.NewTimerAt(first); f.Set(first) }, false},
+		{"one of several", func(f *Fake) { f.AfterFuncAt(first, nothing); f.NewTimerAt(last.Add(1)); f.NewTimerAt(last) }, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := New(epoch())
+			tt.arm(f)
+			if got := f.Awaited(first, last); got != tt.want {
+				t.Errorf("Awaited = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
 // BlockUntilAllDue returns once as many timers are due at its time as it was
 // asked for, however many others are armed.
 func TestBlockUntilAllDueWaitsForEveryTimer(t *testing.T) {

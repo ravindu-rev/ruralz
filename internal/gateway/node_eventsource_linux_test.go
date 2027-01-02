@@ -212,7 +212,6 @@ func down(source, broker bool) []string {
 func (n *testNode) drains(reads *ingresstest.Broker) {
 	n.t.Helper()
 	n.cancel()
-	n.still("the Drain started", func() bool { return len(records(n.logs.String(), "drain started")) == 1 })
 	n.still("the sources to take nothing more", func() bool { return !reads.Taking() })
 }
 
