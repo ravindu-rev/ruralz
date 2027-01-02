@@ -386,9 +386,11 @@ test-race: ## The race tests with cgo, of the module and of the Go PDK
 	cd sdk/go && CGO_ENABLED=1 go test -race -shuffle=on ./...
 
 # This half measures the coverage: under the race detector the counters are
-# atomic, and hot code takes up to eight times as long.
+# atomic, and hot code takes up to eight times as long. Its tests run on two
+# processors, whatever the machine has: goroutines meet in another order then
+# than in the race tests, which have all of them.
 test-nocgo: ## The tests in the shipped CGO_ENABLED=0 configuration, of the module with its coverage and of the Go PDK; then the Rust PDK's tests
-	CGO_ENABLED=0 go test -shuffle=on -cover -timeout $(UNIT_TIMEOUT) ./...
+	CGO_ENABLED=0 go test -cpu 2 -shuffle=on -cover -timeout $(UNIT_TIMEOUT) ./...
 	cd sdk/go && CGO_ENABLED=0 go test -shuffle=on ./...
 	cd $(RUST_PDK) && cargo test --locked --all-features
 

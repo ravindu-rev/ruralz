@@ -686,7 +686,7 @@ func TestMakeVersion(t *testing.T) {
 func TestMakeTest(t *testing.T) {
 	f := newMakeFixture(t)
 	race := []string{"go test -race -shuffle=on -tags netgo,osusergo -timeout 30m ./...", "go test -race -shuffle=on ./..."}
-	nocgo := []string{"go test -shuffle=on -cover -timeout 30m ./...", "go test -shuffle=on ./...", "cargo test --locked --all-features"}
+	nocgo := []string{"go test -cpu 2 -shuffle=on -cover -timeout 30m ./...", "go test -shuffle=on ./...", "cargo test --locked --all-features"}
 	for target, want := range map[string][]string{"test-race": race, "test-nocgo": nocgo, "test": slices.Concat(race, nocgo)} {
 		got, _ := f.make(true, nil, target)
 		wantCommands(t, got, want)
