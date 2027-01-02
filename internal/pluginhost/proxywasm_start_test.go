@@ -639,7 +639,7 @@ func TestFilterWarmWithoutMemory(t *testing.T) {
 			old.pool.mu.Unlock()
 			// A new pool may take the cap and a tenth of it, of which it leaves the rest free.
 			room := h.e.nodeCap*(100+swapHeadroom)/100 - h.e.Reserved() - int64(tc.free)*DefaultMemoryBytes
-			if !h.e.reserve(room, true) {
+			if !h.reserve(room, true) {
 				t.Fatal("the other instances do not fit")
 			}
 			p.config = map[string]any{"v": 2}
@@ -769,7 +769,7 @@ func TestFilterStartCalledOff(t *testing.T) {
 	h := newHarness(t)
 	f := h.filter(routePlugin(ht.NewFilter(newest), 8), buildOpts{})
 	before := h.e.Reserved()
-	if !h.e.reserve(DefaultMemoryBytes, false) || !h.e.hold(f.pool.d) {
+	if !h.reserve(DefaultMemoryBytes, false) || !h.e.hold(f.pool.d) {
 		t.Fatal("the instance does not fit")
 	}
 	inst, err := f.pool.startInstance(t.Context())

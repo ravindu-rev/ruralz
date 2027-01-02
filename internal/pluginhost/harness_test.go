@@ -329,6 +329,17 @@ func newHarnessWith(t *testing.T, adjust func(*Options)) *harness {
 	return h
 }
 
+// reserve takes n bytes of the Node cap, or with warm also of the swap headroom,
+// as instances of other pools do.
+func (h *harness) reserve(n int64, warm bool) bool {
+	h.e.mu.Lock()
+	defer h.e.mu.Unlock()
+	if warm {
+		return h.e.reserve(n, 100+swapHeadroom)
+	}
+	return h.e.reserve(n, 100)
+}
+
 // rec returns the recorder of a Policy, which its Filters share as one
 // label set, whatever snapshot they belong to.
 func (h *harness) rec(policy string) *recordedMetrics {

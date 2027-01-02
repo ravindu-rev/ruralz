@@ -431,6 +431,33 @@ func idleTarget(busy int) int { return max(1, ceilDiv(busy*idlePercent, 100)) }
 // Callers hold p.mu.
 func (p *pool) wants() int { return min(p.busy+idleTarget(p.busy), p.n) }
 
+// count counts one more instance and reserves its memory, up to share percent of
+// the Node cap, or does neither. Callers hold e.mu and p.mu since they looked at
+// what the pool lacks: so no worker of the pool manager ever finds an instance
+// counted that then gets no memory, and memory that comes free finds the pool
+// refused (refusedPools).
+func (p *pool) count(share int64) bool {
+	if !p.e.reserve(p.memBytes, share) {
+		return false
+	}
+	p.total++
+	return true
+}
+
+// lacks counts one more instance, for the caller to start, when the pool holds
+// fewer than it wants and the Node cap has room for one.
+func (p *pool) lacks() bool {
+	p.e.mu.Lock()
+	defer p.e.mu.Unlock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || p.total >= p.wants() {
+		return false
+	}
+	p.capRefused = !p.count(100)
+	return !p.capRefused
+}
+
 // fill creates instances until idle reaches its target, within N and the
 // Node cap; a fault refill takes the refill budget, and a failure marks
 // the pool degraded (RZ-PLG-008). It holds the digest, so a pool that
@@ -446,21 +473,7 @@ func (p *pool) fill(ctx context.Context) {
 		p.pwFill(ctx)
 		return
 	}
-	for {
-		p.mu.Lock()
-		if p.closed || p.total >= p.wants() {
-			p.mu.Unlock()
-			return
-		}
-		p.total++
-		p.mu.Unlock()
-		if !p.e.reserve(p.memBytes, false) {
-			p.mu.Lock()
-			p.total--
-			p.capRefused = true
-			p.mu.Unlock()
-			return
-		}
+	for p.lacks() {
 		inst, err := p.startInstance(ctx)
 		if err != nil {
 			p.e.unreserve(p.memBytes)
@@ -475,7 +488,6 @@ func (p *pool) fill(ctx context.Context) {
 			return
 		}
 		p.mu.Lock()
-		p.capRefused = false
 		wasFailed := p.configFailed
 		p.configFailed = false
 		p.mu.Unlock()
@@ -525,21 +537,15 @@ func (p *pool) degraded() bool {
 // first instance the cap refuses, and returns how many it made. A failure is
 // returned as is: a config rejection deterministic, a timeout transient.
 func (p *pool) warm(ctx context.Context, want int) (int, error) {
-	made := 0
-	for {
+	more := func() bool {
+		p.e.mu.Lock()
+		defer p.e.mu.Unlock()
 		p.mu.Lock()
-		if p.total >= min(want, p.n) {
-			p.mu.Unlock()
-			break
-		}
-		p.total++
-		p.mu.Unlock()
-		if !p.e.reserve(p.memBytes, true) {
-			p.mu.Lock()
-			p.total--
-			p.mu.Unlock()
-			break
-		}
+		defer p.mu.Unlock()
+		return p.total < min(want, p.n) && p.count(100+swapHeadroom)
+	}
+	made := 0
+	for more() {
 		inst, err := p.newInstance(ctx)
 		if err != nil {
 			p.e.unreserve(p.memBytes)

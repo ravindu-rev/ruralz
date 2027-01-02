@@ -208,9 +208,73 @@ func TestNodeCap(t *testing.T) {
 	if got := h.e.Reserved(); got%DefaultMemoryBytes != 0 || got > 64<<20 {
 		t.Errorf("reserved = %d, want whole 16 MiB instances within the 64 MiB cap", got)
 	}
-	if h.e.reserve(64<<20, false) {
+	if h.reserve(64<<20, false) {
 		t.Error("a reservation past the cap was admitted")
 	}
+}
+
+// TestInstanceCountsWithItsMemory: an instance is counted and gets its memory in one
+// step. Otherwise a worker of the pool manager could take the instance of another one
+// for a new instance that comes, although it gets no memory, and a call would wait for
+// it in vain.
+func TestInstanceCountsWithItsMemory(t *testing.T) {
+	const tries = 3000
+	// watched has step look for memory again and again, while the pool is not to count
+	// more than the instances that it has.
+	watched := func(t *testing.T, p *pool, step func()) {
+		t.Helper()
+		had, most, ended := instances(p), 0, make(chan struct{})
+		go func() {
+			defer close(ended)
+			for range tries {
+				step()
+			}
+		}()
+		for over := false; !over; {
+			select {
+			case <-ended:
+				over = true
+			default:
+			}
+			most = max(most, instances(p))
+		}
+		if most != had {
+			t.Errorf("the pool counts up to %d instances, and %d have memory", most, had)
+		}
+	}
+	// alone returns a pool of Plugin ABI v1 without an instance, and with no room for one.
+	alone := func(t *testing.T) *pool {
+		h := newHarness(t)
+		p := headersPlugin(continueGuest())
+		p.capBytes = 128 << 20
+		h.e.SetExternal(1 << 30)
+		f := h.one(p, buildOpts{})
+		refused(t, f.pool)
+		return f.pool
+	}
+	t.Run("the pool manager", func(t *testing.T) {
+		p := alone(t)
+		watched(t, p, func() { p.fill(t.Context()) })
+	})
+	t.Run("an activation", func(t *testing.T) {
+		p := alone(t)
+		watched(t, p, func() {
+			if made, err := p.warm(t.Context(), 1); made != 0 || err != nil {
+				t.Errorf("warm = %d, %v, want none", made, err)
+			}
+		})
+	})
+	t.Run("a filter at its share", func(t *testing.T) {
+		h := newHarness(t)
+		f := h.filter(routePlugin(ht.NewFilter(newest), 8), buildOpts{})
+		if !h.reserve(h.e.nodeCap*spreadShare/100-2*DefaultMemoryBytes, false) {
+			t.Fatal("the other instances do not fit")
+		}
+		begun(t, f)
+		fills(t, "the pool has the instances that it needs", f, 2)
+		begun(t, f) // For this one it wants a third.
+		watched(t, f.pool, func() { f.pool.fill(t.Context()) })
+	})
 }
 
 // refused waits until the pool manager was refused an instance for p.
@@ -240,13 +304,13 @@ func TestHandoverSharesTheNodeCap(t *testing.T) {
 	if got := h.e.Reserved(); got != DefaultMemoryBytes || len(f.pool.idle) != 1 {
 		t.Errorf("reserved = %d with %d idle, want the live instance kept", got, len(f.pool.idle))
 	}
-	if h.e.reserve(1, false) {
+	if h.reserve(1, false) {
 		t.Error("an instance past the cap of both processes was admitted")
 	}
-	if h.e.reserve(headroom+1, true) {
+	if h.reserve(headroom+1, true) {
 		t.Error("a swap past the headroom of both processes was admitted")
 	}
-	if !h.e.reserve(headroom, true) {
+	if !h.reserve(headroom, true) {
 		t.Error("a swap within the headroom of both processes was refused")
 	}
 	h.e.unreserve(headroom)
@@ -270,7 +334,7 @@ func TestHandoverSharesTheNodeCap(t *testing.T) {
 	// Idle, the pool stays at its one instance, so what it leaves is the
 	// rest of the full cap.
 	h.e.SetExternal(-1) // no usage at all, as at 0
-	if rest := int64(nodeCap - DefaultMemoryBytes); !h.e.reserve(rest, false) || h.e.reserve(1, false) {
+	if rest := int64(nodeCap - DefaultMemoryBytes); !h.reserve(rest, false) || h.reserve(1, false) {
 		t.Error("the full cap did not come back once the other process was gone")
 	} else {
 		h.e.unreserve(rest)

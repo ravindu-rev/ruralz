@@ -152,17 +152,18 @@ func (t *pwTurns) leave(s *pwShared) {
 // wants and does not need leaves the share of the cap above spreadShare to others. A pool
 // that another one has replaced has the instances that its last requests need.
 func (p *pool) pwFill(ctx context.Context) {
-	for {
-		more, share := p.pwLacks()
-		if !more || !p.pwStart(ctx, share) {
+	for p.pwLacks() {
+		if !p.pwStart(ctx) {
 			return
 		}
 	}
 }
 
-// pwLacks counts one more instance that the pool lacks, for the caller to start, with the
-// share of the cap that it may reach. more is false when it lacks none, or none may start.
-func (p *pool) pwLacks() (more bool, share int64) {
+// pwLacks counts one more instance that the pool lacks, for the caller to start. It is
+// false when the pool lacks none, none may start, or the Node has no memory for it.
+func (p *pool) pwLacks() bool {
+	p.e.mu.Lock()
+	defer p.e.mu.Unlock()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	needs, wants := p.pwNeeds(), p.wants()
@@ -170,11 +171,12 @@ func (p *pool) pwLacks() (more bool, share int64) {
 	if p.pw.replaced {
 		needs, wants = 1, 1
 	}
-	share = spreadShare
+	share := int64(spreadShare)
 	if p.pwHas() < needs {
 		share = 100
 	}
-	return p.pwCount(max(needs, wants)), share
+	counted, _ := p.pwCount(max(needs, wants), share)
+	return counted
 }
 
 // pwHas returns how many instances the pool has in service or starting: all but those that
@@ -184,42 +186,36 @@ func (p *pool) pwHas() int { return p.total - (p.pw.live - len(p.pw.all)) }
 // pwCount counts one more instance, which the caller then starts, unless the pool has want
 // of them (pwHas), or N with those that are not closed yet. After a start that failed one
 // instance starts at a time, and none for as long as the failed one took, so that a filter
-// that hangs in its start keeps no more than half a processor busy. Callers hold p.mu.
-func (p *pool) pwCount(want int) bool {
+// that hangs in its start keeps no more than half a processor busy. full says that the
+// Plugin memory of the Node would have passed share percent of its cap. Callers hold e.mu
+// and p.mu.
+func (p *pool) pwCount(want int, share int64) (counted, full bool) {
 	if p.closed || p.total >= p.n || p.pwHas() >= want {
-		return false
+		return false, false
 	}
 	if p.configFailed {
 		if p.pw.starting > 0 {
-			return false // Its end wakes the pool.
+			return false, false // Its end wakes the pool.
 		}
 		if wait := p.pw.notBefore.Sub(p.e.clk.Now()); wait > 0 {
 			p.wakeAfter(wait)
-			return false
+			return false, false
 		}
 	}
-	p.total++
+	full = !p.count(share)
+	p.capRefused = full && share > spreadShare
+	if full {
+		return false, true
+	}
 	if p.pw.starting++; p.pw.starting == 1 {
 		p.pw.still = make(chan struct{})
 	}
-	return true
+	return true, false
 }
 
-// pwStart starts the instance that pwCount has counted. It is false when the Plugin
-// memory of the Node would then pass share percent of its cap, or the Node stops. The
-// caller holds the digest.
-func (p *pool) pwStart(ctx context.Context, share int64) bool {
-	fits := p.e.reserveWithin(p.memBytes, share)
-	p.mu.Lock()
-	p.capRefused = !fits && share > spreadShare
-	if !fits {
-		p.total--
-		p.pwOver()
-	}
-	p.mu.Unlock()
-	if !fits {
-		return false
-	}
+// pwStart starts the instance that pwCount has counted. It is false when the Node stops.
+// The caller holds the digest.
+func (p *pool) pwStart(ctx context.Context) bool {
 	p.e.hold(p.d)
 	s := &pwStarting{pool: p}
 	if p.e.goStart(ctx, s) {
@@ -441,18 +437,19 @@ func (p *pool) pwWarm(ctx context.Context, s poolSpec, fresh bool) (made int, er
 			return made, err
 		}
 	}
-	more := func(want int) bool {
+	more := func(want int, share int64) (counted, full bool) {
+		p.e.mu.Lock()
+		defer p.e.mu.Unlock()
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		return p.pwCount(want)
+		return p.pwCount(want, share)
 	}
-	add := func(want int, share int64) (full bool) {
-		for more(want) {
-			if !p.pwStart(ctx, share) {
-				return true
+	add := func(want int, share int64) bool {
+		for {
+			if counted, full := more(want, share); !counted || !p.pwStart(ctx) {
+				return full
 			}
 		}
-		return false
 	}
 	if add(need, 100+swapHeadroom) && room() {
 		add(need, 100+swapHeadroom)

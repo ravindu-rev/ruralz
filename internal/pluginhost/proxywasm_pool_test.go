@@ -778,7 +778,7 @@ func TestFilterPoolGrowth(t *testing.T) {
 	taken := func(t *testing.T, n int) (*harness, *pwFilter) {
 		h := newHarness(t)
 		f := h.filter(routePlugin(ht.NewFilter(newest), 8), buildOpts{})
-		if !h.e.reserve(h.e.nodeCap*spreadShare/100-int64(n)*DefaultMemoryBytes, false) {
+		if !h.reserve(h.e.nodeCap*spreadShare/100-int64(n)*DefaultMemoryBytes, false) {
 			t.Fatal("the other instances do not fit")
 		}
 		return h, f

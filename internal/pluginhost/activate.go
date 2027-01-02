@@ -38,22 +38,11 @@ func (e *Engine) setCap(c int64) {
 	e.checkMemLimit()
 }
 
-// reserve takes n bytes of the Node Plugin memory cap for one instance;
-// warm allows the 10% swap headroom a swap's warming may use. During a
-// handover the other process's Plugin memory counts against both, so the
-// two processes together stay within them.
-func (e *Engine) reserve(n int64, warm bool) bool {
-	if warm {
-		return e.reserveWithin(n, 100+swapHeadroom)
-	}
-	return e.reserveWithin(n, 100)
-}
-
-// reserveWithin is reserve for an instance that may take the Plugin memory of
-// the Node up to share percent of its cap.
-func (e *Engine) reserveWithin(n, share int64) bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+// reserve takes n bytes of Plugin memory for one instance, up to share percent
+// of the Node cap, which is more than 100 with the swap headroom that a swap's
+// warming may use. During a handover the other process's Plugin memory counts
+// against it, so the two processes together stay within it. Callers hold e.mu.
+func (e *Engine) reserve(n, share int64) bool {
 	if e.reserved+n > e.nodeCap*share/100-e.external {
 		return false
 	}
