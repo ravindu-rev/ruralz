@@ -128,11 +128,18 @@ func (b *leases) next() *lease {
 // all returns the leases, which may change meanwhile.
 func (b *leases) all() []*lease { return append([]*lease(nil), b.turns...) }
 
-// turns is a heap of leases by their turn.
+// turns is a heap of leases by their turn. Those with the same one have the order of the
+// stream: the server gives out what goes back to it in the order in which that comes.
 type turns []*lease
 
-func (q turns) Len() int           { return len(q) }
-func (q turns) Less(i, j int) bool { return q[i].turn.Before(q[j].turn) }
+func (q turns) Len() int { return len(q) }
+func (q turns) Less(i, j int) bool {
+	if c := q[i].turn.Compare(q[j].turn); c != 0 {
+		return c < 0
+	}
+	return q[i].seq < q[j].seq
+}
+
 func (q turns) Swap(i, j int) {
 	q[i], q[j] = q[j], q[i]
 	q[i].place, q[j].place = i, j

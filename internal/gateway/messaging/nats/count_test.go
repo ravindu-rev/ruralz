@@ -33,10 +33,11 @@ func TestHowManyMessagesWait(t *testing.T) {
 		b := j.bench("a:1")
 		b.Subscription.MaxInFlight = 4
 		r := ingresstest.Read(t, b)
+		j.next()
+		j.passes(lasts)
 		r.Connected(t)
 		waits(t, r, 7, "before the first message")
-		a := j.next()
-		a.counted(8, 1, 8, 4, "first")
+		j.open.counted(8, 1, 8, 4, "first")
 		first := r.Next(t)
 		waits(t, r, 7, "while Work has the first message")
 		first.End(true)
@@ -44,22 +45,22 @@ func TestHowManyMessagesWait(t *testing.T) {
 		waits(t, r, 7, "before the server has heard that the message is done")
 		w.confirm()
 		r.Waiting(t, 6)
-		a.counted(3, 2, 9, 4, "again")
+		j.open.counted(3, 2, 9, 4, "again")
 		r.Next(t)
 		waits(t, r, 6, "with a message that came again, which was out there before")
-		a.counted(9, 1, 12, 1, "after those of others")
+		j.open.counted(9, 1, 12, 1, "after those of others")
 		r.Next(t)
 		waits(t, r, 4, "with fewer messages to deliver and one more out there")
 		// The server alone knows what the other Nodes have done since.
 		j.set(func() { j.counts = countsOf(20, 100, 50) })
-		j.due(ingress.LagPace)
+		j.passes(ingress.LagPace)
 		r.Waiting(t, 150)
-		a.counted(10, 1, 20, 101, "late")
+		j.open.counted(10, 1, 20, 101, "late")
 		r.Next(t)
 		waits(t, r, 150, "with a message that the answer has counted")
 		// No number is more than others can be added to.
 		j.set(func() { j.counts = countsOf(math.MaxUint64, math.MaxUint64, math.MaxUint64) })
-		j.due(ingress.LagPace)
+		j.passes(ingress.LagPace)
 		r.Pass(t, "sure that very many messages wait", func() bool {
 			n, known := r.Lag()
 			return known && n > math.MaxInt64/2
@@ -75,7 +76,7 @@ func TestHowOftenASourceAsksWhatWaits(t *testing.T) {
 		var asked atomic.Int64
 		answers := func(h *host, line string) {
 			asked.Add(1)
-			h.reply(line, `{"created":"2027-01-01T00:00:00Z"`+countsOf(1, uint64(asked.Load()), 0)+`,"config":`+fitting+`}`) //nolint:gosec // G115: a few questions.
+			h.reply(line, `{"created":"2027-01-01T00:00:00Z"`+countsOf(1, 0, uint64(asked.Load()))+`,"config":`+fitting+`}`) //nolint:gosec // G115: a few questions.
 		}
 		j.info = answers
 		r := ingresstest.Read(t, j.bench("a:1"))
@@ -92,15 +93,18 @@ func TestHowOftenASourceAsksWhatWaits(t *testing.T) {
 				(<-j.told).confirm()
 			}
 		}
+		j.next()
 		for n := range paces {
 			if n == paused {
-				j.next().counted(1, 1, 1, paused, "poison")
+				j.open.counted(1, 1, 1, paused, "poison")
 				poison = r.Next(t)
 				poison.Pause(true)
 			}
-			j.due(ingress.LagPace)
 			if poison != nil {
+				j.due(ingress.LagPace)
 				keeps()
+			} else {
+				j.passes(ingress.LagPace)
 			}
 			r.Waiting(t, int64(n)+2)
 		}
@@ -143,7 +147,7 @@ func TestAnswersWithoutWhatWaits(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				j := newJet(t, "a:1")
-				j.counts = countsOf(0, 3, 0)
+				j.counts = countsOf(0, 0, 3)
 				r := ingresstest.Read(t, j.bench("a:1"))
 				r.Connected(t)
 				waits(t, r, 3, "at the beginning")
@@ -154,7 +158,7 @@ func TestAnswersWithoutWhatWaits(t *testing.T) {
 				waits(t, r, 3, "for as long as the number may be old")
 				j.st.Clock.Pass(1)
 				r.Unsure(t, "since too long ago")
-				j.set(func() { j.info, j.counts = nil, countsOf(0, 4, 0) })
+				j.set(func() { j.info, j.counts = nil, countsOf(0, 0, 4) })
 				j.due(ingress.LagPace - 1)
 				r.Waiting(t, 4)
 				if all := r.States(); len(all) != 1 {

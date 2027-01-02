@@ -21,9 +21,9 @@
 //
 // A server that shuts down says so some time before it closes its connections
 // (lame duck mode, 10 seconds). The client connects to another server then, sends
-// the next messages there or asks there for them, and leaves the old one after the
-// last message that is under way at it. Nobody hears of that, unless no other server
-// is there in time.
+// the next messages there, and leaves the old one after the last message that is under
+// way at it. One that reads asks there for messages once its request at the old one has
+// ended. Nobody hears of that, unless no other server is there in time.
 //
 // # Permissions
 //
@@ -108,7 +108,21 @@
 // The Nodes with one group share a durable pull consumer that has the name of the
 // group. A Node creates it where the stream has none, and never changes one that is
 // there. One request for messages is open at a time, for as many as Work can begin
-// with, and it lasts 30 seconds.
+// with, and it lasts a second. After 30 of them in a row without a message one asks for
+// a single message, and waits 30 seconds for it.
+//
+// No client can take a request back. It ends with its last message, with its time, or
+// once nobody listens where its messages come. In a cluster the leader of the durable
+// consumer may have sent a message by then to the server of the client, which drops it:
+// it comes again only after the AckWait. So a source that closes, pauses or leaves its
+// server listens until its request has ended, and then gives back what came for it, in the
+// order of the stream. Only the one of 30 seconds it gives up at once.
+//
+// The first request over a connection says whether the source may read. Where no message
+// waits it is one that the server answers at once (no_wait). Such a request has no time
+// with which it ends, and a durable consumer that has as many messages without an
+// acknowledgment as it may have keeps it open. So it asks for a single message, and where
+// messages wait the first request is one like those after it.
 //
 // The client tells the consumer what becomes of a message: that Work has it still,
 // every third of the AckWait, and then that it is done or that another Node may have

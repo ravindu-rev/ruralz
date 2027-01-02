@@ -182,14 +182,18 @@ func (r *reader) void() {
 }
 
 // cut forgets what the server has not answered, since the connection is gone. What
-// the Node gave back is not given back again: the server may have heard it.
+// the Node gave back is not given back again: the server may have heard it. What had
+// still to wait for the end of a request goes back over the next connection at once.
 func (r *reader) cut() {
 	for _, l := range r.leases.all() {
-		if l.says == back && len(l.asked) > 0 {
+		switch {
+		case l.says != back:
+			r.leases.silence(l)
+		case len(l.asked) > 0:
 			r.leases.forget(l)
-			continue
+		default:
+			r.leases.later(l, time.Time{})
 		}
-		r.leases.silence(l)
 	}
 }
 

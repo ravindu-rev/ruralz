@@ -30,8 +30,8 @@ const (
 	// consumer (target).
 	shortestWait = 5 * time.Second
 	// mostWaiting is how many requests for messages wait at a durable consumer
-	// that a Node creates (target). Each Node has one, and two for a moment when
-	// it changes the server.
+	// that a Node creates (target). Each Node has one, and two for a moment after
+	// it gave one up.
 	mostWaiting = 16 << 10
 	// longestName is how long the name of a stream or of a consumer may be.
 	longestName = 255

@@ -12,10 +12,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress/ingresstest"
-	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/wire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/wire/wiretest"
 )
 
@@ -62,14 +62,11 @@ type host struct {
 	// end.
 	subs map[string]string
 	left chan string
-	// pings counts the pings of the Node. held keeps the answers back, and owed
-	// counts those.
-	pings, owed int
-	held        bool
-	// heard gets a value for each ping of the server that the Node has answered, and
+	// held keeps the answers to the pings of the Node back, and owed counts those.
+	held bool
+	owed int
 	// gone is closed when the Node has closed the connection.
-	heard chan struct{}
-	gone  chan struct{}
+	gone chan struct{}
 }
 
 // ask is a request for messages.
@@ -127,7 +124,7 @@ func (j *jet) set(f func()) {
 
 // play is the script of one connection.
 func (j *jet) play(p *peer) {
-	h := &host{peer: p, j: j, subs: map[string]string{}, left: make(chan string, 64), heard: make(chan struct{}, 64), gone: make(chan struct{})}
+	h := &host{peer: p, j: j, subs: map[string]string{}, left: make(chan string, 64), gone: make(chan struct{})}
 	defer close(h.gone)
 	p.say(j.greeting)
 	for {
@@ -141,8 +138,6 @@ func (j *jet) play(p *peer) {
 			j.hosts <- h
 		case "PING":
 			h.pinged()
-		case "PONG":
-			h.heard <- struct{}{}
 		case "SUB":
 			h.mu.Lock()
 			h.subs[f[1]] = f[len(f)-1]
@@ -157,7 +152,6 @@ func (j *jet) play(p *peer) {
 
 func (h *host) pinged() {
 	h.mu.Lock()
-	h.pings++
 	held := h.held
 	if held {
 		h.owed++
@@ -210,25 +204,6 @@ func (h *host) until(what string, ok func() bool) {
 			h.j.t.Fatalf("the Node never sent %s", what)
 		}
 	}
-}
-
-// beat lets the time go on to the next ping of the Node, and waits until the Node
-// has read the answer.
-func (h *host) beat() {
-	h.j.t.Helper()
-	h.mu.Lock()
-	before := h.pings
-	h.mu.Unlock()
-	h.j.due(wire.Silence)
-	h.until("a ping", func() bool { return h.pings > before })
-	h.sync()
-}
-
-// sync waits until the Node has read what the server sent before.
-func (h *host) sync() {
-	h.j.t.Helper()
-	h.say("PING")
-	wiretest.Soon(h.j.t, h.heard, "an answer to a ping of the server")
 }
 
 func (h *host) published(line, subject, payload string) {
@@ -309,6 +284,12 @@ func (h *host) send(at, subject, reply, body string) {
 // status ends the request with what a server says.
 func (a ask) status(text string) { a.send(a.reply, "", "", "NATS/1.0 "+text+"\r\n\r\n") }
 
+// over ends the request as a server does at the end of its time.
+func (a ask) over() { a.status("408 Request Timeout") }
+
+// long reports whether the request is one of an idle source.
+func (a ask) long() bool { return a.Batch == 1 && a.Expires == lastsIdle }
+
 // give answers the request with the message that has the sequence seq.
 func (a ask) give(seq int, body string) { a.again(seq, 1, body) }
 
@@ -369,7 +350,42 @@ func (j *jet) next() ask {
 // once it has read the answer to all that it said.
 func (j *jet) calm() {
 	j.t.Helper()
-	wiretest.Armed(j.t, j.st.Clock, j.since.Add(lasts+overdue).Sub(j.st.Clock.Now()))
+	wiretest.Armed(j.t, j.st.Clock, j.since.Add(j.open.Expires+overdue).Sub(j.st.Clock.Now()))
+}
+
+// passes lets d pass, in which the server ends each request of the Node at its time.
+func (j *jet) passes(d time.Duration) {
+	j.t.Helper()
+	clk := j.st.Clock
+	for end := clk.Now().Add(d); ; j.next() {
+		over := j.since.Add(j.open.Expires)
+		if over.After(end) {
+			clk.Pass(end.Sub(clk.Now()))
+			return
+		}
+		clk.Pass(over.Sub(clk.Now()))
+		j.open.over()
+	}
+}
+
+// idles lets so much time pass without a message that the Node waits for a single one.
+func (j *jet) idles() {
+	j.t.Helper()
+	j.next()
+	j.passes(barren * lasts)
+	if !j.open.long() {
+		j.t.Fatalf("the Node asks for %+v after %d requests without a message, want a long request", j.open.pull, barren)
+	}
+}
+
+// closes closes r while its next request is open, and then ends that.
+func (j *jet) closes(r *ingresstest.Reader) {
+	j.t.Helper()
+	j.next()
+	closed := r.Closing(j.t.Context())
+	synctest.Wait()
+	j.open.over()
+	wiretest.Soon(j.t, closed, "the end of Close")
 }
 
 // word returns what the Node says next, which has to be want of the message with

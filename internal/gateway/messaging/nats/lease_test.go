@@ -151,7 +151,7 @@ func TestAMessageGoesBackAtOnce(t *testing.T) {
 		// Once: a second one would take it away from the Node that has it by now.
 		j.next()
 		for range 3 {
-			j.st.Clock.Pass(third)
+			j.passes(third)
 			j.silent("of a message that it gave back")
 		}
 	})
@@ -165,10 +165,12 @@ func TestAConfirmationIsRepeated(t *testing.T) {
 		j.word(1, "+ACK")
 		j.next()
 		for range 2 {
-			j.due(third)
+			j.passes(third - 1)
+			j.silent("before its time")
+			j.passes(1)
 			j.word(1, "+ACK")
 		}
-		j.due(third)
+		j.passes(third)
 		j.silent("of a message after an AckWait without an answer")
 	})
 }

@@ -36,6 +36,8 @@ type feed struct {
 	// subscription that its messages come to, so each round has one of its own.
 	answers, pulls *nats.Subscription
 	round          uint64
+	// open is the request that is open at the server, and nil without one.
+	open *request
 	// leaving are the subscriptions of earlier rounds that have still to end, and
 	// ending counts those whose last messages may be on their way.
 	leaving []*nats.Subscription
@@ -125,9 +127,21 @@ func (f *feed) ask(subject, request string, body []byte) {
 	}
 }
 
-// drop ends the round, and so the request that is open. The messages that are on
-// their way come all the same.
+// part is for a request that the Node wants no more. Nobody can take one back: it ends
+// with its last message, with its time, or once the Node does not listen. Then a message
+// that is on its way from one server of the cluster to another one is lost there, and
+// comes again only after the AckWait. So the Node waits for the end of the request, but
+// for the long one of an idle source, for which hardly ever a message comes.
+func (f *feed) part() {
+	if f.open != nil && f.open.idle {
+		f.drop()
+	}
+}
+
+// drop ends the round, and so the request that is open. What the server has for it
+// comes all the same, but not what another server of the cluster has just sent there.
 func (f *feed) drop() {
+	f.open = nil
 	if f.pulls != nil {
 		f.leaving = append(f.leaving, f.pulls)
 		f.pulls = nil
@@ -167,6 +181,9 @@ func (f *feed) retire() {
 
 // calm reports whether every message of the earlier rounds has come.
 func (f *feed) calm() bool { return len(f.leaving) == 0 && f.ending.Load() == 0 }
+
+// over reports whether no message comes any more.
+func (f *feed) over() bool { return f.open == nil && f.calm() }
 
 // trouble returns what the user of the Node may not do, once.
 func (f *feed) trouble() *messaging.Error {
