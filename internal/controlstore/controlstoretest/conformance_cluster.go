@@ -521,8 +521,9 @@ func testUpgrade(c *trial) {
 		told := make(chan *controlstore.HaltError, 2)
 		r, err := c.try(other, Settings{BinaryVersion: tc.release, OnHalt: func(h *controlstore.HaltError) { told <- h }})
 		if err == nil {
-			// It loaded, and the leader refuses its report then.
-			c.Until("the release "+tc.name+" to halt", func() bool { return r.Halted() != nil })
+			// It loaded, and the leader refuses its report then. The store has halted a
+			// moment before it tells of that.
+			c.Until("the release "+tc.name+" to halt and tell of it", func() bool { return r.Halted() != nil && len(told) > 0 })
 			err = r.Halted()
 		}
 		var h *controlstore.HaltError
