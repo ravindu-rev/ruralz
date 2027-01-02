@@ -389,7 +389,10 @@ func TestControlConfig(t *testing.T) {
 // the next one.
 func documented(t *testing.T, doc, heading string) string {
 	t.Helper()
-	text, err := os.ReadFile(filepath.Join("../../../docs/operations", doc)) //nolint:gosec // G304: a document of the repository.
+	if !filepath.IsAbs(doc) {
+		doc = filepath.Join("../../../docs/operations", doc)
+	}
+	text, err := os.ReadFile(doc) //nolint:gosec // G304: a document of the repository, or of make released.
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -406,13 +409,28 @@ func documented(t *testing.T, doc, heading string) string {
 // indented.
 func documentedValues(t *testing.T, doc, heading string) string {
 	t.Helper()
-	block := regexp.MustCompile("(?ms)^( *)```yaml\n(.*?)^ *```$").FindStringSubmatch(documented(t, doc, heading))
-	if block == nil {
+	return valuesFile(t, documentedYAML(t, doc, heading)[0])
+}
+
+// documentedYAML returns each YAML that a document of docs/operations shows below a
+// heading, which has one at least.
+func documentedYAML(t *testing.T, doc, heading string) []string {
+	t.Helper()
+	var out []string
+	for _, block := range regexp.MustCompile("(?ms)^( *)```yaml\n(.*?)^ *```$").FindAllStringSubmatch(documented(t, doc, heading), -1) {
+		out = append(out, strings.ReplaceAll("\n"+block[2], "\n"+block[1], "\n"))
+	}
+	if len(out) == 0 {
 		t.Fatalf("%s shows no values below %q", doc, heading)
 	}
-	values := strings.ReplaceAll("\n"+block[2], "\n"+block[1], "\n")
+	return out
+}
+
+// valuesFile writes a values file.
+func valuesFile(t *testing.T, text string) string {
+	t.Helper()
 	file := filepath.Join(t.TempDir(), "values.yaml")
-	if err := os.WriteFile(file, []byte(values), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte(text), 0o600); err != nil { //nolint:gosec // G703: a file under t.TempDir.
 		t.Fatal(err)
 	}
 	return file

@@ -22,8 +22,9 @@ import (
 // A release whose Control Store is in PostgreSQL
 // (docs/operations/01-deployment-topologies.md "Control Store in PostgreSQL").
 
-// databaseURL is the file with the connection string of the database.
-const databaseURL = "/etc/ruralz/files/database-url"
+// databaseURL is the file with the connection string of the database, as the document
+// names it.
+const databaseURL = "/etc/ruralz/files/control-store-url"
 
 // onPostgres returns the Helm arguments of a release whose Control Store is in
 // PostgreSQL, with more of them.

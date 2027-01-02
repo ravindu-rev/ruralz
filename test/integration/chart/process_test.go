@@ -7,7 +7,6 @@ package chart
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -83,7 +82,9 @@ func inNetworksBeside(t *testing.T, vs []variant, o binaries.BuildOptions, outsi
 		if err != nil {
 			t.Fatal(err)
 		}
-		dir = cmp.Or(dir, t.TempDir())
+		if dir == "" || o.Version != "" {
+			dir = t.TempDir()
+		}
 		if _, err := binaries.Build(t.Context(), root, dir, o); err != nil {
 			t.Fatal(err)
 		}
@@ -106,7 +107,7 @@ func inNetworksBeside(t *testing.T, vs []variant, o binaries.BuildOptions, outsi
 			// Root creates the namespace alone; anyone else needs a user namespace
 			// that maps them to root inside it.
 			_, err := proc.RunInNetNS(t.Context(), proc.NetNSOptions{
-				TestName: t.Name(), User: os.Geteuid() != 0, Env: env, Args: []string{"-test.timeout=10m"},
+				TestName: t.Name(), User: os.Geteuid() != 0, Env: env, Args: []string{"-test.timeout=10m"}, Output: t.Output(),
 			})
 			switch {
 			case errors.Is(err, proc.ErrChildSkipped):
@@ -164,8 +165,7 @@ func outcome(t *testing.T, p *podRun) string {
 	return report.Outcome
 }
 
-// operator calls Ruralz Control's REST API as its operator does: it trusts
-// the server CA whose fingerprint the install published.
+// operator calls Ruralz Control's REST API as its operator does.
 type operator struct {
 	t    *testing.T
 	addr func() netip.Addr
@@ -173,10 +173,16 @@ type operator struct {
 }
 
 // newOperator returns the operator of the deployment whose replica at addr
-// answers.
+// answers, who trusts the server CA whose fingerprint the install published.
 func newOperator(t *testing.T, serverCA string, addr func() netip.Addr) *operator {
 	t.Helper()
-	tr := &http.Transport{TLSClientConfig: capin.Client(func() []string { return []string{serverCA} }, time.Now), DisableKeepAlives: true}
+	return operatorOver(t, capin.Client(func() []string { return []string{serverCA} }, time.Now), addr)
+}
+
+// operatorOver is newOperator for one who trusts what trust says.
+func operatorOver(t *testing.T, trust *tls.Config, addr func() netip.Addr) *operator {
+	t.Helper()
+	tr := &http.Transport{TLSClientConfig: trust, DisableKeepAlives: true}
 	return &operator{t: t, addr: addr, http: &http.Client{Transport: tr, Timeout: 30 * time.Second}}
 }
 
@@ -210,7 +216,7 @@ func (o *operator) do(method, path string, headers map[string]string, in any, wa
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := o.http.Do(req)
+	resp, err := o.http.Do(req) //nolint:gosec // G704: the Ruralz Control of the test.
 	if err != nil {
 		return nil, err
 	}
@@ -263,31 +269,35 @@ const password = "correct horse battery"
 // credential, which ends it.
 func (o *operator) administrators(credential string) (admin, security *person) {
 	o.t.Helper()
-	invite := func(name, role string) *person {
-		o.t.Helper()
-		var made struct {
-			Invitation string `json:"enrollToken"`
-		}
-		grants := []any{map[string]any{"role": role, "scope": map[string]string{"kind": "global"}}}
-		o.post("/api/v1/access/users", bearer(credential), map[string]any{"name": name, "grants": grants}, http.StatusCreated, &made)
-		var enrolled struct {
-			URI string `json:"totpUri"`
-		}
-		o.post("/api/v1/access/enroll", nil, map[string]string{"token": made.Invitation, "password": password}, http.StatusOK, &enrolled)
-		app, err := authenticator.New(enrolled.URI)
-		if err != nil {
-			o.t.Fatal(err)
-		}
-		return &person{o: o, name: name, app: app}
-	}
-	return invite("root", access.RoleAdmin), invite("sec", access.RoleSecurityAdmin)
+	return o.invite(bearer(credential), "root", access.RoleAdmin), o.invite(bearer(credential), "sec", access.RoleSecurityAdmin)
 }
 
-// code returns a one-time code of the person that was not used yet. The next
-// step's is already accepted.
+// invite creates a person with a role everywhere by the right that the headers show,
+// and has them enroll.
+func (o *operator) invite(headers map[string]string, name, role string) *person {
+	o.t.Helper()
+	var made struct {
+		Invitation string `json:"enrollToken"`
+	}
+	grants := []any{map[string]any{"role": role, "scope": map[string]string{"kind": "global"}}}
+	o.post("/api/v1/access/users", headers, map[string]any{"name": name, "grants": grants}, http.StatusCreated, &made)
+	var enrolled struct {
+		URI string `json:"totpUri"`
+	}
+	o.post("/api/v1/access/enroll", nil, map[string]string{"token": made.Invitation, "password": password}, http.StatusOK, &enrolled)
+	app, err := authenticator.New(enrolled.URI)
+	if err != nil {
+		o.t.Fatal(err)
+	}
+	return &person{o: o, name: name, app: app}
+}
+
+// code returns a one-time code of the person that was not used yet. Ruralz Control
+// takes that of the step before too, until this step ends, and already that of the next
+// one.
 func (p *person) code() string {
 	p.o.t.Helper()
-	p.step = p.app.Fresh(max(p.step+1, authenticator.StepOf(time.Now())))
+	p.step = p.app.Fresh(max(p.step+1, authenticator.StepOf(time.Now().Add(-authenticator.StepLength/2))))
 	eventually(p.o.t, "a fresh code has its time", func() bool { return p.step <= authenticator.StepOf(time.Now())+1 })
 	return p.app.Code(p.step)
 }
@@ -337,21 +347,28 @@ func (o *operator) anchor(security *person, root trustRoot, path string) {
 	if _, err := o.do(http.MethodGet, "/api/v1/trust", security.session, nil, http.StatusOK, &trust); err != nil {
 		o.t.Fatal(err)
 	}
-	dir := o.t.TempDir()
-	key, unsigned, signed := filepath.Join(dir, "root-key.pem"), filepath.Join(dir, "anchor-set.json"), filepath.Join(dir, "anchor-set.signed")
-	if err := errors.Join(os.WriteFile(key, []byte(root.private), 0o600), os.WriteFile(unsigned, trust.Next, 0o600)); err != nil {
-		o.t.Fatal(err)
+	o.post("/api/v1/trust/anchor-sets", security.stepUp(), json.RawMessage(root.sign(o.t, path, trust.Next)), http.StatusCreated, nil)
+}
+
+// sign has the holder of the trust root sign a document offline, with the ruralz at
+// path.
+func (r trustRoot) sign(t *testing.T, path string, document []byte) []byte {
+	t.Helper()
+	dir := t.TempDir()
+	key, unsigned, signed := filepath.Join(dir, "root-key.pem"), filepath.Join(dir, "document.json"), filepath.Join(dir, "document.signed")
+	if err := errors.Join(os.WriteFile(key, []byte(r.private), 0o600), os.WriteFile(unsigned, document, 0o600)); err != nil { //nolint:gosec // G703: files under t.TempDir.
+		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(o.t.Context(), path, "trust", "sign", unsigned, "--root-key-file", key, "--output-file", signed) //nolint:gosec // G204: the ruralz under test.
+	cmd := exec.CommandContext(t.Context(), path, "trust", "sign", unsigned, "--root-key-file", key, "--output-file", signed) //nolint:gosec // G204: the ruralz under test.
 	cmd.Env = []string{"HOME=" + dir}
 	if out, errs, err := output(cmd); err != nil {
-		o.t.Fatalf("ruralz trust sign: %v\n%s%s", err, out, errs)
+		t.Fatalf("ruralz trust sign: %v\n%s%s", err, out, errs)
 	}
 	b, err := os.ReadFile(signed) //nolint:gosec // G304: what the command just wrote.
 	if err != nil {
-		o.t.Fatal(err)
+		t.Fatal(err)
 	}
-	o.post("/api/v1/trust/anchor-sets", security.stepUp(), json.RawMessage(b), http.StatusCreated, nil)
+	return b
 }
 
 // member is a replica of GET /api/v1/replicas.
@@ -359,6 +376,7 @@ type member struct {
 	ServerID   string     `json:"serverId"`
 	Address    string     `json:"address"`
 	Membership string     `json:"membership"`
+	Clusters   []string   `json:"clusters,omitempty"`
 	Leader     bool       `json:"leader"`
 	LastReport *time.Time `json:"lastReport"`
 }
@@ -504,9 +522,7 @@ func controlPods(t *testing.T, v variant, bins binaries.Set) {
 	// pod created again cannot tell its emptied volume from a new install
 	// but by the marker, and waits for a token.
 	pods[0].kill()
-	if err := os.RemoveAll(k.claim("data", pods[0].name)); err != nil {
-		t.Fatal(err)
-	}
+	k.lose(pods[0].name)
 	pods[0] = k.replica(control, 0)
 	eventually(t, "the pod without its volume waits for a join token", func() bool {
 		states, _ := pods[0].state()
@@ -806,7 +822,7 @@ spec:
 func startNode(t *testing.T, v variant, bins binaries.Set, listeners, documents string, args ...string) (*podRun, manifest, *tls.Config) {
 	t.Helper()
 	k := newKubelet(t, v, map[string][]string{binaries.Ruralzd: {bins.Ruralzd}})
-	upstream := startUpstream(t)
+	upstream := k.upstream()
 	ca, err := pki.NewCA(pki.CAOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -834,24 +850,24 @@ func startNode(t *testing.T, v variant, bins binaries.Set, listeners, documents 
 	return node, m, trust
 }
 
-// startUpstream starts an Upstream beside the pods, which says what it was asked
-// for, and returns its address.
-func startUpstream(t *testing.T) netip.AddrPort {
-	t.Helper()
-	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(bridgeAddr, "0"))
+// upstream starts an Upstream beside the pods, which says what it was asked for,
+// and returns its address.
+func (k *kubelet) upstream() netip.AddrPort {
+	k.t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(k.t.Context(), "tcp", netip.AddrPortFrom(k.at.pods.Addr(), 0).String())
 	if err != nil {
-		t.Fatal(err)
+		k.t.Fatal(err)
 	}
 	upstream := &http.Server{ReadHeaderTimeout: limit, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "hello from "+r.URL.Path) //nolint:gosec // G705: no browser reads it.
 	})}
 	go func() { _ = upstream.Serve(ln) }()
-	t.Cleanup(func() { _ = upstream.Close() })
+	k.t.Cleanup(func() { _ = upstream.Close() })
 	return ln.Addr().(*net.TCPAddr).AddrPort()
 }
 
 // proxied sends a request through the Node at base, checks that the Upstream
-// of startUpstream answers it, and returns the response's version and header.
+// of kubelet.upstream answers it, and returns the response's version and header.
 func proxied(t *testing.T, over http.RoundTripper, base string) (string, http.Header) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/shop", nil)

@@ -40,10 +40,13 @@ const envSocket = "RURALZ_TEST_CHART_POSTGRES_SOCKET"
 func TestControlPodsOnPostgres(t *testing.T) {
 	inNetworksBeside(t, variants(t),
 		binaries.BuildOptions{Commands: []string{binaries.RuralzControl, binaries.RuralzControlKube}, Preview: true},
-		func(t *testing.T) []string {
-			s := postgresserver.Start(t, postgresserver.Process, postgresserver.Options{})
-			return []string{envSocket + "=" + s.Socket()}
-		}, controlPodsOnPostgres)
+		besidePostgres, controlPodsOnPostgres)
+}
+
+// besidePostgres starts the PostgreSQL server of a subtest.
+func besidePostgres(t *testing.T) []string {
+	t.Helper()
+	return []string{envSocket + "=" + postgresserver.Start(t, postgresserver.Process, postgresserver.Options{}).Socket()}
 }
 
 func controlPodsOnPostgres(t *testing.T, v variant, bins binaries.Set) {
@@ -54,7 +57,7 @@ func controlPodsOnPostgres(t *testing.T, v variant, bins binaries.Set) {
 		peers = set + "-peers." + namespace + ".svc:8092"
 	)
 	root := newTrustRoot(t)
-	files := k.database(os.Getenv(envSocket))
+	files := k.database()
 	files["key-encryption-key"], files["trust-root.pem"] = randomKey(t), root.public
 	k.SetData(kubeapi.Secrets, set+"-files", files)
 	m := k.install(multiRegionChart(t, true), "defaults", onPostgres()...)
@@ -101,9 +104,7 @@ func controlPodsOnPostgres(t *testing.T, v variant, bins binaries.Set) {
 		gone := list[i]
 		i = slices.IndexFunc(pods, func(p *podRun) bool { return gone.Address == p.name+"."+peers })
 		pods[i].kill()
-		if err := os.RemoveAll(k.claim("data", pods[i].name)); err != nil {
-			t.Fatal(err)
-		}
+		k.lose(pods[i].name)
 		pods[i] = k.replica(control, i)
 		allServe("after the loss of a volume")
 		eventually(t, "the new replica is a member beside the one before it", func() bool {
@@ -173,13 +174,14 @@ func controlPodsOnPostgres(t *testing.T, v variant, bins binaries.Set) {
 // postgresPort is the port of the database in the cluster's network.
 const postgresPort = "5432"
 
-// database has the pods reach the PostgreSQL server at socket by the address of
+// database has the pods reach the PostgreSQL server of the subtest by the address of
 // the bridge, as one outside of the cluster: over encrypted connections alone,
 // with a certificate for that address. It returns the files that the operator
 // keeps in the chart's Secret for it: the connection string and the authority.
-func (k *kubelet) database(socket string) map[string]string {
+func (k *kubelet) database() map[string]string {
 	k.t.Helper()
-	addr := net.JoinHostPort(bridgeAddr, postgresPort)
+	socket := os.Getenv(envSocket)
+	addr := net.JoinHostPort(k.at.pods.Addr().String(), postgresPort)
 	front, err := postgresserver.NewFront(addr)
 	if err != nil {
 		k.t.Fatal(err)
@@ -191,7 +193,7 @@ func (k *kubelet) database(socket string) map[string]string {
 	k.open = append(k.open, ln)
 	ctx := k.t.Context()
 	k.busy.Go(func() { front.Serve(ctx, ln, socket) })
-	const authority = "database-ca.pem"
+	const authority = "control-store-ca.pem"
 	return map[string]string{
 		path.Base(databaseURL): front.URL(path.Dir(databaseURL)+"/"+authority) + "\n",
 		authority:              string(front.CA),

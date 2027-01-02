@@ -861,16 +861,7 @@ func TestRelayNotes(t *testing.T) {
 // fingerprints, the one that creates the Secret of the replacement Job, and those
 // that delete what an uninstall leaves.
 func TestRelayCommands(t *testing.T) {
-	commands := func(heading string) []string {
-		var out []string
-		text := regexp.MustCompile(`\\\n\s*`).ReplaceAllString(section(notes(t, relayValues), heading), "")
-		for line := range strings.Lines(text) {
-			if line = strings.TrimSpace(line); strings.HasPrefix(line, "kubectl ") {
-				out = append(out, line)
-			}
-		}
-		return out
-	}
+	commands := func(heading string) []string { return commandsOf(section(notes(t, relayValues), heading), "kubectl ") }
 	join, after := commands("RELAYS"), commands("STARTING OVER")
 	if len(join) != 3 || len(after) != 3 {
 		t.Fatalf("the notes have the commands %q and %q, want three and three", join, after)
@@ -893,16 +884,9 @@ func TestRelayCommands(t *testing.T) {
 		o := shared(t, r)
 		run := func(command string) string {
 			t.Helper()
-			out := ""
-			for part := range strings.SplitSeq(given.Replace(command), " | ") {
-				words := regexp.MustCompile(`'[^']*'|\S+`).FindAllString(part, -1)
-				for i, w := range words {
-					words[i] = strings.Trim(w, "'")
-				}
-				var err error
-				if out, err = o.kubectl(out, words[1:]...); err != nil {
-					t.Fatalf("%s: %v", command, err)
-				}
+			out, err := o.typed(given.Replace(command))
+			if err != nil {
+				t.Fatal(err)
 			}
 			return out
 		}
@@ -951,6 +935,17 @@ func TestRelayCommands(t *testing.T) {
 			t.Error("the record of the relays stays")
 		}
 	})
+}
+
+// commandsOf returns the commands of a text that begin with prefix, each on one line.
+func commandsOf(text, prefix string) []string {
+	var out []string
+	for line := range strings.Lines(regexp.MustCompile(`\\\n\s*`).ReplaceAllString(text, "")) {
+		if line = strings.TrimSpace(line); strings.HasPrefix(line, prefix) {
+			out = append(out, line)
+		}
+	}
+	return out
 }
 
 // TestOtherRegionsNotes holds what an install of replicas prints of the releases

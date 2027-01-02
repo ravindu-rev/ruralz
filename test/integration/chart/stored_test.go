@@ -62,7 +62,7 @@ func storedVersion(t *testing.T, r apiserver.Release) {
 	resource := kube.Resource{Group: "ruralz.io", Kind: "Route", Plural: "routes"}
 	s := startServer(t, r, apiserver.Options{})
 	t.Cleanup(s.Close)
-	o := newOfficial(t, s)
+	o := newOfficial(t, s, oneCluster())
 	webhook, cut := serveConversion(t)
 	none := map[string]any{"strategy": "None"}
 	// store has the API server store the Routes in a version from now on, and

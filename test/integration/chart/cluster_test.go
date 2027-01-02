@@ -83,6 +83,43 @@ type api interface {
 	addressed() []corev1.Service
 }
 
+// clusterOptions are what sets a cluster with pods apart from another one that a
+// test runs beside it in the same network namespace.
+type clusterOptions struct {
+	// site is that of the release.
+	site
+	// device is what the names of its network devices begin with: that of the
+	// bridge, number 0, and those of its pods.
+	device string
+	// pods is the network of its pods, as the address of the bridge in it, where
+	// the API server and the cluster's DNS listen.
+	pods netip.Prefix
+	// services are the addresses of its Services.
+	services netip.Prefix
+	// issuer is the issuer of its service accounts' tokens, empty for the name
+	// that the API server has inside of the cluster.
+	issuer string
+	// empty reports that the operator creates the release's namespace, which
+	// kubelet.prepare then makes ready.
+	empty bool
+}
+
+// oneCluster are the options of a test's only cluster.
+func oneCluster() clusterOptions {
+	return clusterOptions{site: suite(), device: "rzk", pods: netip.MustParsePrefix("10.96.0.1/16"), services: netip.MustParsePrefix("10.97.0.0/16")}
+}
+
+// bridge is the name of the bridge that joins the pods.
+func (o clusterOptions) bridge() string { return o.device + "0" }
+
+// firstPod is the address of the first pod, each other one having the next. Those
+// before it are of hosts outside of the cluster.
+func (o clusterOptions) firstPod() netip.Addr {
+	addr := o.pods.Addr().As4()
+	addr[2], addr[3] = 1, 1
+	return netip.AddrFrom4(addr)
+}
+
 // variant is a cluster that the suite's tests run on.
 type variant struct {
 	name string
@@ -109,7 +146,7 @@ func eachCluster(t *testing.T, f func(t *testing.T, c cluster)) {
 		t.Run(v.name, func(t *testing.T) {
 			t.Parallel()
 			if v.release == nil {
-				f(t, newMemory(t, kubeapi.Options{}))
+				f(t, newMemory(t, suite(), kubeapi.Options{}))
 				return
 			}
 			f(t, shared(t, *v.release).cluster())
@@ -117,20 +154,21 @@ func eachCluster(t *testing.T, f func(t *testing.T, c cluster)) {
 	}
 }
 
-// at starts the cluster of a variant whose API server listens on addr and whose
-// Services lead where services does.
-func (v variant) at(t *testing.T, addr netip.AddrPort, services func(ctx context.Context, namespace, name string, port int) (net.Conn, error)) cluster {
+// start starts the cluster of a variant with pods, whose Services lead where
+// services does.
+func (v variant) start(t *testing.T, o clusterOptions, services func(ctx context.Context, namespace, name string, port int) (net.Conn, error)) cluster {
 	t.Helper()
+	addr := netip.AddrPortFrom(o.pods.Addr(), 6443)
 	if v.release != nil {
-		s := startServer(t, *v.release, apiserver.Options{Addr: addr})
+		s := startServer(t, *v.release, apiserver.Options{Addr: addr, Services: o.services, Issuer: o.issuer})
 		t.Cleanup(s.Close)
-		return newOfficial(t, s).cluster()
+		return newOfficial(t, s, o).cluster()
 	}
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", addr.String())
 	if err != nil {
 		t.Fatal(err)
 	}
-	return newMemory(t, kubeapi.Options{Listener: ln, Services: services})
+	return newMemory(t, o.site, kubeapi.Options{Listener: ln, Services: services})
 }
 
 // render renders the chart with access to the cluster.
@@ -143,26 +181,27 @@ func (c cluster) render(t *testing.T, name string, args ...string) manifest {
 // the release reach: Secrets, ConfigMaps, pods and custom objects.
 type memory struct {
 	*kubeapi.Server
+	site
 	t          testing.TB
 	kubeconfig string
 
 	mu       sync.Mutex
 	accounts map[string]kubeapi.Account
 	created  int
-	// release is what install installed.
-	release manifest
+	// installed is what install installed.
+	installed manifest
 }
 
-// newMemory starts the API in memory of the release's namespace.
-func newMemory(t testing.TB, o kubeapi.Options) cluster {
+// newMemory starts the API in memory of the namespace of a release.
+func newMemory(t testing.TB, at site, o kubeapi.Options) cluster {
 	t.Helper()
-	o.Namespace = namespace
+	o.Namespace = at.namespace
 	s, err := kubeapi.New(o)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
-	m := &memory{Server: s, t: t, kubeconfig: filepath.Join(t.TempDir(), "kubeconfig"), accounts: map[string]kubeapi.Account{}}
+	m := &memory{Server: s, site: at, t: t, kubeconfig: filepath.Join(t.TempDir(), "kubeconfig"), accounts: map[string]kubeapi.Account{}}
 	if err := s.Account("operator", kubeapi.All()).Kubeconfig(m.kubeconfig); err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +222,7 @@ func (m *memory) apply(namespace string, objects ...string) error {
 
 func (m *memory) conversions() (succeeded int, wrong []string) {
 	for _, c := range m.Conversions() {
-		if c.Err != "" || c.Service != webhookName || c.Namespace != namespace {
+		if c.Err != "" || c.Service != m.release+"-control-webhook" || c.Namespace != m.namespace {
 			wrong = append(wrong, fmt.Sprintf("%+v", c))
 			continue
 		}
@@ -196,7 +235,7 @@ func (m *memory) conversions() (succeeded int, wrong []string) {
 // ConfigMaps that it does not have any more.
 func (m *memory) upgrade(dir, values string, args ...string) manifest {
 	m.t.Helper()
-	before := m.release
+	before := m.installed
 	out := m.install(dir, values, args...)
 	for _, o := range all[*corev1.Secret](before) {
 		if _, has := find[*corev1.Secret](out, o.Name); !has {
@@ -215,7 +254,7 @@ func (m *memory) upgrade(dir, values string, args ...string) manifest {
 // its service accounts with what the Roles and ClusterRoles bound to them grant.
 func (m *memory) install(dir, values string, args ...string) manifest {
 	m.t.Helper()
-	out := renderChart(m.t, dir, m.kubeconfig, values, append(m.lenient(), args...)...)
+	out := m.render(m.t, dir, m.kubeconfig, values, append(m.lenient(), args...)...)
 	for _, o := range all[*corev1.Secret](out) {
 		data := map[string]string{}
 		for key, v := range o.Data {
@@ -229,7 +268,7 @@ func (m *memory) install(dir, values string, args ...string) manifest {
 	for _, account := range all[*corev1.ServiceAccount](out) {
 		var granted []rbacv1.PolicyRule
 		bound := func(subjects []rbacv1.Subject) bool {
-			return slices.ContainsFunc(subjects, func(s rbacv1.Subject) bool { return s.Name == account.Name && s.Namespace == namespace })
+			return slices.ContainsFunc(subjects, func(s rbacv1.Subject) bool { return s.Name == account.Name && s.Namespace == m.namespace })
 		}
 		for _, b := range all[*rbacv1.RoleBinding](out) {
 			if bound(b.Subjects) {
@@ -251,7 +290,7 @@ func (m *memory) install(dir, values string, args ...string) manifest {
 		m.accounts[account.Name] = m.Account(account.Name, rules...)
 		m.mu.Unlock()
 	}
-	m.release = out
+	m.installed = out
 	return out
 }
 
@@ -275,7 +314,7 @@ func (m *memory) createPod(name string, template corev1.PodTemplateSpec, claims 
 	m.created++
 	uid := types.UID(fmt.Sprintf("00000000-0000-4000-8000-%012d", m.created))
 	m.mu.Unlock()
-	pod := podOf(name, template, claims)
+	pod := podOf(m.namespace, name, template, claims)
 	pod.UID = uid
 	if auto := pod.Spec.AutomountServiceAccountToken; auto != nil && !*auto {
 		return pod
@@ -295,8 +334,8 @@ func (m *memory) createPod(name string, template corev1.PodTemplateSpec, claims 
 }
 
 // podOf returns the pod of a template with a volume for each claim, as the
-// controller of a StatefulSet makes it, on a Kubernetes node.
-func podOf(name string, template corev1.PodTemplateSpec, claims []string) *corev1.Pod {
+// controller of a StatefulSet makes it in its namespace, on a Kubernetes node.
+func podOf(namespace, name string, template corev1.PodTemplateSpec, claims []string) *corev1.Pod {
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: template.Labels, Annotations: template.Annotations}, Spec: *template.Spec.DeepCopy()}
 	pod.Spec.NodeName = "node-1"
 	for _, c := range claims {

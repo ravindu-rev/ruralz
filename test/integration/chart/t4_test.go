@@ -112,7 +112,7 @@ func t4(t *testing.T, v variant, bins binaries.Set) {
 	apply("", greeting("hello"), object("Cluster", cell, map[string]any{
 		"environment": environment, "region": "eu-west-1", "rollout": map[string]any{"strategy": "all-at-once", "autoRollback": true},
 	}))
-	upstream := startUpstream(t)
+	upstream := k.upstream()
 	// The controller of EndpointSlices writes one for the pods of a Service.
 	apply(bound, fmt.Sprintf(`{"apiVersion":"discovery.k8s.io/v1","kind":"EndpointSlice","metadata":{"name":"orders-1","labels":{"kubernetes.io/service-name":"orders"}},
 		"addressType":"IPv4","ports":[{"name":"http","port":%d,"protocol":"TCP"}],"endpoints":[{"addresses":[%q],"conditions":{"ready":true}}]}`, upstream.Port(), upstream.Addr()))

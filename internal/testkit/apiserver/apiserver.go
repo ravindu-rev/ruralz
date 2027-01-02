@@ -17,6 +17,7 @@ package apiserver
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -38,11 +39,11 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
 )
 
-// The addresses of the cluster's Services, and the first one, which is that of
-// the API server's own Service.
+// What a cluster has whose Options say nothing else: the addresses of its
+// Services, and the issuer of its service accounts' tokens.
 const (
-	ServiceRange = "10.97.0.0/16"
-	firstService = "10.97.0.1"
+	serviceRange = "10.97.0.0/16"
+	issuer       = "https://kubernetes.default.svc"
 )
 
 // advertised is what an API server on a loopback address says its address is,
@@ -57,12 +58,22 @@ type Options struct {
 	// Addr is the address that the server listens on; a free port of
 	// 127.0.0.1 when it is the zero value.
 	Addr netip.AddrPort
+	// Services are the addresses of the cluster's Services, the first of which is
+	// that of the API server's own; 10.97.0.0/16 when it is the zero value. Clusters
+	// that share a network have some of their own each.
+	Services netip.Prefix
+	// Issuer is the issuer of the tokens of the cluster's service accounts;
+	// https://kubernetes.default.svc when it is empty, which names the API server
+	// to the pods of the cluster alone.
+	Issuer string
 }
 
 // Server is a running API server.
 type Server struct {
-	release Release
-	addr    netip.AddrPort
+	release  Release
+	addr     netip.AddrPort
+	services netip.Prefix
+	issuer   string
 	// dir holds etcd's data, the certificates and the administrator's
 	// kubeconfig.
 	dir    string
@@ -82,7 +93,10 @@ func (s *Server) Release() Release { return s.release }
 // bounds the start alone: the server runs until Close.
 func (r Release) Start(ctx context.Context, o Options) (*Server, error) {
 	run, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	s := &Server{release: r, addr: o.Addr, cancel: cancel}
+	s := &Server{release: r, addr: o.Addr, services: o.Services, issuer: cmp.Or(o.Issuer, issuer), cancel: cancel}
+	if !s.services.IsValid() {
+		s.services = netip.MustParsePrefix(serviceRange)
+	}
 	if err := s.start(ctx, run); err != nil {
 		err = fmt.Errorf("apiserver: Kubernetes %s: %w\n%s", r.Version, err, s.Log())
 		s.Close()
@@ -123,8 +137,8 @@ func (s *Server) start(ctx, run context.Context) error {
 	if s.api, err = s.program(run, "kube-apiserver", "--etcd-servers="+etcd,
 		"--bind-address="+s.addr.Addr().String(), "--secure-port="+strconv.Itoa(int(s.addr.Port())), "--advertise-address="+own,
 		"--cert-dir="+s.file("run"), "--tls-cert-file="+s.file("server.crt"), "--tls-private-key-file="+s.file("server.key"), "--client-ca-file="+s.file("ca.crt"),
-		"--service-account-issuer=https://kubernetes.default.svc", "--service-account-key-file="+s.file("tokens.crt"), "--service-account-signing-key-file="+s.file("tokens.key"),
-		"--service-cluster-ip-range="+ServiceRange, "--authorization-mode=RBAC", "--allow-privileged=true"); err != nil {
+		"--service-account-issuer="+s.issuer, "--service-account-key-file="+s.file("tokens.crt"), "--service-account-signing-key-file="+s.file("tokens.key"),
+		"--service-cluster-ip-range="+s.services.String(), "--authorization-mode=RBAC", "--allow-privileged=true"); err != nil {
 		return err
 	}
 	return s.ready(ctx)
@@ -159,7 +173,7 @@ func (s *Server) issue() error {
 	if s.ca, err = pki.NewCA(pki.CAOptions{CommonName: "Ruralz Test Kubernetes CA"}); err != nil {
 		return err
 	}
-	server, err := s.ca.Server(s.addr.Addr().String(), "localhost", "kubernetes", "kubernetes.default", "kubernetes.default.svc", firstService)
+	server, err := s.ca.Server(s.addr.Addr().String(), "localhost", "kubernetes", "kubernetes.default", "kubernetes.default.svc", s.services.Masked().Addr().Next().String())
 	if err != nil {
 		return err
 	}
@@ -193,9 +207,8 @@ func (s *Server) program(ctx context.Context, name string, args ...string) (*pro
 	return proc.Start(ctx, proc.Spec{Name: name, Path: filepath.Join(s.release.dir, name), Args: args, Env: []string{"HOME=" + s.dir}, Dir: s.dir, RingBytes: 1 << 20})
 }
 
-// ready waits until the API server says that it is ready, with the roles that
-// it creates at its first start. A program that ends ends the wait, a request
-// under way included.
+// ready waits until the API server is up. A program that ends ends the wait, a
+// request under way included.
 func (s *Server) ready(ctx context.Context) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -211,7 +224,7 @@ func (s *Server) ready(ctx context.Context) error {
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		_, err := s.Get(ctx, "/readyz")
+		err := s.up(ctx)
 		if err == nil {
 			return nil
 		}
@@ -221,6 +234,18 @@ func (s *Server) ready(ctx context.Context) error {
 			return fmt.Errorf("it is not ready: %w: %w", context.Cause(ctx), err)
 		}
 	}
+}
+
+// up returns nil once the API server says that it is ready, with the roles that
+// it creates at its first start, and has created its own Service, which it does a
+// moment later: a test that lists what the cluster holds finds the same each time.
+func (s *Server) up(ctx context.Context) error {
+	for _, path := range []string{"/readyz", "/api/v1/namespaces/default/services/kubernetes"} {
+		if _, err := s.Get(ctx, path); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Close ends the server and removes its files.

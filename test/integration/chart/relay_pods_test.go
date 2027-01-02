@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -43,8 +44,8 @@ const (
 )
 
 // homeRegion stands in for Ruralz Control of the home Region as the replacement
-// Job of a release of relays calls it: it serves the REST API with the relays
-// that it has on record.
+// Job of a release of relays calls it: it serves the REST API, which has no relay on
+// record.
 type homeRegion struct {
 	t *testing.T
 	// authority is the certificate authority of its REST API, PEM.
@@ -52,14 +53,13 @@ type homeRegion struct {
 	// pins are the fingerprints that it reports.
 	pins map[string]string
 
-	mu     sync.Mutex
-	relays []member
+	mu sync.Mutex
 	// calls are the requests so far, and minted the join tokens.
 	calls, minted []string
 }
 
-// newHomeRegion starts the home Region without a relay, at the address that the
-// cluster's DNS then has for homeHost.
+// newHomeRegion starts the home Region, at the address that the cluster's DNS then has
+// for homeHost.
 func newHomeRegion(t *testing.T, k *kubelet) *homeRegion {
 	t.Helper()
 	ca, err := pki.NewCA(pki.CAOptions{})
@@ -77,34 +77,23 @@ func newHomeRegion(t *testing.T, k *kubelet) *homeRegion {
 	h := &homeRegion{t: t, authority: string(ca.CertPEM), pins: map[string]string{
 		"trustRootFingerprint": capin.Fingerprint([]byte("the trust root")), "serverCaFingerprint": capin.Fingerprint([]byte("the server CA")),
 	}}
-	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(bridgeAddr, "8090"))
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", netip.AddrPortFrom(k.host(homeHost), 8090).String())
 	if err != nil {
 		t.Fatal(err)
 	}
 	api := &http.Server{Handler: h, ReadHeaderTimeout: limit}
 	k.busy.Go(func() { _ = api.Serve(tls.NewListener(ln, conf)) })
 	t.Cleanup(func() { _ = api.Close() })
-	k.host(homeHost)
 	return h
 }
 
-// joins puts a relay on record that reported last at the time last.
-func (h *homeRegion) joins(id string, last time.Time) {
+// called returns the calls of the REST API since the last time.
+func (h *homeRegion) called() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.relays = append(h.relays, member{ServerID: id, Address: relaysAddress, Membership: "relay", LastReport: &last})
-}
-
-// called returns the calls of the REST API since the last time, and the IDs of
-// the relays on record.
-func (h *homeRegion) called() (calls, relays []string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	calls, h.calls = h.calls, nil
-	for _, r := range h.relays {
-		relays = append(relays, r.ServerID)
-	}
-	return calls, relays
+	calls := h.calls
+	h.calls = nil
+	return calls
 }
 
 // mint returns the next join token for relays of clusters, as a leader makes it.
@@ -131,7 +120,6 @@ func (h *homeRegion) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	call := r.Method + " " + r.URL.Path
 	h.calls = append(h.calls, call)
-	id, one := strings.CutPrefix(r.URL.Path, "/api/v1/replicas/")
 	switch {
 	case r.Header.Get("Authorization") != "Bearer "+homeToken:
 		reply(http.StatusUnauthorized, map[string]any{"status": http.StatusUnauthorized})
@@ -140,7 +128,7 @@ func (h *homeRegion) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case call == "GET /api/v1/replicas":
 		now := time.Now()
 		voter := member{ServerID: "01K00000000000000000000000", Address: "home-control-0.home-control-peers.home.svc:8092", Membership: "voter", Leader: true, LastReport: &now}
-		reply(http.StatusOK, map[string]any{"replicas": append([]member{voter}, h.relays...)})
+		reply(http.StatusOK, map[string]any{"replicas": []member{voter}})
 	case call == "POST /api/v1/replicas":
 		var want struct {
 			Role     string   `json:"role"`
@@ -150,10 +138,8 @@ func (h *homeRegion) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.t.Errorf("the home Region is asked for the join token of %+v: %v", want, err)
 		}
 		reply(http.StatusCreated, map[string]any{"token": h.mint(want.Clusters), "role": want.Role, "clusters": want.Clusters})
-	case one && r.Method == http.MethodDelete:
-		h.relays = slices.DeleteFunc(h.relays, func(m member) bool { return m.ServerID == id })
-		w.WriteHeader(http.StatusNoContent)
 	default:
+		h.t.Errorf("the home Region is asked for %s", call)
 		reply(http.StatusNotFound, map[string]any{"status": http.StatusNotFound})
 	}
 }
@@ -171,25 +157,22 @@ func waiting(t *testing.T, pods ...*podRun) {
 	}
 }
 
-// TestRelayPods installs a release of relays and runs its pods and its
-// replacement Job with the real ruralz-control-kube and ruralzd, in a cluster
-// that reaches the REST API of the home Region by its name. The pods wait for
-// their join tokens and the Nodes for the fingerprints, until the Secret of the
-// Job exists; then nobody does anything more. A release that gets another
-// Cluster gives the pods that wait tokens that name it, a pod that lost its
-// volume gets a token once the relay that it was is removed, and an uninstall
-// leaves what the Job wrote.
+// TestRelayPods runs the pods of relays and their replacement Job while nobody of the
+// home Region takes their joins, which a real one shows nobody. Without its Secret the
+// Job says what is missing and calls nobody. Each pod gets one token, tries it again and
+// again, and no further run replaces it. A Cluster that the release gets meanwhile makes
+// that token useless, so the next run mints another one. How relays join, serve and go
+// is in TestSecondRegion.
 func TestRelayPods(t *testing.T) {
-	inNetworks(t, variants(t), binaries.BuildOptions{Commands: []string{binaries.RuralzControlKube, binaries.Ruralzd}, Preview: true}, relayPods)
+	inNetworks(t, variants(t), binaries.BuildOptions{Commands: []string{binaries.RuralzControlKube}, Preview: true}, relayPods)
 }
 
 func relayPods(t *testing.T, v variant, bins binaries.Set) {
 	bins.NeedServed(t, multiRegion())
-	k := newKubelet(t, v, map[string][]string{binaries.RuralzControl: {bins.RuralzControlKube}, binaries.Ruralzd: {bins.Ruralzd}})
+	k := newKubelet(t, v, map[string][]string{binaries.RuralzControl: {bins.RuralzControlKube}})
 	const set, standing = release + "-control", release + "-control-replacement"
 	home, chart := newHomeRegion(t, k), multiRegionChart(t, true)
 	m := k.install(chart, relayValues)
-	control := get[*appsv1.StatefulSet](t, m, set)
 	replace := get[*batchv1.CronJob](t, m, standing).Spec.JobTemplate.Spec.Template
 	runs := 0
 	run := func() (int, string) {
@@ -197,16 +180,15 @@ func relayPods(t *testing.T, v variant, bins binaries.Set) {
 		runs++
 		return k.start(fmt.Sprintf("%s-%d", standing, runs), "", replace, nil).wait()
 	}
-	// asks runs the Job, which makes the calls want of the home Region.
-	asks := func(want ...string) {
+	// asks runs the Job, which mints a token for each of this many pods.
+	asks := func(pods int) {
 		t.Helper()
 		if code, message := run(); code != 0 {
 			t.Fatalf("run %d of the replacement Job = %d: %s", runs, code, message)
 		}
-		calls, _ := home.called()
-		equal(t, fmt.Sprintf("the calls of run %d", runs), calls, append([]string{"GET /api/v1/trust", "GET /api/v1/replicas"}, want...))
+		want := append([]string{"GET /api/v1/trust", "GET /api/v1/replicas"}, slices.Repeat([]string{"POST /api/v1/replicas"}, pods)...)
+		equal(t, fmt.Sprintf("the calls of run %d", runs), home.called(), want)
 	}
-	const mints, removes = "POST /api/v1/replicas", "DELETE /api/v1/replicas/"
 	// given returns the pods that have a token of their own of the release's
 	// Clusters.
 	given := func(clusters ...string) []string {
@@ -234,110 +216,36 @@ func relayPods(t *testing.T, v variant, bins binaries.Set) {
 		return out
 	}
 
-	pods := k.replicas(control)
+	pods := k.replicas(get[*appsv1.StatefulSet](t, m, set))
 	waiting(t, pods...)
-	// The API in memory issues no token for the audience of Ruralz Control.
-	var node *podRun
-	if v.release != nil {
-		node = k.replica(get[*appsv1.StatefulSet](t, m, release+"-nodes"), 0)
-	}
-	started := func() bool {
-		node.mu.Lock()
-		defer node.mu.Unlock()
-		return node.current != nil
-	}
-
-	// Before the operator has made the Secret, each run says what is missing.
 	code, message := run()
 	for _, want := range []string{pods[0].name, pods[1].name, standing, "key token", "key ca.crt"} {
 		if code != 1 || !strings.Contains(message, want) {
 			t.Errorf("the replacement Job without its Secret = %d: %s; want 1, naming %q", code, message, want)
 		}
 	}
-	if node != nil && started() {
-		t.Error("the Node started before it had the fingerprints")
-	}
-	if calls, _ := home.called(); len(calls) > 0 {
+	if calls := home.called(); len(calls) > 0 {
 		t.Errorf("without its Secret the Job calls %q", calls)
 	}
 
 	k.SetData(kubeapi.Secrets, standing, map[string]string{"token": homeToken, "ca.crt": home.authority})
-	asks(mints, mints)
+	asks(2)
 	names := []string{pods[0].name, pods[1].name}
 	equal(t, "pods with a token", given("prod-us-east"), names)
-	for _, p := range pods {
-		// Nobody of the home Region takes its join.
-		eventually(t, "pod "+p.name+" redeems its token", func() bool { return p.said("the join did not succeed; trying again") })
-	}
 	pins, _ := k.Data(kubeapi.ConfigMaps, release+"-enrollment-pins")
 	equal(t, "the fingerprints", pins, map[string]string{"trustRootSha256": home.pins["trustRootFingerprint"], "serverCaSha256": home.pins["serverCaFingerprint"]})
-	if node != nil {
-		// It dials the home Region once it has had no relay for minutes.
-		eventually(t, "the Node has both addresses and dials the relays", func() bool {
-			return node.said(`"path":"ruralz-control://`+relaysAddress+","+homeHost+`:8091"`) && node.said(`"address":"`+relaysAddress+`"`)
-		})
-		node.kill()
+	for _, p := range pods {
+		eventually(t, "pod "+p.name+" redeems its token", func() bool { return p.said("the join did not succeed; trying again") })
 	}
-	// The pods still join with the tokens that they have.
-	asks()
+	asks(0)
 
-	// The release serves another Cluster: a token that does not name it is of no
-	// use to a pod, and the next run says so to the home Region.
 	m = k.upgrade(chart, relayValues, "--set", "control.config.relay.clusters={prod-us-east,prod-us-west}")
 	replace = get[*batchv1.CronJob](t, m, standing).Spec.JobTemplate.Spec.Template
 	for _, p := range pods {
 		eventually(t, "pod "+p.name+" says which Cluster its token lacks", func() bool { return p.said("does not name the Cluster prod-us-west of relay.clusters") })
 	}
-	asks(mints, mints)
+	asks(2)
 	equal(t, "pods with a token of both Clusters", given("prod-us-east", "prod-us-west"), names)
-
-	// The relays of both pods joined and serve, as far as the API tells. Then one
-	// loses its volume: the relay that it was is silent and goes, and no other.
-	const lost, stays, another = "01K0000000000000000000000A", "01K0000000000000000000000B", "01K0000000000000000000000C"
-	now := time.Now()
-	for i, id := range []string{lost, stays} {
-		pods[i].kill()
-		pod := k.createPod(names[i], control.Spec.Template, []string{"data"})
-		report := func(name, message string) kubeapi.Container {
-			return kubeapi.Container{Name: name, Ended: &kubeapi.Ended{Message: message, At: now}}
-		}
-		k.SetPod(kubeapi.Pod{
-			Name: pod.Name, UID: string(pod.UID), IP: pods[i].addr.String(), Labels: pod.Labels, Ready: true,
-			Init: []kubeapi.Container{report("volume", `{"outcome":"join"}`), report("join", `{"serverId":"`+id+`"}`)},
-		})
-	}
-	home.joins(lost, now.Add(-time.Minute))
-	home.joins(stays, now.Add(time.Hour))
-	home.joins(another, now.Add(-time.Hour))
-	asks()
-	written := func(want map[string]string) {
-		t.Helper()
-		record, _ := k.Data(kubeapi.ConfigMaps, set+"-relay-ids")
-		equal(t, "the relays that the Job wrote down", record, want)
-	}
-	written(map[string]string{names[0]: `{"serverId":"` + lost + `"}`, names[1]: `{"serverId":"` + stays + `"}`})
-	k.Delete(kubeapi.Pods, names[0])
-	pods[0] = k.replica(get[*appsv1.StatefulSet](t, m, set), 0)
-	waiting(t, pods[0])
-	asks(removes+lost, mints)
-	_, relays := home.called()
-	equal(t, "the relays on record", relays, []string{stays, another})
-	equal(t, "pods with a token of their own", given("prod-us-east", "prod-us-west"), names[:1])
-	written(map[string]string{names[1]: `{"serverId":"` + stays + `"}`})
-
-	// What an uninstall leaves, the notes say how to delete.
-	pods[0].kill()
-	k.Delete(kubeapi.Pods, names[1])
-	k.uninstall(m, func(j *batchv1.Job) (int, string) {
-		t.Errorf("an uninstall runs the Job %s", j.Name)
-		return 0, ""
-	})
-	for kind, name := range map[string]string{kubeapi.Secrets: set + "-join", kubeapi.ConfigMaps: release + "-enrollment-pins"} {
-		if _, ok := k.Data(kind, name); !ok {
-			t.Errorf("the uninstall deleted %s/%s", kind, name)
-		}
-	}
-	written(map[string]string{names[1]: `{"serverId":"` + stays + `"}`})
 }
 
 // TestChangeRolePods changes control.role of a release whose replica serves: the

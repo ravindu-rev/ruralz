@@ -6,6 +6,7 @@
 package chart
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"encoding/binary"
@@ -32,41 +33,43 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/testkit/kubeapi"
 	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
 )
 
-// The network of the test's cluster: the API server and the cluster's DNS
-// listen at the bridge's address, and each pod gets the next one from
-// firstPod on.
+// What both images hold: their binaries in binDir, and the certificate
+// authorities that are trusted everywhere in authoritiesFile.
 const (
-	bridge     = "rzk0"
-	bridgeAddr = "10.96.0.1"
-	bridgeBits = 16
-	firstPod   = "10.96.1.1"
+	binDir          = "/usr/local/bin"
+	authoritiesFile = "/etc/ssl/certs/ca-certificates.crt"
 )
-
-// binDir is where both images hold their binaries.
-const binDir = "/usr/local/bin"
 
 // kubelet stands in for what runs the chart's pods: the controllers that
 // create them, the scheduler, the kubelet and the container runtime of a
 // Kubernetes node, the cluster's Services and its DNS. It runs the rendered
-// pod templates
-// as they are: each pod in a network namespace of its own, each container as
-// the image's binary in an empty, read-only root directory with the volumes,
-// arguments and variables its spec gives it, init containers first and one
-// by one, again when they fail. Secrets and ConfigMaps come from the API and
-// are mounted when they appear, with the modes and owners the kubelet gives
+// pod templates as they are: each pod in a network namespace of its own, each
+// container as the image's binary in an empty, read-only root directory with
+// the volumes, arguments and variables its spec gives it, init containers first
+// and one by one, again when they fail. Secrets and ConfigMaps come from the API
+// and are mounted when they appear, with the modes and owners the kubelet gives
 // them, and so are the tokens of a pod's service account; the pods' states go
 // back to the API. A field of a template it does not know fails the test.
 type kubelet struct {
 	cluster
 
 	t   *testing.T
+	at  clusterOptions
 	dir string
-	// images are the files of binDir in each image, by the image's name.
+	// images are the files of binDir in each image, by the image's name and, where
+	// a test runs several releases, by NAME:TAG.
 	images map[string][]string
+	// commanded are the servers among them that take their time from a test, as those
+	// of make released do. They get that of this machine.
+	commanded map[string]bool
+	// authorities is the file that every container has as authoritiesFile, empty
+	// for none.
+	authorities string
 	// user runs the containers as the pods' user; it is false in a user
 	// namespace, which maps only the test's own.
 	user bool
@@ -80,8 +83,9 @@ type kubelet struct {
 	pods     map[string]*podRun
 	services []*corev1.Service
 	// outside are the addresses of the names that hosts outside of the cluster
-	// have, such as those of another Region.
+	// have, such as those of another Region, and last is the newest of them.
 	outside map[string]netip.Addr
+	last    netip.Addr
 	created int
 	next    netip.Addr
 	// reached counts the connections of the API server to Services.
@@ -92,21 +96,29 @@ type kubelet struct {
 // namespace of a test that inNetworks runs.
 func newKubelet(t *testing.T, v variant, images map[string][]string) *kubelet {
 	t.Helper()
-	prefix := netip.PrefixFrom(netip.MustParseAddr(bridgeAddr), bridgeBits)
-	if err := proc.AddBridge(bridge, prefix); err != nil {
+	return newKubeletOf(t, v, oneCluster(), images)
+}
+
+// newKubeletOf is newKubelet for a cluster with options of its own, which a test
+// starts beside another one.
+func newKubeletOf(t *testing.T, v variant, at clusterOptions, images map[string][]string) *kubelet {
+	t.Helper()
+	if err := proc.AddBridge(at.bridge(), at.pods); err != nil {
 		if errors.Is(err, syscall.EOPNOTSUPP) {
 			t.Skipf("the kernel has no bridge driver for the pods' network: %v", err)
 		}
 		t.Fatal(err)
 	}
 	k := &kubelet{
-		t: t, dir: t.TempDir(), images: images,
-		user: os.Getenv(proc.EnvNetNSUser) != "1", next: netip.MustParseAddr(firstPod),
+		t: t, at: at, dir: t.TempDir(), images: images,
+		user: os.Getenv(proc.EnvNetNSUser) != "1", next: at.firstPod(), last: at.pods.Addr(),
 		pods: map[string]*podRun{}, exposed: map[types.UID]bool{}, outside: map[string]netip.Addr{},
 	}
-	k.cluster = v.at(t, netip.AddrPortFrom(prefix.Addr(), 6443), k.reach)
-	k.SetData(kubeapi.ConfigMaps, rootCAs, map[string]string{"ca.crt": string(k.CA())})
-	dns, err := (&net.ListenConfig{}).ListenPacket(t.Context(), "udp", net.JoinHostPort(bridgeAddr, "53"))
+	k.cluster = v.start(t, at, k.reach)
+	if !at.empty {
+		k.prepare()
+	}
+	dns, err := (&net.ListenConfig{}).ListenPacket(t.Context(), "udp", netip.AddrPortFrom(at.pods.Addr(), 53).String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,6 +145,17 @@ func newKubelet(t *testing.T, v variant, images map[string][]string) *kubelet {
 	return k
 }
 
+// prepare makes the release's namespace, which exists, ready for its pods: it
+// gives it the CA of the API server, as a controller of Kubernetes does, and one
+// that the operator created enforces what the suite's own does.
+func (k *kubelet) prepare() {
+	k.t.Helper()
+	if o, ok := k.api.(*official); ok && k.at.empty {
+		o.secure()
+	}
+	k.SetData(kubeapi.ConfigMaps, rootCAs, map[string]string{"ca.crt": string(k.CA())})
+}
+
 // dump logs what every container of a failed test wrote last.
 func (k *kubelet) dump() {
 	logs, _ := filepath.Glob(filepath.Join(k.dir, "logs", "*"))
@@ -152,10 +175,10 @@ func (k *kubelet) own(name string, mode os.FileMode) {
 	k.t.Helper()
 	if !k.user {
 		mode &^= 0o077
-	} else if err := os.Chown(name, 0, podUser); err != nil {
+	} else if err := os.Chown(name, 0, podUser); err != nil { //nolint:gosec // G703: a file of the cluster's own directory.
 		k.t.Error(err)
 	}
-	if err := os.Chmod(name, mode); err != nil {
+	if err := os.Chmod(name, mode); err != nil { //nolint:gosec // G703: a file of the cluster's own directory.
 		k.t.Error(err)
 	}
 }
@@ -163,7 +186,7 @@ func (k *kubelet) own(name string, mode os.FileMode) {
 // mkdir creates a directory of the cluster's with the mode.
 func (k *kubelet) mkdir(name string, mode os.FileMode) string {
 	k.t.Helper()
-	if err := os.MkdirAll(name, 0o750); err != nil {
+	if err := os.MkdirAll(name, 0o750); err != nil { //nolint:gosec // G703: a directory of the cluster's own.
 		k.t.Error(err)
 	}
 	k.own(name, mode)
@@ -202,12 +225,19 @@ func (k *kubelet) lead(m manifest) {
 	}
 }
 
-// host has the cluster's DNS lead a name of a host outside of the cluster to the
-// address of the bridge, where the test listens.
-func (k *kubelet) host(name string) {
+// host gives a host outside of the cluster an address of its own that the pods
+// reach, where the test listens, and has the cluster's DNS know it by name.
+func (k *kubelet) host(name string) netip.Addr {
+	k.t.Helper()
 	k.mu.Lock()
-	defer k.mu.Unlock()
-	k.outside[name] = netip.MustParseAddr(bridgeAddr)
+	k.last = k.last.Next()
+	addr := k.last
+	k.outside[name] = addr
+	k.mu.Unlock()
+	if err := proc.AddAddress(k.at.bridge(), netip.PrefixFrom(addr, addr.BitLen())); err != nil {
+		k.t.Fatal(err)
+	}
+	return addr
 }
 
 // expose has the address of a Service lead to its pods, as kube-proxy does: an
@@ -216,7 +246,7 @@ func (k *kubelet) expose(s corev1.Service) {
 	k.t.Helper()
 	addr, err := netip.ParseAddr(s.Spec.ClusterIP)
 	if err == nil {
-		err = proc.AddAddress(bridge, netip.PrefixFrom(addr, addr.BitLen()))
+		err = proc.AddAddress(k.at.bridge(), netip.PrefixFrom(addr, addr.BitLen()))
 	}
 	if err != nil {
 		k.t.Fatalf("the address of the Service %s: %v", s.Name, err)
@@ -246,7 +276,7 @@ func (k *kubelet) forward(ln net.Listener, service string, port int) {
 			defer func() { _ = client.Close() }()
 			ctx, cancel := context.WithTimeout(context.Background(), limit)
 			defer cancel()
-			pod, err := k.reach(ctx, namespace, service, port)
+			pod, err := k.reach(ctx, k.at.namespace, service, port)
 			if err != nil {
 				return
 			}
@@ -283,13 +313,17 @@ type podRun struct {
 	current  *proc.Process
 	ready    bool
 	stopping bool
-	code     int
-	message  string
+	// failing reports that the test expects the pod's server to end by itself.
+	failing bool
+	code    int
+	message string
 }
 
 // runnable is a container with its command, variables and mounts resolved.
 type runnable struct {
-	spec    corev1.Container
+	spec corev1.Container
+	// program is the file outside of the container that its command starts.
+	program string
 	command []string
 	env     []string
 	mounts  []proc.Mount
@@ -300,6 +334,16 @@ type runnable struct {
 func imageOf(c corev1.Container) string {
 	name, _, _ := strings.Cut(path.Base(c.Image), ":")
 	return name
+}
+
+// contents returns the files of binDir in a container's image, those of its tag
+// where the test has an image of it.
+func (k *kubelet) contents(c corev1.Container) []string {
+	tagged, _, _ := strings.Cut(path.Base(c.Image), "@")
+	if files, ok := k.images[tagged]; ok {
+		return files
+	}
+	return k.images[imageOf(c)]
 }
 
 // replicas creates the pods of a StatefulSet, all at once as its Parallel
@@ -321,7 +365,7 @@ func (k *kubelet) replica(set *appsv1.StatefulSet, ordinal int) *podRun {
 	claims := map[string]string{}
 	for _, c := range set.Spec.VolumeClaimTemplates {
 		dir := k.claim(c.Name, name)
-		if _, err := os.Stat(dir); err != nil {
+		if _, err := os.Stat(dir); err != nil { //nolint:gosec // G703: a directory of the cluster's own.
 			k.mkdir(dir, os.ModeSetgid|0o775)
 		}
 		claims[c.Name] = dir
@@ -332,6 +376,14 @@ func (k *kubelet) replica(set *appsv1.StatefulSet, ordinal int) *podRun {
 // claim returns the directory of a pod's volume.
 func (k *kubelet) claim(claim, pod string) string {
 	return filepath.Join(k.dir, "volumes", claim+"-"+pod)
+}
+
+// lose deletes the volume of a pod that is gone.
+func (k *kubelet) lose(pod string) {
+	k.t.Helper()
+	if err := os.RemoveAll(k.claim("data", pod)); err != nil {
+		k.t.Fatal(err)
+	}
 }
 
 // start creates a pod and runs it until it ends or the test stops it.
@@ -351,7 +403,7 @@ func (k *kubelet) start(name, domain string, template corev1.PodTemplateSpec, cl
 		k.t.Fatalf("pod %s has %d containers, want one", name, len(p.spec.Containers))
 	}
 	var err error
-	if p.net, err = proc.NewNetNS(bridge, "rzk"+strconv.Itoa(n), netip.PrefixFrom(p.addr, bridgeBits)); err != nil {
+	if p.net, err = proc.NewNetNS(k.at.bridge(), k.at.device+strconv.Itoa(n), netip.PrefixFrom(p.addr, k.at.pods.Bits())); err != nil {
 		k.t.Fatal(err)
 	}
 	dirs := p.volumes(claims)
@@ -485,8 +537,15 @@ func (p *podRun) resolve(c corev1.Container, dirs map[string]string) runnable {
 		// An image's entry point is the binary it is named after.
 		r.command = []string{path.Join(binDir, image)}
 	}
-	for _, file := range p.k.images[image] {
-		r.mounts = append(r.mounts, proc.Mount{Source: file, Target: path.Join(binDir, filepath.Base(file)), ReadOnly: true})
+	for _, file := range p.k.contents(c) {
+		target := path.Join(binDir, filepath.Base(file))
+		r.mounts = append(r.mounts, proc.Mount{Source: file, Target: target, ReadOnly: true})
+		if target == r.command[0] {
+			r.program = file
+		}
+	}
+	if p.k.authorities != "" {
+		r.mounts = append(r.mounts, proc.Mount{Source: p.k.authorities, Target: authoritiesFile, ReadOnly: true})
 	}
 	r.command = slices.Concat(r.command, c.Args)
 	for i, a := range r.command {
@@ -512,7 +571,7 @@ func (p *podRun) field(name string) string {
 	case "metadata.name":
 		return p.name
 	case "metadata.namespace":
-		return namespace
+		return p.k.at.namespace
 	case "metadata.uid":
 		return string(p.pod.UID)
 	case "status.podIPs":
@@ -589,9 +648,12 @@ func (p *podRun) run(ctx context.Context) {
 				return
 			}
 		default:
-			// Nothing in the test ends a server but its pod's deletion.
-			p.k.t.Errorf("pod %s: %s ended with %d: %s", p.name, p.main.spec.Name, code, message)
-			return
+			// Nothing in the test ends a server but its pod's deletion, unless the
+			// test says so.
+			if !p.fails() {
+				p.k.t.Errorf("pod %s: %s ended with %d: %s", p.name, p.main.spec.Name, code, message)
+				return
+			}
 		}
 		if !p.again(ctx) {
 			return
@@ -599,17 +661,44 @@ func (p *podRun) run(ctx context.Context) {
 	}
 }
 
+// mayFail has the pod's server start again when it ends by itself from now on, as
+// the pod's restart policy has it.
+func (p *podRun) mayFail() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.failing = true
+}
+
+// fails reports whether the pod's server may end by itself.
+func (p *podRun) fails() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.failing
+}
+
 // said reports whether a container of the pod wrote text to its log.
 func (p *podRun) said(text string) bool {
 	p.k.t.Helper()
-	logs, err := filepath.Glob(filepath.Join(p.k.dir, "logs", fmt.Sprintf("%s.%d.*", p.name, p.n)))
+	return strings.Contains(p.log("*"), text)
+}
+
+// log returns what the pod's containers of a name wrote to their logs, each run of
+// them, to standard output and standard error.
+func (p *podRun) log(container string) string {
+	p.k.t.Helper()
+	logs, err := filepath.Glob(filepath.Join(p.k.dir, "logs", fmt.Sprintf("%s.%d.%s.*", p.name, p.n, container)))
 	if err != nil {
 		p.k.t.Fatal(err)
 	}
-	return slices.ContainsFunc(logs, func(name string) bool {
+	var out strings.Builder
+	for _, name := range logs {
 		b, err := os.ReadFile(name) //nolint:gosec // G304: a log of the test's processes.
-		return err == nil && strings.Contains(string(b), text)
-	})
+		if err != nil {
+			p.k.t.Error(err)
+		}
+		out.Write(b)
+	}
+	return out.String()
 }
 
 // set changes the pod's state and publishes it.
@@ -642,7 +731,7 @@ func (p *podRun) exec(ctx context.Context, c runnable, attempt int) (int, string
 	resolv := filepath.Join(p.dir, "resolv.conf")
 	for file, body := range map[string]string{
 		message: "",
-		resolv:  "search " + namespace + ".svc.cluster.local svc.cluster.local cluster.local\nnameserver " + bridgeAddr + "\noptions ndots:5\n",
+		resolv:  k.resolver(),
 	} {
 		if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
 			k.t.Error(err)
@@ -659,7 +748,17 @@ func (p *podRun) exec(ctx context.Context, c runnable, attempt int) (int, string
 		box.UID, box.GID = podUser, podUser
 	}
 	logs := k.mkdir(filepath.Join(k.dir, "logs"), 0o750)
-	pr, err := proc.Start(ctx, proc.Spec{Name: name, Path: c.command[0], Args: c.command[1:], Env: c.env, LogDir: logs, Container: box})
+	spec := proc.Spec{Name: name, Path: c.command[0], Args: c.command[1:], Env: c.env, LogDir: logs, Container: box}
+	if k.commanded[c.program] {
+		commands, err := k.keepTime(ctx)
+		if err != nil {
+			k.t.Error(err)
+			return -1, ""
+		}
+		defer func() { _ = commands.Close() }()
+		spec.ExtraFiles = []*os.File{commands}
+	}
+	pr, err := proc.Start(ctx, spec)
 	if err != nil {
 		if ctx.Err() == nil {
 			k.t.Error(err)
@@ -687,6 +786,52 @@ func (p *podRun) exec(ctx context.Context, c runnable, attempt int) (int, string
 		b = b[max(0, len(b)-2<<10):]
 	}
 	return code, string(b)
+}
+
+// keepTime returns the file on which a server takes the commands for its clock
+// (internal/clock.CommandFD), and has that clock go with the one of this machine until
+// the server or ctx ends.
+func (k *kubelet) keepTime(ctx context.Context) (*os.File, error) {
+	ends, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	ours, theirs := os.NewFile(uintptr(ends[0]), "clock"), os.NewFile(uintptr(ends[1]), "clock commands")
+	conn, err := net.FileConn(ours)
+	_ = ours.Close()
+	if err != nil {
+		_ = theirs.Close()
+		return nil, err
+	}
+	k.busy.Go(func() {
+		defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
+		defer func() { _ = conn.Close() }()
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		answers, last := bufio.NewReader(conn), time.Now()
+		for command := clock.CommandStart + " " + last.UTC().Format(time.RFC3339Nano); ; {
+			if _, err := fmt.Fprintln(conn, command); err != nil {
+				return
+			}
+			answer, err := answers.ReadString('\n')
+			if err != nil {
+				return
+			}
+			if strings.HasPrefix(answer, clock.AnswerError) {
+				k.t.Errorf("%s: %s", command, answer)
+				return
+			}
+			<-tick.C
+			now := time.Now()
+			command, last = clock.CommandAdvance+" "+now.Sub(last).String(), now
+		}
+	})
+	return theirs, nil
+}
+
+// resolver is the resolv.conf of a container.
+func (k *kubelet) resolver() string {
+	return "search " + k.at.namespace + ".svc.cluster.local svc.cluster.local cluster.local\nnameserver " + k.at.pods.Addr().String() + "\noptions ndots:5\n"
 }
 
 // probe runs the container's readiness probe until the process ends, faster
@@ -790,6 +935,13 @@ func (p *podRun) serves() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.ready && !p.stopping
+}
+
+// started reports whether a container of the pod runs or has run.
+func (p *podRun) started() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.current != nil
 }
 
 // state returns the states of the pod's init containers and whether it is
@@ -937,7 +1089,7 @@ func (k *kubelet) addresses(name string) ([]netip.Addr, bool) {
 	}
 	var out []netip.Addr
 	for _, p := range k.pods {
-		service := p.domain + "." + namespace + ".svc.cluster.local"
+		service := p.domain + "." + k.at.namespace + ".svc.cluster.local"
 		if p.domain != "" && (name == service || name == p.name+"."+service) {
 			out = append(out, p.addr)
 		}
